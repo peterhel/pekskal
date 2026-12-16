@@ -14,6 +14,7 @@
 
 #include "display_priv.h"
 #include "loop.h"
+#include "repaint.h"
 #include "surface.h"
 #include "timelog.h"
 #include "wl_client.h"
@@ -61,6 +62,10 @@ static struct srv {
 	struct pk_ui ui;
 	struct pk_app app;
 	struct pk_timelog log;
+	/* Repaint-fönster med falsk klocka (bara när use_rp). */
+	bool use_rp;
+	struct pk_repaint rp;
+	uint64_t now;
 } S;
 
 #define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -68,9 +73,13 @@ static struct srv {
 static void srv_prepare(void *data)
 {
 	(void)data;
-	if (pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp)) {
+	/* Som main, men med falsk klocka; timern ersätts av att testet flyttar klockan och pumpar. */
+	if (pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp) &&
+	    !(S.use_rp && pk_repaint_delay(&S.rp, S.now) > 0)) {
 		pk_comp_paint(&S.comp, pk_display_back(S.disp));
 		pk_timelog_drawn(&S.log, pk_now_us());
+		if (S.use_rp)
+			pk_repaint_painted(&S.rp, S.now);
 		pk_display_flip(S.disp);
 	}
 	pk_wl_flush(S.wl);
@@ -80,6 +89,8 @@ static void srv_flip(void *data, uint64_t t_us)
 {
 	(void)data;
 	S.flips++;
+	if (S.use_rp)
+		pk_repaint_flip(&S.rp, S.rp.target ? S.rp.target : S.now); /* landar vid målets vblank */
 	if (S.log.out)
 		pk_timelog_flip(&S.log, t_us);
 	pk_wl_flip_done(S.wl, t_us);
@@ -873,6 +884,52 @@ static void test_integration(void)
 	pump(c, NULL);
 	CHECK(S.app.shown);
 	CHECK_EQ(screen_px(10, area.y + 20), 0x336699);
+
+	/* Repaint-fönster: ett tryck på en tangent (skalet ritar markeringen) och klientens commit
+	 * 5 ms senare hamnar i EN flip. Falsk klocka: vblank vid t0, period 16,667 ms, R = 6 ms. */
+	pump(c, NULL); /* inget kvar att måla */
+	CHECK(!pk_comp_has_damage(&S.comp));
+	S.use_rp = true;
+	pk_repaint_init(&S.rp, 6, NULL);
+	const uint64_t t0 = 50000000;
+	S.now = t0;
+	pk_repaint_flip(&S.rp, t0);
+	int k = pk_kbd_find(&S.ui.kbd, "e");
+	struct pk_rect kz = S.ui.kbd.zones.z[k].px;
+	int kx = kz.x + kz.w / 5, ky = kz.y + kz.h - kz.h / 5; /* på tangenten, utanför glappet och texten */
+	uint32_t key_up = screen_px(kx, ky);
+	int flips = S.flips, nkey = st.nkey;
+	S.now = t0 + 1000;
+	struct pk_touch_event down = { PK_TOUCH_DOWN, 0, kz.x + kz.w / 2, kz.y + kz.h / 2, S.now };
+	pk_app_touch(&S.app, &down);
+	pump(c, NULL);
+	CHECK(pk_comp_has_damage(&S.comp)); /* markeringen väntar på fönstret */
+	CHECK_EQ(S.flips, flips);
+	CHECK_EQ(st.nkey, nkey + 2); /* klienten fick tangenten direkt */
+	S.now = t0 + 6000;
+	int frames = st.frames_done;
+	tc_draw(c, area.w, area.h, 0xff123456, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	CHECK_EQ(S.flips, flips);
+	CHECK_EQ(st.frames_done, frames);
+	S.now = t0 + PK_REPAINT_PERIOD_US - 6000; /* fönstret öppnar */
+	pump(c, NULL);
+	CHECK_EQ(S.flips, flips + 1);
+	CHECK(!pk_comp_has_damage(&S.comp));
+	CHECK_EQ(screen_px(10, area.y + 10), 0x123456); /* klientens bild */
+	CHECK(screen_px(kx, ky) != key_up);              /* tangentmarkeringen */
+	CHECK_EQ(st.frames_done, frames + 1);
+	/* Utan klient: skalets tryck siktar på samma vblank som om det målats direkt. */
+	S.now = t0 + PK_REPAINT_PERIOD_US + 1000;
+	down.type = PK_TOUCH_UP;
+	pk_app_touch(&S.app, &down);
+	pump(c, NULL);
+	CHECK_EQ(S.flips, flips + 1);
+	S.now = t0 + 2 * PK_REPAINT_PERIOD_US - 6000;
+	pump(c, NULL);
+	CHECK_EQ(S.flips, flips + 2);
+	CHECK_EQ(screen_px(kx, ky), key_up);
+	S.use_rp = false;
 
 	/* Klienten går: appen döljs, app-rutan gör inget. */
 	tc_disconnect(c);
