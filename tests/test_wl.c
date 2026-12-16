@@ -455,21 +455,20 @@ static void test_dialog(void)
 	CHECK_EQ(S.maps, maps);
 	CHECK_EQ(S.unmaps, unmaps);
 
-	/* Huvudfönstret ritar bakom dialogen: syns inte, bufferten sparas (släpps inte). */
+	/* Huvudfönstret ritar bakom dialogen: syns inte, men bilden sparas och bufferten släpps. */
 	int rel = st.releases;
 	tc_select(c, 0);
 	tc_draw(c, app_rect.w, app_rect.h, 0xffff0000, 0, 0, app_rect.w, app_rect.h);
 	pump(c, NULL);
 	CHECK_EQ(APP_PX(), 0x00ff00);
-	CHECK_EQ(st.releases, rel);
+	CHECK_EQ(st.releases, rel + 1);
 
-	/* Dialogen stängs: huvudfönstret lyfts med sin sparade bild och får fokus igen. */
+	/* Dialogen stängs: huvudfönstret lyfts med sin bild och får fokus igen. */
 	tc_select(c, 1);
 	tc_destroy_window(c);
 	pump(c, NULL);
 	CHECK(pk_wl_mapped(S.wl));
 	CHECK_EQ(APP_PX(), 0xff0000);
-	CHECK_EQ(st.releases, rel + 1);
 	CHECK_EQ(st.enters, 3);
 	CHECK_EQ(S.unmaps, unmaps);
 	/* Och dess commits syns igen, även bara det skadade. */
@@ -478,8 +477,8 @@ static void test_dialog(void)
 	pump(c, NULL);
 	CHECK_EQ(APP_PX(), 0xffff00);
 
-	/* Utan sparad bild: svart och en configure som ber om en ny, sedan en full kopia även om
-	 * klienten bara skadar en bit. */
+	/* Huvudfönstret har inte ritat medan dialogen visades: dess senaste bild kommer tillbaka
+	 * direkt, utan ny configure; därefter ändras bara det klienten skadar. */
 	tc_select(c, 1);
 	tc_make_toplevel(c);
 	pump(c, NULL);
@@ -489,13 +488,15 @@ static void test_dialog(void)
 	tc_attach_null(c); /* Qt döljer en dialog så */
 	pump(c, NULL);
 	CHECK(pk_wl_mapped(S.wl));
-	CHECK_EQ(APP_PX(), 0);
-	CHECK_EQ(st.configures, cfg + 1);
+	CHECK_EQ(APP_PX(), 0xffff00);
+	CHECK_EQ(screen_px(400, app_rect.y + 400), 0xff0000);
+	CHECK_EQ(st.configures, cfg);
 	tc_select(c, 0);
 	tc_draw(c, app_rect.w, app_rect.h, 0xffff00ff, 0, 0, 10, 10);
 	pump(c, NULL);
-	CHECK_EQ(APP_PX(), 0xff00ff);
-	CHECK_EQ(screen_px(400, app_rect.y + 400), 0xff00ff);
+	CHECK_EQ(screen_px(5, app_rect.y + 5), 0xff00ff);
+	CHECK_EQ(APP_PX(), 0xffff00);
+	CHECK_EQ(screen_px(400, app_rect.y + 400), 0xff0000);
 	/* Den dolda dialogen visas igen med en ny bild. */
 	tc_select(c, 1);
 	tc_draw(c, app_rect.w, app_rect.h, 0xff00ffff, 0, 0, app_rect.w, app_rect.h);
@@ -657,6 +658,78 @@ static void test_no_touch(void)
 	CHECK(pk_wl_touch(S.wl, &ev));
 	ev.type = PK_TOUCH_UP;
 	CHECK(pk_wl_touch(S.wl, &ev));
+	close_window(c);
+}
+
+/* foot: underytor, urklippshanteraren och server-side dekoration finns; en underyta på (10,10)
+ * syns i appytan ovanför föräldern, flyttas vid förälderns commit och försvinner med sig själv. */
+static void test_subsurface(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	CHECK(st.subcompositor);
+	CHECK(st.data_device_manager);
+	CHECK(st.decoration_manager);
+	tc_decorate(c);
+	tc_use_clipboard(c);
+	pump(c, NULL);
+	CHECK_EQ(st.deco_mode, 2); /* ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE */
+
+	int y = app_rect.y;
+	tc_sub_create(c);
+	tc_sub_position(c, 10, 10);
+	tc_commit(c);
+	tc_sub_draw(c, 50, 40, 0xffff0000);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y + 10), 0xff0000);
+	CHECK_EQ(screen_px(59, y + 49), 0xff0000);
+	CHECK_EQ(screen_px(60, y + 10), 0x0000ff);
+	CHECK_EQ(screen_px(9, y + 9), 0x0000ff);
+	CHECK_EQ(screen_px(10, y + 50), 0x0000ff);
+
+	/* Ny position gäller först när föräldern committar. */
+	tc_sub_position(c, 100, 100);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y + 10), 0xff0000);
+	tc_commit(c);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y + 10), 0x0000ff);
+	CHECK_EQ(screen_px(100, y + 100), 0xff0000);
+
+	/* Föräldern ritar om: underytan ligger kvar ovanpå. */
+	tc_draw(c, app_rect.w, app_rect.h, 0xff00ff00, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y + 10), 0x00ff00);
+	CHECK_EQ(screen_px(100, y + 100), 0xff0000);
+	/* Under föräldern syns den inte; ovanför igen syns den. */
+	tc_sub_place(c, false);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(100, y + 100), 0x00ff00);
+	tc_sub_place(c, true);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(100, y + 100), 0xff0000);
+
+	/* Underytan förstörs: borta. */
+	tc_sub_destroy(c);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(100, y + 100), 0x00ff00);
+	CHECK_EQ(screen_px(149, y + 139), 0x00ff00);
+	CHECK_EQ(tc_error(c), 0);
+
+	/* Föräldern förstörs med en underyta kvar: inget krasch, appen avkartas. */
+	tc_sub_create(c);
+	tc_sub_draw(c, 20, 20, 0xffff0000);
+	pump(c, NULL);
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK(!pk_wl_mapped(S.wl));
+	tc_sub_draw(c, 20, 20, 0xffffffff); /* föräldralös: syns inte */
+	pump(c, NULL);
+	CHECK_EQ(screen_px(5, y + 5), 0);
+	CHECK_EQ(tc_error(c), 0);
 	close_window(c);
 }
 
@@ -842,6 +915,7 @@ int main(void)
 	test_popup();
 	test_frames_on_destroyed_surface();
 	test_no_touch();
+	test_subsurface();
 	srv_stop();
 	test_integration();
 	rmdir(rundir);

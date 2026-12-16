@@ -20,6 +20,8 @@ enum { TC_DOWN, TC_MOTION, TC_UP, TC_FRAME, TC_CANCEL };
 /* Det klienten har sett. */
 struct tc_state {
 	bool globals; /* compositor, shm, wm_base, seat, output bundna */
+	bool subcompositor, data_device_manager, decoration_manager; /* foot kräver de två första */
+	int deco_mode; /* senaste zxdg_toplevel_decoration_v1.configure, 0 = ingen */
 	int configures;
 	int cfg_w, cfg_h;
 	int frames_done;
@@ -74,5 +76,17 @@ void tc_destroy_window(struct tc *c);
 void tc_destroy_xdg_surface_only(struct tc *c);
 /* En popup på en egen yta med fönstret som förälder, commit utan buffert. */
 void tc_make_popup(struct tc *c);
+/* Commit på fönstret utan något nytt (t.ex. för att en underytas position ska gälla). */
+void tc_commit(struct tc *c);
+/* Be om server-side dekoration för fönstret. */
+void tc_decorate(struct tc *c);
+/* Urklipp som foot gör vid start: data_device för sätet, en källa, set_selection. */
+void tc_use_clipboard(struct tc *c);
+/* En underyta till fönstret (en per test). Positionen gäller från fönstrets nästa commit. */
+void tc_sub_create(struct tc *c);
+void tc_sub_position(struct tc *c, int x, int y);
+void tc_sub_draw(struct tc *c, int w, int h, uint32_t argb);
+void tc_sub_place(struct tc *c, bool above_parent);
+void tc_sub_destroy(struct tc *c);
 
 #endif
