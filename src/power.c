@@ -25,9 +25,9 @@
 #define TEXT_MM 5.0
 #define GAP_MM 3.0
 
-static const char *const labels[PK_POWER_BUTTONS] = { "Starta om", "Stäng av", "Avbryt" };
-static const char *const busy[2] = { "Startar om …", "Stänger av …" };
-static const char *const verbs[2] = { "reboot", "poweroff" };
+static const char *const labels[PK_POWER_BUTTONS] = { "Starta om skalet", "Starta om", "Stäng av", "Avbryt" };
+static const char *const busy[PK_POWER_CANCEL] = { "Startar om skalet …", "Startar om …", "Stänger av …" };
+static const char *const verbs[PK_POWER_CANCEL] = { NULL, "reboot", "poweroff" };
 
 static void draw(struct pk_power *p)
 {
@@ -166,11 +166,36 @@ static void choose(struct pk_power *p, int i, uint64_t now_us)
 	close_apps(p);
 }
 
-/* Apparna har gått eller tiden är ute: kör kommandot. */
+int pk_power_restart_shell(struct pk_power *p, uint64_t now_us)
+{
+	if (p->chosen >= 0)
+		return -1;
+	screen(p, true);
+	if (!p->menu)
+		show_menu(p, true);
+	choose(p, PK_POWER_SHELL, now_us);
+	return 0;
+}
+
+/* Apparna har gått eller tiden är ute: avsluta skalet, eller kör kommandot. */
 static void run(struct pk_power *p, uint64_t now_us)
 {
 	if (p->chosen < 0 || p->ran || (!apps_gone(p) && now_us < p->close_end))
 		return;
+	if (p->chosen == PK_POWER_SHELL) {
+		if (p->log)
+			fprintf(p->log, "pekskal: startar om skalet%s\n", apps_gone(p) ? "" : " (apparna har inte gått)");
+		if (p->quit) {
+			p->ran = true;
+			p->quit(p->quit_data, PK_POWER_RESTART_STATUS);
+			return;
+		}
+		if (p->log)
+			fprintf(p->log, "pekskal: skalet kan inte avsluta sig här, går vidare\n");
+		p->chosen = -1;
+		show_menu(p, false);
+		return;
+	}
 	char *argv[] = { "systemctl", (char *)verbs[p->chosen], NULL };
 	if (p->log)
 		fprintf(p->log, "pekskal: kör systemctl %s%s\n", verbs[p->chosen], apps_gone(p) ? "" : " (apparna har inte gått)");

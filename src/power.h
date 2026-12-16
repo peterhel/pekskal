@@ -1,5 +1,6 @@
 /*
- * Strömknappen i skalet: skärmen av och på, och menyn Starta om / Stäng av / Avbryt.
+ * Strömknappen i skalet: skärmen av och på, och menyn Starta om skalet / Starta om / Stäng av /
+ * Avbryt.
  * - kort tryck: skärmen av (DPMS, när ingen flip är på väg), eller på igen med full omritning;
  *   är menyn öppen stängs den i stället;
  * - långt tryck (medan knappen hålls): menyn i PK_SURF_MENU mitt på skärmen; var skärmen av
@@ -12,6 +13,8 @@
  *   PK_POWER_CLOSE_MS, och kör sedan 'systemctl reboot' / 'systemctl poweroff' genom exec
  *   (fork + exec, ingen shell; tester sätter en egen och fångar kommandot). Går kommandot fel
  *   stängs menyn och skalet går vidare.
+ * - Starta om skalet: apparna får close på samma sätt, sedan quit (main avslutar loopen, städar,
+ *   återställer CRTC och avslutar med PK_POWER_RESTART_STATUS; systemd startar det igen).
  * Ingen klocka här inne: tiderna kommer utifrån; main väcker pk_power_tick vid pk_power_deadline.
  */
 #ifndef PK_POWER_H
@@ -34,11 +37,15 @@
 #define PK_POWER_MENU_W_MM 80.0
 #define PK_POWER_BTN_H_MM 14.0
 #define PK_POWER_PAD_MM 4.0
+/* Skalets slutstatus efter Starta om skalet: ren (SuccessExitStatus), Restart=always startar igen. */
+#define PK_POWER_RESTART_STATUS 75
 
-enum pk_power_choice { PK_POWER_REBOOT, PK_POWER_POWEROFF, PK_POWER_CANCEL, PK_POWER_BUTTONS };
+enum pk_power_choice { PK_POWER_SHELL, PK_POWER_REBOOT, PK_POWER_POWEROFF, PK_POWER_CANCEL, PK_POWER_BUTTONS };
 
 /* Kör argv (argv[0] söks i PATH); slutstatus, -1 om det inte gick att köra eller vänta. */
 typedef int (*pk_power_exec_fn)(void *data, char *const argv[]);
+/* Avsluta skalet med status (main: loopen slutar, städning, exit). */
+typedef void (*pk_power_quit_fn)(void *data, int status);
 
 struct pk_ui;
 struct pk_wl;
@@ -55,8 +62,8 @@ struct pk_power {
 	struct pk_powerkey key;
 	bool off;  /* skärmen ska vara av */
 	bool menu; /* menyn visas */
-	int chosen; /* PK_POWER_REBOOT/POWEROFF: apparna stängs, sedan körs kommandot; -1 = inget */
-	bool ran;   /* kommandot har körts och gick bra: vänta på att systemd tar oss */
+	int chosen; /* PK_POWER_SHELL/REBOOT/POWEROFF: apparna stängs, sedan quit eller kommandot; -1 = inget */
+	bool ran;   /* quit eller kommandot har körts och gick bra: vänta på att systemd tar oss */
 	uint64_t close_end;
 	struct pk_rect rect; /* menyn på skärmen */
 	struct pk_rect btn[PK_POWER_BUTTONS]; /* i menyns koordinater */
@@ -65,6 +72,8 @@ struct pk_power {
 	enum { PK_POWER_PASS, PK_POWER_DROP, PK_POWER_MENU } owner[PK_TOUCH_SLOTS];
 	pk_power_exec_fn exec;
 	void *exec_data;
+	pk_power_quit_fn quit; /* NULL = går inte: menyn stängs som när kommandot går fel */
+	void *quit_data;
 	FILE *log;
 };
 
@@ -73,6 +82,9 @@ int pk_power_init(struct pk_power *p, struct pk_ui *ui, struct pk_display *disp,
 		  struct pk_app *app, FILE *log);
 /* Ett kort eller långt tryck (från knappen eller pkctl). */
 void pk_power_action(struct pk_power *p, enum pk_power_action a, uint64_t now_us);
+/* Som valet Starta om skalet i menyn (pkctl restart-shell): menyn visas med vad som händer. -1 om
+ * ett val redan pågår. */
+int pk_power_restart_shell(struct pk_power *p, uint64_t now_us);
 /* En händelse från knappens enhet. */
 void pk_power_input(struct pk_power *p, const struct input_event *ev, uint64_t now_us);
 /* Pekhändelse före allt annat: true om den inte ska vidare (menyn tog den, eller skärmen är av). */

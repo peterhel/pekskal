@@ -68,6 +68,7 @@ struct shell {
 	uint64_t last_input; /* senaste tryck eller knapp: loggen väntar 200 ms efter den */
 	uint64_t flush_max;  /* längsta loggskrivning sedan mätraden; räknas inte i loopens varv */
 	struct pk_ctl ctl;   /* kontrollsocketen (pkctl) */
+	int exit_status;     /* Starta om skalet: PK_POWER_RESTART_STATUS, annars 0 */
 };
 
 #define LOOP_STATS 100
@@ -83,6 +84,14 @@ static void on_touch(void *data, const struct pk_touch_event *ev)
 }
 
 /* Kontrollsocketens tryck: samma väg som pekskärmen, och loggen väntar som efter ett riktigt. */
+/* Starta om skalet: loopen slutar, städningen återställer CRTC, och main avslutar med status. */
+static void on_power_quit(void *data, int status)
+{
+	struct shell *s = data;
+	s->exit_status = status;
+	s->loop.quit = true;
+}
+
 static void on_ctl_touch(void *data, const struct pk_touch_event *ev)
 {
 	struct shell *s = data;
@@ -591,6 +600,8 @@ int main(int argc, char **argv)
 	open_volume(&s, card_id, keys, jack, verbose);
 	if (pk_power_init(&s.power, &s.ui, s.disp, s.wl, &s.app, stderr))
 		goto out;
+	s.power.quit = on_power_quit;
+	s.power.quit_data = &s;
 	/* Strömknappen tas ifrån logind; inte pekskärmen eller volymknapparna om de också har KEY_POWER. */
 	if (!power || *power) {
 		int skip[] = { s.touch.fd, s.keys_fd };
@@ -629,7 +640,7 @@ int main(int argc, char **argv)
 		else
 			fprintf(stderr, "pekskal: kontrollsocket %s\n", ctl);
 	}
-	ret = pk_loop_run(&s.loop) ? 1 : 0;
+	ret = pk_loop_run(&s.loop) ? 1 : s.exit_status;
 
 out:
 	pk_ctl_finish(&s.ctl);
