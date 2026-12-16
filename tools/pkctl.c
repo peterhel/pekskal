@@ -20,7 +20,7 @@ static int usage(void)
 {
 	fprintf(stderr, "användning: pkctl [-s SOCKET (%s)] KOMMANDO [ARG …]\n"
 			"  shot [-ppm] [FIL]  tap X Y  drag X1 Y1 X2 Y2 MS  key TEXT  vol N\n"
-			"  back  show NAMN  apps  state\n", PK_CTL_DEFAULT);
+			"  back  show NAMN  apps  state  power short|long  screen\n", PK_CTL_DEFAULT);
 	return 2;
 }
 

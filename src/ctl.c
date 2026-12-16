@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "pngw.h"
+#include "power.h"
 #include "surface.h"
 #include "timelog.h"
 #include "utf8.h"
@@ -28,6 +29,7 @@ static const struct {
 	{ "shot", PK_CTL_SHOT, 0 }, { "tap", PK_CTL_TAP, 2 },   { "drag", PK_CTL_DRAG, 5 },
 	{ "key", PK_CTL_KEY, 0 },   { "vol", PK_CTL_VOL, 1 },   { "back", PK_CTL_BACK, 0 },
 	{ "show", PK_CTL_SHOW, 0 }, { "apps", PK_CTL_APPS, 0 }, { "state", PK_CTL_STATE, 0 },
+	{ "power", PK_CTL_POWER, 0 }, { "screen", PK_CTL_SCREEN, 0 },
 };
 
 /* key: \n, \b och \\ avkodas; annat efter \ är fel. */
@@ -70,7 +72,7 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 		if (!strcmp(buf, cmds[i].name))
 			k = (int)i;
 	if (k < 0) {
-		*err = "okänt kommando (shot, tap, drag, key, vol, back, show, apps, state)";
+		*err = "okänt kommando (shot, tap, drag, key, vol, back, show, apps, state, power, screen)";
 		return -1;
 	}
 	c->op = cmds[k].op;
@@ -87,6 +89,13 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 			return -1;
 		}
 		snprintf(c->arg, sizeof(c->arg), "%s", rest);
+		return 0;
+	case PK_CTL_POWER:
+		if (strcmp(rest, "short") && strcmp(rest, "long")) {
+			*err = "power short|long";
+			return -1;
+		}
+		c->n[0] = !strcmp(rest, "long");
 		return 0;
 	case PK_CTL_SHOT: {
 		char *tok = strtok(rest, " ");
@@ -522,6 +531,23 @@ static void key(struct pk_ctl *c, int fd, const char *text)
 	reply(fd, "ok %d tecken", n);
 }
 
+static void power(struct pk_ctl *c, int fd, bool long_press)
+{
+	struct pk_power *p = c->power;
+	if (!p) {
+		reply(fd, "fel ingen strömknapp");
+		return;
+	}
+	bool menu = p->menu;
+	pk_power_action(p, long_press ? PK_POWER_LONG : PK_POWER_SHORT, pk_now_us());
+	if (p->menu)
+		reply(fd, "ok meny");
+	else if (menu)
+		reply(fd, "ok meny stängd");
+	else
+		reply(fd, "ok skärm %s", pk_power_screen_on(p) ? "på" : "av");
+}
+
 static void run(struct pk_ctl *c, int fd, const char *line)
 {
 	struct pk_ctl_cmd cmd;
@@ -530,7 +556,7 @@ static void run(struct pk_ctl *c, int fd, const char *line)
 		reply(fd, "fel %s", err);
 		return;
 	}
-	if (cmd.op != PK_CTL_STATE && cmd.op != PK_CTL_APPS)
+	if (cmd.op != PK_CTL_STATE && cmd.op != PK_CTL_APPS && cmd.op != PK_CTL_SCREEN)
 		fprintf(c->log, "pekskal: ctl: %s\n", line);
 	switch (cmd.op) {
 	case PK_CTL_SHOT: shot(c, fd, &cmd); break;
@@ -550,6 +576,13 @@ static void run(struct pk_ctl *c, int fd, const char *line)
 	case PK_CTL_SHOW: show(c, fd, cmd.arg); break;
 	case PK_CTL_APPS: apps(c, fd); break;
 	case PK_CTL_STATE: state(c, fd); break;
+	case PK_CTL_POWER: power(c, fd, cmd.n[0]); break;
+	case PK_CTL_SCREEN:
+		if (c->power)
+			reply(fd, "ok %s", pk_power_screen_on(c->power) ? "on" : "off");
+		else
+			reply(fd, "fel ingen strömknapp");
+		break;
 	}
 }
 

@@ -603,6 +603,7 @@ int main(int argc, char **argv)
 		pk_loop_add(&s.loop, s.power_fd, on_power_input, &s);
 	/* Utan kontrollsocket går skalet som vanligt. */
 	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {
+		s.ctl.power = &s.power;
 		if (pk_ctl_listen(&s.ctl, ctl))
 			fprintf(stderr, "pekskal: ingen kontrollsocket\n");
 		else

@@ -22,6 +22,7 @@
 #include "ctl.h"
 #include "display.h"
 #include "loop.h"
+#include "power.h"
 #include "surface.h"
 #include "timelog.h"
 #include "ui_shell.h"
@@ -90,11 +91,18 @@ static void test_parse(void)
 	CHECK_EQ(pk_ctl_parse("apps", &c, &err), 0);
 	CHECK_EQ(pk_ctl_parse("state\n", &c, &err), 0);
 	CHECK(c.op == PK_CTL_STATE);
+	CHECK_EQ(pk_ctl_parse("power short", &c, &err), 0);
+	CHECK(c.op == PK_CTL_POWER && c.n[0] == 0);
+	CHECK_EQ(pk_ctl_parse("power long\n", &c, &err), 0);
+	CHECK(c.op == PK_CTL_POWER && c.n[0] == 1);
+	CHECK_EQ(pk_ctl_parse("screen", &c, &err), 0);
+	CHECK(c.op == PK_CTL_SCREEN);
 
 	static const char *bad[] = {
 		"", "tapp 1 2", "tap 1", "tap 1 2 3", "tap x 2", "tap 1 2x", "drag 1 2 3 4", "drag 1 2 3 4 0",
 		"drag 1 2 3 4 10001", "vol", "vol tio", "key", "key \\q", "show", "shot rel.png",
 		"shot /a /b", "shot -ppm rel.ppm", "back nu", "state x", "tap 1 99999999999",
+		"power", "power kort", "power short long", "screen on",
 	};
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		err = NULL;
@@ -122,6 +130,9 @@ static struct {
 	struct pk_app app;
 	struct pk_timelog log;
 	struct pk_ctl ctl;
+	struct pk_power power;
+	int execs;          /* falsk exec: inget körs på riktigt */
+	char exec_cmd[64];
 	struct pk_touch_event ev[128];
 	int nev;
 	uint64_t iter_max_us; /* längsta pk_loop_once i cmd() */
@@ -140,7 +151,7 @@ static int fake_peer_uid(int fd, uid_t *uid)
 static void prepare(void *data)
 {
 	(void)data;
-	if (pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp)) {
+	if (pk_power_prepare(&S.power, pk_now_us()) && pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp)) {
 		pk_comp_paint(&S.comp, pk_display_back(S.disp));
 		pk_timelog_drawn(&S.log, pk_now_us());
 		pk_display_flip(S.disp);
@@ -165,9 +176,19 @@ static void on_wl(void *data, int fd, short revents)
 static void on_touch(void *data, const struct pk_touch_event *ev)
 {
 	(void)data;
+	if (pk_power_touch(&S.power, ev, pk_now_us()))
+		return;
 	if (S.nev < (int)(sizeof(S.ev) / sizeof(S.ev[0])))
 		S.ev[S.nev++] = *ev;
 	pk_app_touch(&S.app, ev);
+}
+
+static int fake_exec(void *data, char *const argv[])
+{
+	(void)data;
+	S.execs++;
+	snprintf(S.exec_cmd, sizeof(S.exec_cmd), "%s %s", argv[0], argv[1] ? argv[1] : "");
+	return 0;
 }
 
 static char *logtext;
@@ -194,6 +215,9 @@ static int rig_open(void)
 	pk_loop_set_prepare(&S.loop, prepare, NULL);
 	pk_loop_add(&S.loop, pk_wl_fd(S.wl), on_wl, NULL);
 	CHECK_EQ(pk_ctl_init(&S.ctl, &S.loop, &S.app, NULL, on_touch, NULL, NULL), 0);
+	CHECK_EQ(pk_power_init(&S.power, &S.ui, S.disp, S.wl, &S.app, logf), 0);
+	S.power.exec = fake_exec;
+	S.ctl.power = &S.power;
 	real_peer_uid = S.ctl.peer_uid;
 	S.ctl.peer_uid = fake_peer_uid;
 	return 0;
@@ -548,6 +572,50 @@ static void test_shell(void)
 	rig_close();
 }
 
+/* Strömknappen simulerad: skärmen av och på, menyn, och ett val på menyn med tap fångas av den
+ * falska exec:en (reboot körs aldrig i tester). */
+static void test_power(void)
+{
+	if (rig_open())
+		return;
+	char why[600];
+	fake_uid = 0;
+	int fd = ctl_connect(why, sizeof(why));
+	CHECK(fd >= 0);
+	if (fd < 0)
+		return;
+	CHECK_STR(cmd(fd, "screen", NULL), "ok on");
+	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm av");
+	CHECK_STR(cmd(fd, "screen", NULL), "ok off");
+	CHECK(!pk_display_on(S.disp));
+	int nev = S.nev;
+	CHECK_STR(cmd(fd, "tap 400 1200", NULL), "ok"); /* kastas */
+	CHECK_EQ(S.nev, nev);
+	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm på");
+	CHECK_STR(cmd(fd, "screen", NULL), "ok on");
+	CHECK(pk_display_on(S.disp));
+
+	CHECK_STR(cmd(fd, "power long", NULL), "ok meny");
+	CHECK_STR(cmd(fd, "power short", NULL), "ok meny stängd");
+	CHECK_STR(cmd(fd, "screen", NULL), "ok on");
+	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm av");
+	CHECK_STR(cmd(fd, "power long", NULL), "ok meny"); /* tänder först */
+	CHECK_STR(cmd(fd, "screen", NULL), "ok on");
+	const struct pk_power *p = &S.power;
+	int x = p->rect.x + p->btn[PK_POWER_REBOOT].x + p->btn[PK_POWER_REBOOT].w / 2;
+	int y = p->rect.y + p->btn[PK_POWER_REBOOT].y + p->btn[PK_POWER_REBOOT].h / 2;
+	char line[64];
+	snprintf(line, sizeof(line), "tap %d %d", x, y);
+	CHECK_EQ(S.nev, nev);
+	CHECK_STR(cmd(fd, line, NULL), "ok");
+	CHECK_EQ(S.nev, nev); /* menyn tog trycket */
+	pk_loop_once(&S.loop, 0);
+	CHECK_EQ(S.execs, 1);
+	CHECK(!strcmp(S.exec_cmd, "systemctl reboot"));
+	close(fd);
+	rig_close();
+}
+
 /* Den riktiga socketen: katalog 0700, socket 0600, SO_PEERCRED. Hoppas över om sandlådan inte
  * låter oss binda en socket i filsystemet. */
 static void test_listen(void)
@@ -618,6 +686,7 @@ int main(void)
 	signal(SIGPIPE, SIG_IGN);
 	test_parse();
 	test_shell();
+	test_power();
 	test_listen();
 	char p[256];
 	snprintf(p, sizeof(p), "%s/skärm.png", tmpdir);
