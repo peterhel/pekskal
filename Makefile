@@ -7,11 +7,11 @@ WAYLAND_SCANNER ?= wayland-scanner
 B := build
 CORE := fb display display_kms surface mm touch loop timelog logbuf prio repaint mixer volkeys
 UI := zones font kbd ui_home ui_shell applist ui_vol volume
-WL := wl_server wl_keymap wl_app wl_launch xdg-shell-protocol xdg-decoration-unstable-v1-protocol
+WL := wl_server wl_dmabuf wl_keymap wl_app wl_launch xdg-shell-protocol xdg-decoration-unstable-v1-protocol linux-dmabuf-v1-protocol
 CORE_O := $(CORE:%=$(B)/%.o)
 UI_O := $(UI:%=$(B)/%.o)
 WL_O := $(WL:%=$(B)/%.o)
-PROTOS := xdg-shell xdg-decoration-unstable-v1
+PROTOS := xdg-shell xdg-decoration-unstable-v1 linux-dmabuf-v1
 GEN_H := $(PROTOS:%=$(B)/%-server-protocol.h) $(PROTOS:%=$(B)/%-client-protocol.h)
 
 all: pekskal

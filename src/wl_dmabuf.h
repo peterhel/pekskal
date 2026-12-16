@@ -1,0 +1,43 @@
+/*
+ * zwp_linux_dmabuf_v1 (version 4, och 3 och äldre för äldre klienter) så att EGL-klienter (Mesa)
+ * kan visa GPU-renderade bilder. Bara enplansformaten XRGB8888, ARGB8888, XBGR8888 och ABGR8888
+ * med modifier LINEAR annonseras och tas emot.
+ *
+ * Ingen scanout: bufferten mappas (PROT_READ) och de skadade delarna kopieras till ytans egen
+ * bild, omgivna av DMA_BUF_IOCTL_SYNC (START|READ … END|READ), precis som shm-vägen kopierar.
+ * Alfa ignoreras; ABGR/XBGR får R och B bytta vid kopian.
+ */
+#ifndef PK_WL_DMABUF_H
+#define PK_WL_DMABUF_H
+
+#include <stdbool.h>
+#include <stdio.h>
+#include <sys/types.h>
+
+#include "fb.h"
+
+struct wl_display;
+struct wl_resource;
+struct pk_dmabuf_ctx;
+struct pk_dmabuf;
+
+/* Börja (start) eller sluta läsa bufferten. 0 = gick, -1 = fel (kopian görs ändå). */
+typedef int (*pk_dmabuf_sync_fn)(void *data, int fd, bool start);
+
+/* Globalen med main_device = dev (renderingsnoden). NULL vid fel. */
+struct pk_dmabuf_ctx *pk_dmabuf_create(struct wl_display *dpy, dev_t dev);
+/* Efter wl_display_destroy (buffertarna är borta då). */
+void pk_dmabuf_destroy(struct pk_dmabuf_ctx *ctx);
+/* Byt synkroniseringen (test); NULL = DMA_BUF_IOCTL_SYNC, som en memfd utan stöd för klarar. */
+void pk_dmabuf_set_sync(struct pk_dmabuf_ctx *ctx, pk_dmabuf_sync_fn fn, void *data);
+/* Kopieringstiden: en rad per PK_DMABUF_STATS kopior till out (NULL = ingen); räknar om från noll. */
+#define PK_DMABUF_STATS 100
+void pk_dmabuf_set_log(struct pk_dmabuf_ctx *ctx, FILE *out);
+
+/* Bufferten om wl_buffer-resursen är en av våra dmabuf-buffertar, annars NULL. */
+struct pk_dmabuf *pk_dmabuf_from(struct wl_resource *buffer);
+void pk_dmabuf_size(const struct pk_dmabuf *b, int *w, int *h);
+/* Kopiera n rektanglar (buffertkoordinater, redan klippta mot bufferten) till samma ställe i dst. */
+void pk_dmabuf_copy(struct pk_dmabuf *b, struct pk_fb *dst, const struct pk_rect *r, int n);
+
+#endif
