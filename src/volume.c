@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "timelog.h"
@@ -191,8 +192,21 @@ static bool can(int fd, unsigned type, unsigned code)
 	return ioctl(fd, EVIOCGBIT(type, sizeof(bits)), bits) >= 0 && has_bit(bits, code);
 }
 
-/* Öppna path; must: använd den även om den inte kan ge type/code. */
-static int open_dev(const char *path, unsigned type, unsigned code, bool must, FILE *log)
+/* Är fd samma enhet som någon i skip? */
+static bool skipped(int fd, const int *skip, int nskip)
+{
+	struct stat a, b;
+	if (fstat(fd, &a))
+		return false;
+	for (int i = 0; i < nskip; i++)
+		if (skip[i] >= 0 && !fstat(skip[i], &b) && a.st_rdev == b.st_rdev)
+			return true;
+	return false;
+}
+
+/* Öppna path; must: använd den även om den inte kan ge type/code. Inte om den är en i skip. */
+static int open_dev(const char *path, unsigned type, unsigned code, bool must, const int *skip, int nskip,
+		    FILE *log)
 {
 	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) {
@@ -201,7 +215,7 @@ static int open_dev(const char *path, unsigned type, unsigned code, bool must, F
 		return -1;
 	}
 	bool ok = can(fd, type, code);
-	if (!ok && !must) {
+	if ((!ok && !must) || skipped(fd, skip, nskip)) {
 		close(fd);
 		return -1;
 	}
@@ -214,12 +228,17 @@ static int open_dev(const char *path, unsigned type, unsigned code, bool must, F
 
 int pk_volume_open_input(const char *path, unsigned type, unsigned code, FILE *log)
 {
+	return pk_input_open(path, type, code, NULL, 0, log);
+}
+
+int pk_input_open(const char *path, unsigned type, unsigned code, const int *skip, int nskip, FILE *log)
+{
 	if (path)
-		return open_dev(path, type, code, true, log);
+		return open_dev(path, type, code, true, NULL, 0, log);
 	for (int i = 0; i < 64; i++) {
 		char p[32];
 		snprintf(p, sizeof(p), "/dev/input/event%d", i);
-		int fd = open_dev(p, type, code, false, log);
+		int fd = open_dev(p, type, code, false, skip, nskip, log);
 		if (fd >= 0)
 			return fd;
 	}

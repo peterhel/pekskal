@@ -5,9 +5,9 @@ override LDLIBS += $(shell pkg-config --libs libdrm freetype2 wayland-server) -l
 WAYLAND_SCANNER ?= wayland-scanner
 
 B := build
-CORE := fb pngw display display_kms surface mm touch loop timelog logbuf prio repaint mixer volkeys
+CORE := fb pngw display display_kms surface mm touch loop timelog logbuf prio repaint mixer volkeys powerkey
 UI := zones font kbd ui_home ui_shell applist ui_vol volume
-WL := wl_server wl_keymap wl_app wl_launch ctl xdg-shell-protocol xdg-decoration-unstable-v1-protocol
+WL := wl_server wl_keymap wl_app wl_launch power ctl xdg-shell-protocol xdg-decoration-unstable-v1-protocol
 CORE_O := $(CORE:%=$(B)/%.o)
 UI_O := $(UI:%=$(B)/%.o)
 WL_O := $(WL:%=$(B)/%.o)
@@ -30,6 +30,9 @@ $(B)/test_ui: $(CORE_O) $(UI_O) $(B)/test_ui.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 $(B)/test_vol: $(CORE_O) $(UI_O) $(B)/test_vol.o
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+
+$(B)/test_power: $(CORE_O) $(UI_O) $(WL_O) $(B)/test_power.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 # Klienten bor i en egen fil: server- och klienthuvudena för wayland krockar i samma fil.
@@ -62,8 +65,8 @@ $(B)/test_%.o: tests/test_%.c src/*.h tests/*.h $(GEN_H) | $(B)
 $(B):
 	mkdir -p $@
 
-test: $(B)/test_core $(B)/test_ui $(B)/test_vol $(B)/test_wl $(B)/test_ctl $(B)/launch_client pkctl
-	cd $(B) && ./test_core && ./test_ui && ./test_vol && ./test_wl && ./test_ctl
+test: $(B)/test_core $(B)/test_ui $(B)/test_vol $(B)/test_power $(B)/test_wl $(B)/test_ctl $(B)/launch_client pkctl
+	cd $(B) && ./test_core && ./test_ui && ./test_vol && ./test_power && ./test_wl && ./test_ctl
 	@# pkctl utan skal: status 2 och en förklaring; fel användning: status 2.
 	./pkctl -s $(B)/finns-inte state 2>/dev/null; test $$? = 2
 	./pkctl 2>/dev/null; test $$? = 2

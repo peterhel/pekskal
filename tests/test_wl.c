@@ -83,7 +83,7 @@ static void srv_prepare(void *data)
 {
 	(void)data;
 	/* Som main, men med falsk klocka; timern ersätts av att testet flyttar klockan och pumpar. */
-	if (pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp) &&
+	if (pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp) && pk_display_on(S.disp) &&
 	    !(S.use_rp && pk_repaint_delay(&S.rp, S.now) > 0)) {
 		pk_comp_paint(&S.comp, pk_display_back(S.disp));
 		pk_timelog_drawn(&S.log, pk_now_us());
@@ -717,6 +717,49 @@ static void test_frame_without_flip(void)
 	pump(c, NULL);
 	CHECK_EQ(st.frames_done, frames + 2);
 	CHECK_EQ(S.flips, flips);
+	close_window(c);
+}
+
+/* Skärmen av: ingen flip, och den visade klientens callbacks stryps som för en dold (högst en
+ * gång per sekund); på igen: nästa callback kommer med flippen. */
+static void test_asleep(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	/* En callback på väg när skärmen släcks stryps också. */
+	int frames = st.frames_done, flips = S.flips;
+	tc_frame_commit(c);
+	CHECK_EQ(pk_display_set_power(S.disp, false), 0);
+	pk_wl_set_asleep(S.wl, true);
+	pump(c, NULL);
+	tc_draw(c, app_rect.w, app_rect.h, 0xff00ff00, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	usleep(30000);
+	pump(c, NULL);
+	CHECK_EQ(st.frames_done, frames);
+	CHECK_EQ(S.flips, flips);
+	uint64_t t0 = pk_now_us(), end = t0 + 1500000;
+	while (st.frames_done == frames && pk_now_us() < end) {
+		usleep(10000);
+		pump(c, NULL);
+	}
+	CHECK_EQ(st.frames_done, frames + 2);
+	CHECK(pk_now_us() - t0 > 900000);
+	CHECK_EQ(S.flips, flips);
+	/* På: den nya bilden flippas, och en callback som väntar strypt kommer med den. */
+	tc_frame_commit(c);
+	pump(c, NULL);
+	CHECK_EQ(st.frames_done, frames + 2);
+	CHECK_EQ(pk_display_set_power(S.disp, true), 0);
+	pk_wl_set_asleep(S.wl, false);
+	pk_comp_damage_all(&S.comp);
+	pump(c, NULL);
+	CHECK_EQ(S.flips, flips + 1);
+	CHECK_EQ(st.frames_done, frames + 3);
+	CHECK_EQ(APP_PX(), 0x00ff00);
 	close_window(c);
 }
 
@@ -1638,6 +1681,7 @@ int main(void)
 	test_dialog();
 	test_defunct_xdg_surface();
 	test_frame_without_flip();
+	test_asleep();
 	test_popup();
 	test_frames_on_destroyed_surface();
 	test_no_touch();

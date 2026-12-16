@@ -32,7 +32,7 @@ Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
               [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
               [--card-id rt5640] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
-              [--ctl /run/pekskal/ctl]
+              [--ctl /run/pekskal/ctl] [--power DEV]
 
 Hemmet visar en ruta per app (så många som ryms mellan textraden och tangentbordet). Listan
 läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal/apps.conf` (samma
@@ -59,6 +59,18 @@ hemmet visar högtalarfältet till höger i textraden nivån och visar listen vi
 (`SW_HEADPHONE_INSERT`, eller `--jack DEV`): högtalaren av och hörlurarna på, ut: tvärtom.
 Nivån sparas inte av skalet. `--verbose` loggar kortens och mixerns elementnamn.
 
+Strömknappen (första `/dev/input/event*` med `KEY_POWER` som inte är pekskärmen eller
+volymknapparna, eller `--power DEV`; `--power ""` = rör den inte) tas ifrån logind med
+`EVIOCGRAB`, annars stänger logind av plattan vid ett tryck (`HandlePowerKey=poweroff`). Går det
+inte att ta den skriver skalet en rad på stderr och låter knappen vara. Kort tryck (under 700 ms):
+skärmen av (DPMS) eller på igen. Medan den är av målas och flippas inget, appernas
+frame-callbacks stryps som för dolda appar och tryck på pekskärmen kastas; volymknapparna
+fungerar. Långt tryck (700 ms, medan knappen hålls): en meny mitt på skärmen med Starta om, Stäng
+av och Avbryt (tänder först om skärmen var av). Ett kort tryck eller Avbryt stänger den. Starta om
+och Stäng av skickar close till apparna, väntar tills de gått (högst 2 s) och kör sedan
+`systemctl reboot` respektive `systemctl poweroff` (fork + exec, utdata till loggen); går
+kommandot fel stängs menyn och skalet går vidare.
+
 Under last (tar/gzip mot eMMC, swap) ska skalet inte stanna: det går med nice `--nice` (-10) och
 ioprio best-effort 0, och apparna det startar får nice 0 och vanlig ioprio. Efter start låses
 skalets minne (`mlockall`, antalet MB loggas) och egna ytor som skapas senare låses var för sig;
@@ -83,6 +95,9 @@ släpps in. Över SSH:
     sudo ./pkctl show Musik            # visa, eller starta som ett tryck på rutan
     sudo ./pkctl apps                  # en rad per app: namn, tillstånd, pid
     sudo ./pkctl state                 # volym, skalets RSS, visad app
+    sudo ./pkctl power short           # som ett kort tryck på strömknappen: ok skärm av|på
+    sudo ./pkctl power long            # som ett långt: ok meny
+    sudo ./pkctl screen                # ok on|off
 
 Svaret skrivs på stdout och börjar med `ok` (status 0) eller `fel` (status 1); status 2 om skalet
 inte gick att nå. Skärmdumpen är det skalet komponerat (det som visas eller visas i nästa

@@ -1,0 +1,106 @@
+/*
+ * Strömknappen i skalet: skärmen av och på, och menyn Starta om / Stäng av / Avbryt.
+ * - kort tryck: skärmen av (DPMS, när ingen flip är på väg), eller på igen med full omritning;
+ *   är menyn öppen stängs den i stället;
+ * - långt tryck (medan knappen hålls): menyn i PK_SURF_MENU mitt på skärmen; var skärmen av
+ *   tänds den först;
+ * - medan skärmen är av: inga flippar och ingen målning (pk_power_prepare), klienternas
+ *   frame-callbacks stryps som för dolda appar, och tryck på pekskärmen kastas (ett finger som
+ *   redan var nere får sitt UP, så att ingen mottagare hänger kvar med ett tryck);
+ * - menyn tar alla nya tryck medan den är öppen; ett val gäller när fingret släpps på samma knapp;
+ * - Starta om / Stäng av: apparna får close, skalet väntar tills de gått, högst
+ *   PK_POWER_CLOSE_MS, och kör sedan 'systemctl reboot' / 'systemctl poweroff' genom exec
+ *   (fork + exec, ingen shell; tester sätter en egen och fångar kommandot). Går kommandot fel
+ *   stängs menyn och skalet går vidare.
+ * Ingen klocka här inne: tiderna kommer utifrån; main väcker pk_power_tick vid pk_power_deadline.
+ */
+#ifndef PK_POWER_H
+#define PK_POWER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include <linux/input.h>
+
+#include "display.h"
+#include "mm.h"
+#include "powerkey.h"
+#include "surface.h"
+#include "touch.h"
+
+#define PK_POWER_CLOSE_MS 2000
+#define PK_POWER_EXEC_MS 10000 /* längsta väntan på systemctl */
+#define PK_POWER_MENU_W_MM 80.0
+#define PK_POWER_BTN_H_MM 14.0
+#define PK_POWER_PAD_MM 4.0
+
+enum pk_power_choice { PK_POWER_REBOOT, PK_POWER_POWEROFF, PK_POWER_CANCEL, PK_POWER_BUTTONS };
+
+/* Kör argv (argv[0] söks i PATH); slutstatus, -1 om det inte gick att köra eller vänta. */
+typedef int (*pk_power_exec_fn)(void *data, char *const argv[]);
+
+struct pk_ui;
+struct pk_wl;
+struct pk_app;
+struct pk_font;
+
+struct pk_power {
+	struct pk_comp *comp;
+	struct pk_display *disp;
+	struct pk_wl *wl;   /* NULL = inga klienter att strypa */
+	struct pk_app *app; /* apparna som stängs före omstart, NULL = inga */
+	struct pk_font *font;
+	struct pk_metrics m;
+	struct pk_powerkey key;
+	bool off;  /* skärmen ska vara av */
+	bool menu; /* menyn visas */
+	int chosen; /* PK_POWER_REBOOT/POWEROFF: apparna stängs, sedan körs kommandot; -1 = inget */
+	bool ran;   /* kommandot har körts och gick bra: vänta på att systemd tar oss */
+	uint64_t close_end;
+	struct pk_rect rect; /* menyn på skärmen */
+	struct pk_rect btn[PK_POWER_BUTTONS]; /* i menyns koordinater */
+	int text_px;
+	int pressed; /* knappen menyns finger gick ned på, -1 = ingen */
+	enum { PK_POWER_PASS, PK_POWER_DROP, PK_POWER_MENU } owner[PK_TOUCH_SLOTS];
+	pk_power_exec_fn exec;
+	void *exec_data;
+	FILE *log;
+};
+
+/* Menyns yta (osynlig) mitt på skärmen; exec = pk_power_exec_default. -1 vid fel. */
+int pk_power_init(struct pk_power *p, struct pk_ui *ui, struct pk_display *disp, struct pk_wl *wl,
+		  struct pk_app *app, FILE *log);
+/* Ett kort eller långt tryck (från knappen eller pkctl). */
+void pk_power_action(struct pk_power *p, enum pk_power_action a, uint64_t now_us);
+/* En händelse från knappens enhet. */
+void pk_power_input(struct pk_power *p, const struct input_event *ev, uint64_t now_us);
+/* Pekhändelse före allt annat: true om den inte ska vidare (menyn tog den, eller skärmen är av). */
+bool pk_power_touch(struct pk_power *p, const struct pk_touch_event *ev, uint64_t now_us);
+/*
+ * Före varje poll: släcker skärmen när ingen flip är på väg, och kör kommandot när apparna gått.
+ * false = skärmen är av: måla och flippa inte.
+ */
+bool pk_power_prepare(struct pk_power *p, uint64_t now_us);
+bool pk_power_screen_on(const struct pk_power *p);
+/* När pk_power_tick ska köras härnäst, 0 = aldrig. */
+uint64_t pk_power_deadline(const struct pk_power *p);
+void pk_power_tick(struct pk_power *p, uint64_t now_us);
+
+/* fork + exec med stderr (och stdout) till loggen (data, FILE *; NULL = stderr). */
+int pk_power_exec_default(void *data, char *const argv[]);
+
+/*
+ * Öppna knappens enhet: path, eller (NULL) den första /dev/input/event* med KEY_POWER som inte är
+ * samma enhet som någon fd i skip (pekskärmen, volymknapparna; -1 = ingen). Den tas ifrån alla
+ * andra (pk_power_grab), så att logind inte stänger av plattan. -1 om ingen eller om den inte gick
+ * att ta.
+ */
+int pk_power_open_input(const char *path, const int *skip, int nskip, FILE *log);
+/* EVIOCGRAB på fd. Går det inte: en rad i loggen, fd:n stängs och -1 (knappen lämnas åt logind). */
+int pk_power_grab(int fd, const char *path, FILE *log);
+/* Läs allt på knappens fd (icke-blockerande). Efter SYN_DROPPED släpps knappen utan handling.
+ * -1 om enheten försvann. */
+int pk_power_read(struct pk_power *p, int fd, bool *dropped, uint64_t now_us);
+
+#endif

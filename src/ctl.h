@@ -15,6 +15,9 @@
  *   show NAMN                visa appen, eller starta den (som ett tryck på rutan).
  *   apps                     en rad per app: 'NAMN<tab>tillstånd [visas] [pid=N]'.
  *   state                    'ok vol=… rss=…kB visad=NAMN|hem'.
+ *   power short|long         som ett kort eller långt tryck på strömknappen. Svar 'ok skärm på|av',
+ *                            'ok meny' eller 'ok meny stängd'.
+ *   screen                   'ok on' eller 'ok off'.
  *
  * Tryck och drag går genom samma väg som pekskärmen (touch-callbacken: volymlist, app,
  * tangentbord, tidslogg) men med en egen slot, PK_TOUCH_SYNTH_SLOT. Ett tryck eller drag åt
@@ -52,11 +55,13 @@ enum pk_ctl_op {
 	PK_CTL_SHOW,
 	PK_CTL_APPS,
 	PK_CTL_STATE,
+	PK_CTL_POWER,
+	PK_CTL_SCREEN,
 };
 
 struct pk_ctl_cmd {
 	enum pk_ctl_op op;
-	int n[5];  /* tap X Y, drag X1 Y1 X2 Y2 MS, vol N */
+	int n[5];  /* tap X Y, drag X1 Y1 X2 Y2 MS, vol N, power: 1 = long */
 	bool ppm;  /* shot -ppm */
 	char arg[PK_CTL_LINE_MAX]; /* shot: filen ("" = standard), key: texten avkodad, show: namnet */
 };
@@ -66,11 +71,13 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err);
 
 struct pk_app;
 struct pk_volume;
+struct pk_power;
 
 struct pk_ctl {
 	struct pk_loop *loop;
 	struct pk_app *app;    /* ui, comp och wl nås genom appen */
 	struct pk_volume *vol; /* NULL = ingen volym */
+	struct pk_power *power; /* sätts efter pk_ctl_init; NULL = ingen strömknapp */
 	pk_touch_cb touch;     /* samma som pekskärmens */
 	void *touch_data;
 	FILE *log;

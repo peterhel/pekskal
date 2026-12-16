@@ -1,0 +1,498 @@
+/*
+ * Värdtester för strömknappen: knapplogiken med falsk klocka, skärmen av och på och menyn genom
+ * ett headless-skal (hem, tangentbord, wayland, appar), och kommandot genom en falsk exec.
+ * Värdens /dev/input rörs aldrig, och reboot/poweroff körs aldrig.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <linux/input.h>
+
+#include "display_priv.h"
+#include "power.h"
+#include "powerkey.h"
+#include "surface.h"
+#include "ui_shell.h"
+#include "wl_app.h"
+#include "wl_server.h"
+
+static int failed, checks;
+
+#define CHECK(c)                                                                     \
+	do {                                                                         \
+		checks++;                                                            \
+		if (!(c)) {                                                          \
+			failed++;                                                    \
+			fprintf(stderr, "%s:%d: FEL: %s\n", __FILE__, __LINE__, #c); \
+		}                                                                    \
+	} while (0)
+
+#define CHECK_EQ(a, b)                                                                     \
+	do {                                                                               \
+		long long _a = (a), _b = (b);                                              \
+		checks++;                                                                  \
+		if (_a != _b) {                                                            \
+			failed++;                                                          \
+			fprintf(stderr, "%s:%d: FEL: %s = %lld, väntade %lld\n", __FILE__, \
+				__LINE__, #a, _a, _b);                                     \
+		}                                                                          \
+	} while (0)
+
+#define MS 1000ULL
+
+static void test_powerkey(void)
+{
+	struct pk_powerkey k;
+	pk_powerkey_init(&k);
+	uint64_t t = 1000 * MS;
+	CHECK_EQ(pk_powerkey_deadline(&k), 0);
+
+	/* Kort: inget vid ned, kort vid släpp före 700 ms. */
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 1, t), PK_POWER_NONE);
+	CHECK_EQ(pk_powerkey_deadline(&k), t + 700 * MS);
+	CHECK_EQ(pk_powerkey_tick(&k, t + 699 * MS), PK_POWER_NONE);
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 0, t + 699 * MS), PK_POWER_SHORT);
+	CHECK_EQ(pk_powerkey_deadline(&k), 0);
+	CHECK_EQ(pk_powerkey_tick(&k, t + 800 * MS), PK_POWER_NONE);
+
+	/* Långt: vid 700 ms medan knappen hålls, en gång; släppet ger inget. Upprepning ignoreras. */
+	t = 3000 * MS;
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 1, t), PK_POWER_NONE);
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 2, t + 300 * MS), PK_POWER_NONE);
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 1, t + 400 * MS), PK_POWER_NONE); /* dubbel ned */
+	CHECK_EQ(pk_powerkey_deadline(&k), t + 700 * MS);
+	CHECK_EQ(pk_powerkey_tick(&k, t + 700 * MS), PK_POWER_LONG);
+	CHECK_EQ(pk_powerkey_deadline(&k), 0);
+	CHECK_EQ(pk_powerkey_tick(&k, t + 900 * MS), PK_POWER_NONE);
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 2, t + 950 * MS), PK_POWER_NONE);
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 0, t + 2000 * MS), PK_POWER_NONE);
+
+	/* Sen väckning: släppt efter 700 ms utan att tick hann = långt, inte kort. */
+	t = 6000 * MS;
+	pk_powerkey_key(&k, KEY_POWER, 1, t);
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 0, t + 700 * MS), PK_POWER_LONG);
+
+	/* Släpp utan ned, andra knappar: inget. */
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 0, t + 800 * MS), PK_POWER_NONE);
+	CHECK_EQ(pk_powerkey_key(&k, KEY_VOLUMEUP, 1, t + 800 * MS), PK_POWER_NONE);
+	CHECK_EQ(pk_powerkey_deadline(&k), 0);
+
+	/* Tappad (SYN_DROPPED): släppt utan handling, och nästa tryck börjar om. */
+	t = 9000 * MS;
+	pk_powerkey_key(&k, KEY_POWER, 1, t);
+	pk_powerkey_release(&k);
+	CHECK_EQ(pk_powerkey_deadline(&k), 0);
+	CHECK_EQ(pk_powerkey_tick(&k, t + 800 * MS), PK_POWER_NONE);
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 0, t + 800 * MS), PK_POWER_NONE);
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 1, t + 900 * MS), PK_POWER_NONE);
+	CHECK_EQ(pk_powerkey_key(&k, KEY_POWER, 0, t + 1000 * MS), PK_POWER_SHORT);
+}
+
+#define SCREEN_W 800
+#define SCREEN_H 1280
+#define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+/* Skalet i miniatyr, som main kopplar det. */
+static struct {
+	struct pk_display *disp;
+	struct pk_comp comp;
+	struct pk_ui ui;
+	struct pk_wl *wl;
+	struct pk_app app;
+	struct pk_power power;
+	int flips;
+	int passed; /* pekhändelser som gick vidare till skalet */
+	/* Falsk exec: det senaste kommandot, och vad den svarar. */
+	char cmd[64];
+	int execs, exec_status;
+} S;
+
+static void on_flip(void *data, uint64_t t_us)
+{
+	(void)data;
+	S.flips++;
+	pk_wl_flip_done(S.wl, t_us);
+}
+
+static int fake_exec(void *data, char *const argv[])
+{
+	(void)data;
+	S.execs++;
+	snprintf(S.cmd, sizeof(S.cmd), "%s %s", argv[0], argv[1] ? argv[1] : "");
+	return S.exec_status;
+}
+
+static FILE *logf;
+
+static int rig_open(void)
+{
+	memset(&S, 0, sizeof(S));
+	struct pk_metrics m = { SCREEN_W, SCREEN_H, 107, 172 };
+	S.disp = pk_display_open_headless(SCREEN_W, SCREEN_H);
+	pk_display_set_flip_cb(S.disp, on_flip, NULL);
+	pk_comp_init(&S.comp, SCREEN_W, SCREEN_H);
+	CHECK_EQ(pk_ui_init(&S.ui, &S.comp, &m, FONT), 0);
+	S.wl = pk_wl_create(&S.comp, S.disp, m.w_mm, m.h_mm);
+	CHECK(S.wl != NULL);
+	if (!S.wl)
+		return -1;
+	CHECK_EQ(pk_app_init(&S.app, &S.ui, S.wl, NULL), 0);
+	CHECK_EQ(pk_app_set_command(&S.app, "true", geteuid() ? "phablet" : "nobody"), 0);
+	logf = fopen("/dev/null", "w");
+	CHECK_EQ(pk_power_init(&S.power, &S.ui, S.disp, S.wl, &S.app, logf), 0);
+	S.power.exec = fake_exec;
+	return 0;
+}
+
+static void rig_close(void)
+{
+	pk_app_finish(&S.app);
+	pk_wl_destroy(S.wl);
+	pk_ui_finish(&S.ui);
+	pk_comp_finish(&S.comp);
+	pk_display_close(S.disp);
+	fclose(logf);
+}
+
+/* Ett varv som mains prepare: strömmen först, sedan målning och flip om skärmen får. */
+static void frame(uint64_t now)
+{
+	if (pk_power_prepare(&S.power, now) && pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp)) {
+		pk_comp_paint(&S.comp, pk_display_back(S.disp));
+		CHECK_EQ(pk_display_flip(S.disp), 0);
+	}
+	pk_wl_flush(S.wl);
+}
+
+/* Som mains touch-callback: strömmen först, sedan resten av skalet. */
+static void touch(enum pk_touch_type type, int slot, int x, int y, uint64_t now)
+{
+	struct pk_touch_event ev = { type, slot, x, y, now };
+	if (pk_power_touch(&S.power, &ev, now))
+		return;
+	S.passed++;
+	pk_app_touch(&S.app, &ev);
+}
+
+static void tap(int x, int y, uint64_t now)
+{
+	touch(PK_TOUCH_DOWN, 0, x, y, now);
+	touch(PK_TOUCH_UP, 0, x, y, now + 50 * MS);
+}
+
+static uint32_t screen_px(int x, int y)
+{
+	return *pk_fb_at(pk_display_front(S.disp), x, y) & 0xffffff;
+}
+
+/* Mitten av menyknappen i på skärmen. */
+static void btn_center(int i, int *x, int *y)
+{
+	const struct pk_power *p = &S.power;
+	*x = p->rect.x + p->btn[i].x + p->btn[i].w / 2;
+	*y = p->rect.y + p->btn[i].y + p->btn[i].h / 2;
+}
+
+static void key(int value, uint64_t now)
+{
+	struct input_event ev = { .type = EV_KEY, .code = KEY_POWER, .value = value };
+	pk_power_input(&S.power, &ev, now);
+}
+
+static void test_screen(void)
+{
+	if (rig_open())
+		return;
+	uint64_t t = 1000 * MS;
+	frame(t);
+	CHECK_EQ(S.flips, 1); /* hemmets första bild */
+	uint32_t home = screen_px(5, SCREEN_H / 2);
+
+	/* Ett finger nere när skärmen släcks får sitt UP; allt nytt kastas. */
+	touch(PK_TOUCH_DOWN, 1, 400, 1200, t);
+	CHECK_EQ(S.passed, 1);
+
+	/* Kort tryck med knappen: av. Flip på väg: DPMS väntar på den. */
+	pk_surface_damage(&S.comp, PK_SURF_BG, (struct pk_rect){ 0, 0, 10, 10 });
+	pk_comp_paint(&S.comp, pk_display_back(S.disp));
+	S.disp->pending = true; /* headless flippar direkt; här är en på väg */
+	key(1, t);
+	CHECK(pk_power_screen_on(&S.power));
+	key(0, t + 100 * MS);
+	CHECK(!pk_power_screen_on(&S.power));
+	frame(t + 101 * MS);
+	CHECK(pk_display_on(S.disp));
+	pk_display_flip_done(S.disp, t + 110 * MS);
+	int flips = S.flips;
+	frame(t + 120 * MS);
+	CHECK(!pk_display_on(S.disp));
+
+	/* Av: ingen målning, inga flippar, tryck kastas (kön töms ändå: de läses och slängs). */
+	touch(PK_TOUCH_MOTION, 1, 410, 1200, t + 130 * MS);
+	touch(PK_TOUCH_UP, 1, 410, 1200, t + 140 * MS);
+	CHECK_EQ(S.passed, 3);
+	unsigned seq = S.comp.seq;
+	tap(100, 100, t + 200 * MS);
+	tap(400, 1200, t + 300 * MS); /* tangentbordet: skulle ha skrivit */
+	CHECK_EQ(S.passed, 3);
+	CHECK_EQ(S.comp.seq, seq);
+	pk_fb_fill(pk_surface_fb(&S.comp, PK_SURF_BG), (struct pk_rect){ 0, 0, SCREEN_W, SCREEN_H }, 0x123456);
+	pk_surface_damage(&S.comp, PK_SURF_BG, (struct pk_rect){ 0, 0, 10, 10 });
+	for (int i = 0; i < 5; i++)
+		frame(t + 400 * MS + i);
+	CHECK_EQ(S.flips, flips);
+	CHECK_EQ(screen_px(5, SCREEN_H / 2), home);
+
+	/* Volymknapparna och annat i skalet ändrar ytor medan den är av; på: allt ritas om. */
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 500 * MS);
+	CHECK(pk_power_screen_on(&S.power));
+	CHECK(pk_display_on(S.disp));
+	CHECK(pk_comp_has_damage(&S.comp));
+	frame(t + 501 * MS);
+	CHECK_EQ(S.flips, flips + 1);
+	CHECK_EQ(screen_px(5, SCREEN_H / 2), 0x123456); /* hela, inte bara den skadade rutan */
+	CHECK_EQ(screen_px(SCREEN_W - 1, 300), 0x123456);
+	tap(100, 100, t + 600 * MS);
+	CHECK_EQ(S.passed, 5);
+
+	/* Av och på igen innan prepare hann: skärmen släcktes aldrig. */
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 700 * MS);
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 710 * MS);
+	frame(t + 720 * MS);
+	CHECK(pk_display_on(S.disp));
+	CHECK(pk_power_screen_on(&S.power));
+
+	/* Långt tryck medan skärmen är av: på först, sedan menyn. */
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 800 * MS);
+	frame(t + 801 * MS);
+	CHECK(!pk_display_on(S.disp));
+	key(1, t + 900 * MS);
+	CHECK_EQ(pk_power_deadline(&S.power), t + 1600 * MS);
+	pk_power_tick(&S.power, t + 1599 * MS);
+	CHECK(!pk_power_screen_on(&S.power));
+	pk_power_tick(&S.power, t + 1600 * MS);
+	CHECK(pk_power_screen_on(&S.power));
+	CHECK(pk_display_on(S.disp));
+	CHECK(S.power.menu);
+	CHECK(S.comp.surf[PK_SURF_MENU].visible);
+	key(0, t + 2000 * MS); /* släppet efter ett långt: inget */
+	CHECK(S.power.menu);
+	CHECK(pk_power_screen_on(&S.power));
+	rig_close();
+}
+
+/* Menyn i 107x172 mm (800x1280): mitt på, knappar minst 12 mm höga, inga överlapp. */
+static void test_menu_layout(void)
+{
+	if (rig_open())
+		return;
+	const struct pk_power *p = &S.power;
+	double px_per_mm = SCREEN_H / 172.0;
+	CHECK(p->rect.x >= 0 && p->rect.y >= 0);
+	CHECK(p->rect.x + p->rect.w <= SCREEN_W && p->rect.y + p->rect.h <= SCREEN_H);
+	CHECK(abs(p->rect.x + p->rect.w / 2 - SCREEN_W / 2) <= 1);
+	CHECK(abs(p->rect.y + p->rect.h / 2 - SCREEN_H / 2) <= 1);
+	for (int i = 0; i < PK_POWER_BUTTONS; i++) {
+		struct pk_rect b = p->btn[i];
+		CHECK(b.h >= 12 * px_per_mm);
+		CHECK(b.w >= 40 * px_per_mm);
+		CHECK(pk_rect_contains((struct pk_rect){ 0, 0, p->rect.w, p->rect.h }, b));
+		for (int j = 0; j < i; j++)
+			CHECK(pk_rect_empty(pk_rect_intersect(b, p->btn[j])));
+	}
+	/* Ordningen uppifrån: Starta om, Stäng av, Avbryt. */
+	CHECK(p->btn[PK_POWER_REBOOT].y < p->btn[PK_POWER_POWEROFF].y);
+	CHECK(p->btn[PK_POWER_POWEROFF].y < p->btn[PK_POWER_CANCEL].y);
+
+	/* Synlig och överst: menyns färg på skärmen, inte hemmets. */
+	pk_power_action(&S.power, PK_POWER_LONG, 1000 * MS);
+	frame(1000 * MS);
+	int x, y;
+	btn_center(PK_POWER_CANCEL, &x, &y);
+	uint32_t cancel = screen_px(p->rect.x + p->btn[PK_POWER_CANCEL].x + 2, y);
+	btn_center(PK_POWER_REBOOT, &x, &y);
+	uint32_t reboot = screen_px(p->rect.x + p->btn[PK_POWER_REBOOT].x + 2, y);
+	CHECK(cancel != reboot);
+	CHECK(screen_px(p->rect.x + 1, p->rect.y + 1) != reboot);
+	pk_fb_write_ppm(pk_display_front(S.disp), "power_menu.ppm");
+	rig_close();
+}
+
+static void test_menu_choice(void)
+{
+	if (rig_open())
+		return;
+	uint64_t t = 1000 * MS;
+	int x, y, x2, y2;
+
+	/* Avbryt stänger, och ett kort tryck stänger. Utanför menyn: tas men gör inget. */
+	pk_power_action(&S.power, PK_POWER_LONG, t);
+	CHECK(S.power.menu);
+	tap(5, 5, t);
+	CHECK_EQ(S.passed, 0);
+	CHECK(S.power.menu);
+	btn_center(PK_POWER_CANCEL, &x, &y);
+	tap(x, y, t + 100 * MS);
+	CHECK(!S.power.menu);
+	CHECK(!S.comp.surf[PK_SURF_MENU].visible);
+	pk_power_action(&S.power, PK_POWER_LONG, t + 200 * MS);
+	pk_power_action(&S.power, PK_POWER_LONG, t + 210 * MS); /* redan öppen */
+	CHECK(S.power.menu);
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 300 * MS);
+	CHECK(!S.power.menu);
+	CHECK(pk_power_screen_on(&S.power)); /* stängde menyn, släckte inte */
+
+	/* Ned på en knapp, upp på en annan: inget val. */
+	pk_power_action(&S.power, PK_POWER_LONG, t + 400 * MS);
+	btn_center(PK_POWER_REBOOT, &x, &y);
+	btn_center(PK_POWER_CANCEL, &x2, &y2);
+	touch(PK_TOUCH_DOWN, 0, x, y, t + 500 * MS);
+	CHECK_EQ(S.power.pressed, PK_POWER_REBOOT);
+	touch(PK_TOUCH_MOTION, 0, x2, y2, t + 520 * MS);
+	touch(PK_TOUCH_UP, 0, x2, y2, t + 540 * MS);
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+
+	/* Starta om: inga appar kör, så kommandot körs i nästa prepare. */
+	tap(x, y, t + 600 * MS);
+	CHECK_EQ(S.power.chosen, PK_POWER_REBOOT);
+	CHECK_EQ(S.execs, 0);
+	frame(t + 700 * MS);
+	CHECK_EQ(S.execs, 1);
+	CHECK(!strcmp(S.cmd, "systemctl reboot"));
+	frame(t + 800 * MS);
+	CHECK_EQ(S.execs, 1); /* en gång */
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 900 * MS); /* inget ångrar ett val */
+	CHECK(S.power.menu);
+	CHECK(pk_power_screen_on(&S.power));
+	rig_close();
+
+	/* Stäng av, och kommandot går fel: menyn stängs och skalet går vidare. */
+	if (rig_open())
+		return;
+	S.exec_status = 1;
+	pk_power_action(&S.power, PK_POWER_LONG, t);
+	btn_center(PK_POWER_POWEROFF, &x, &y);
+	tap(x, y, t + 100 * MS);
+	pk_power_tick(&S.power, t + 200 * MS);
+	CHECK_EQ(S.execs, 1);
+	CHECK(!strcmp(S.cmd, "systemctl poweroff"));
+	CHECK(!S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+	tap(100, 100, t + 300 * MS);
+	CHECK_EQ(S.passed, 2);
+	rig_close();
+}
+
+/* En app som kör får close (här: ingen klient, så SIGTERM direkt); kommandot väntar tills den
+ * gått, högst PK_POWER_CLOSE_MS. */
+static pid_t fake_app(bool ignore_term)
+{
+	pid_t pid = fork();
+	if (pid == 0) {
+		/* Inte testets utdata (make väntar annars på den), och aldrig längre än 10 s. */
+		int null = open("/dev/null", O_WRONLY);
+		dup2(null, STDOUT_FILENO);
+		dup2(null, STDERR_FILENO);
+		alarm(10);
+		setsid();
+		if (ignore_term)
+			signal(SIGTERM, SIG_IGN);
+		for (;;)
+			pause();
+	}
+	return pid;
+}
+
+static void test_close_apps(void)
+{
+	if (rig_open())
+		return;
+	uint64_t t = 1000 * MS;
+	int x, y;
+	struct pk_app_entry *e = &S.app.e[0];
+	CHECK(e->used);
+	e->pid = fake_app(false);
+	usleep(20000); /* setsid före SIGTERM till gruppen */
+	pk_power_action(&S.power, PK_POWER_LONG, t);
+	btn_center(PK_POWER_REBOOT, &x, &y);
+	tap(x, y, t + 100 * MS);
+	CHECK_EQ(pk_power_deadline(&S.power), t + 150 * MS + PK_POWER_CLOSE_MS * MS);
+	frame(t + 200 * MS);
+	CHECK_EQ(S.execs, 0);
+	for (int i = 0; i < 100 && e->pid; i++) {
+		usleep(10000);
+		pk_app_reap(&S.app);
+	}
+	CHECK_EQ(e->pid, 0);
+	frame(t + 300 * MS);
+	CHECK_EQ(S.execs, 1);
+	rig_close();
+
+	/* Den som inte går: kommandot körs ändå när tiden är ute. */
+	if (rig_open())
+		return;
+	e = &S.app.e[0];
+	pid_t pid = e->pid = fake_app(true);
+	usleep(20000);
+	pk_power_action(&S.power, PK_POWER_LONG, t);
+	tap(x, y, t + 100 * MS);
+	frame(t + 200 * MS);
+	pk_app_reap(&S.app);
+	pk_power_tick(&S.power, t + 150 * MS + PK_POWER_CLOSE_MS * MS - 1);
+	CHECK_EQ(S.execs, 0);
+	pk_power_tick(&S.power, t + 150 * MS + PK_POWER_CLOSE_MS * MS);
+	CHECK_EQ(S.execs, 1);
+	CHECK(e->pid != 0);
+	kill(pid, SIGKILL);
+	waitpid(pid, NULL, 0);
+	e->pid = 0;
+	rig_close();
+}
+
+/* Riktig exec (inte systemctl): status och utdata till loggen. Grab på något som inte är en
+ * evdev-enhet: en rad i loggen, fd:n stängd. */
+static void test_exec_grab(void)
+{
+	char *text = NULL;
+	size_t len = 0;
+	FILE *log = open_memstream(&text, &len);
+	char *ok[] = { "true", NULL }, *bad[] = { "sh", "-c", "echo hej >&2; exit 3", NULL };
+	char *none[] = { "pekskal-finns-inte", NULL };
+	CHECK_EQ(pk_power_exec_default(log, ok), 0);
+	CHECK_EQ(pk_power_exec_default(log, bad), 3);
+	CHECK_EQ(pk_power_exec_default(log, none), 127);
+	int fds[2];
+	CHECK_EQ(pipe(fds), 0);
+	CHECK_EQ(pk_power_grab(fds[0], "/dev/input/eventX", log), -1);
+	CHECK(fcntl(fds[0], F_GETFD) == -1 && errno == EBADF);
+	close(fds[1]);
+	fclose(log);
+	CHECK(strstr(text, "pekskal: sh: hej") != NULL);
+	CHECK(strstr(text, "pekskal-finns-inte") != NULL);
+	CHECK(strstr(text, "/dev/input/eventX gick inte att ta") != NULL);
+	free(text);
+}
+
+int main(void)
+{
+	signal(SIGPIPE, SIG_IGN);
+	test_powerkey();
+	test_screen();
+	test_menu_layout();
+	test_menu_choice();
+	test_close_apps();
+	test_exec_grab();
+	if (failed) {
+		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
+		return 1;
+	}
+	printf("ok: %d kontroller (strömknapp)\n", checks);
+	return 0;
+}

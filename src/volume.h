@@ -65,6 +65,8 @@ void pk_volume_tick(struct pk_volume *v, uint64_t now_us);
  * (EVIOCGBIT), t.ex. EV_KEY/KEY_VOLUMEUP eller EV_SW/SW_HEADPHONE_INSERT. -1 om ingen.
  */
 int pk_volume_open_input(const char *path, unsigned type, unsigned code, FILE *log);
+/* Samma, men enheter som är samma som någon av fd:erna i skip (-1 = ingen) hoppas över. */
+int pk_input_open(const char *path, unsigned type, unsigned code, const int *skip, int nskip, FILE *log);
 /* Uttagets läge nu (EVIOCGSW): 1 inne, 0 ute, -1 okänt. */
 int pk_volume_jack_state(int fd);
 /*

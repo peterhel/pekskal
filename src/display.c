@@ -39,10 +39,24 @@ int pk_display_fd(const struct pk_display *d) { return d->fd; }
 
 int pk_display_flip(struct pk_display *d)
 {
-	if (d->pending)
+	if (d->pending || d->off)
 		return -1;
 	return d->ops->flip(d);
 }
+
+int pk_display_set_power(struct pk_display *d, bool on)
+{
+	if (d->pending)
+		return -1;
+	if (d->off == !on)
+		return 0;
+	if (d->ops->set_power && d->ops->set_power(d, on))
+		return -1;
+	d->off = !on;
+	return 0;
+}
+
+bool pk_display_on(const struct pk_display *d) { return !d->off; }
 
 int pk_display_dispatch(struct pk_display *d)
 {

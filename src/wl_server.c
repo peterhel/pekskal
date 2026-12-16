@@ -90,6 +90,7 @@ struct pk_wl {
 	struct wl_list frames_hidden;
 	struct wl_event_source *hidden_timer;
 	bool hidden_armed;
+	bool asleep; /* skärmen är av: alla callbacks som för dolda */
 	bool owned[PK_TOUCH_SLOTS]; /* fingret gick ned i den visade klienten */
 	int keymap_fd;
 	size_t keymap_len;
@@ -688,8 +689,9 @@ static void surface_commit(struct wl_client *c, struct wl_resource *r)
 	struct pk_wl *wl = s->wl;
 
 	/* Det som committas nu kommer med i den flip som begärs härnäst. Är en flip redan på
-	 * väg syns det först i flippen efter den. En dold klient får vänta på hidden_timer. */
-	struct wl_list *dst = s->cl != wl->shown		    ? &wl->frames_hidden
+	 * väg syns det först i flippen efter den. En dold klient, eller vilken som helst medan
+	 * skärmen är av, får vänta på hidden_timer. */
+	struct wl_list *dst = s->cl != wl->shown || wl->asleep ? &wl->frames_hidden
 			      : pk_display_flip_pending(wl->disp) ? &wl->frames_later
 								  : &wl->frames_next;
 	wl_list_insert_list(dst->prev, &s->frames);
@@ -1461,6 +1463,27 @@ bool pk_wl_client_mapped(const struct pk_wl *wl, struct wl_client *c)
 }
 struct wl_client *pk_wl_shown(const struct pk_wl *wl) { return wl->shown ? wl->shown->client : NULL; }
 
+/* Den visade klientens strypta callbacks till nästa flip (den visas, eller skärmen tänds). */
+static void unhide_frames(struct pk_wl *wl)
+{
+	struct wl_resource *cb, *tmp;
+	wl_resource_for_each_safe(cb, tmp, &wl->frames_hidden) {
+		if (wl_resource_get_client(cb) != wl->shown->client)
+			continue;
+		unlink_res(cb);
+		wl_list_insert(wl->frames_next.prev, wl_resource_get_link(cb));
+	}
+}
+
+/* Skärmen är av: det som väntade på en flip stryps som för en dold klient. */
+static void hide_frames(struct pk_wl *wl)
+{
+	wl_list_insert_list(wl->frames_hidden.prev, &wl->frames_next);
+	wl_list_init(&wl->frames_next);
+	wl_list_insert_list(wl->frames_hidden.prev, &wl->frames_later);
+	wl_list_init(&wl->frames_later);
+}
+
 void pk_wl_show(struct pk_wl *wl, struct wl_client *c)
 {
 	struct cl *n = cl_of(c), *o = wl->shown;
@@ -1490,15 +1513,21 @@ void pk_wl_show(struct pk_wl *wl, struct wl_client *c)
 		}
 		configure_all(n);
 		focus(wl, true);
-		struct wl_resource *cb, *tmp;
-		wl_resource_for_each_safe(cb, tmp, &wl->frames_hidden) {
-			if (wl_resource_get_client(cb) != n->client)
-				continue;
-			unlink_res(cb);
-			wl_list_insert(wl->frames_next.prev, wl_resource_get_link(cb));
-		}
+		if (!wl->asleep)
+			unhide_frames(wl);
 	}
 	recompose_all(wl);
+}
+
+void pk_wl_set_asleep(struct pk_wl *wl, bool asleep)
+{
+	if (wl->asleep == asleep)
+		return;
+	wl->asleep = asleep;
+	if (asleep)
+		hide_frames(wl);
+	else if (wl->shown)
+		unhide_frames(wl);
 }
 
 int pk_wl_close(struct pk_wl *wl, struct wl_client *c)
@@ -1543,7 +1572,9 @@ void pk_wl_flush(struct pk_wl *wl)
 {
 	/* Väntar callbacks på en flip som inte kommer (inget skadat, t.ex. en commit utan buffert
 	 * eller en dold app): skicka dem ändå, men inte tätare än FRAME_MS så att en klient som
-	 * animerar i bakgrunden inte snurrar. */
+	 * animerar i bakgrunden inte snurrar. Är skärmen av stryps de som för dolda. */
+	if (wl->asleep)
+		hide_frames(wl);
 	if (!wl_list_empty(&wl->frames_next) && !wl->timer_armed && !pk_display_flip_pending(wl->disp) &&
 	    !pk_comp_has_damage(wl->comp)) {
 		int64_t ms = FRAME_MS - (int64_t)(pk_now_us() - wl->last_frame_us) / 1000;

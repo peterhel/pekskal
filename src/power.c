@@ -1,0 +1,364 @@
+#include "power.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "font.h"
+#include "timelog.h"
+#include "ui_shell.h"
+#include "volume.h"
+#include "wl_app.h"
+#include "wl_server.h"
+#include "zones.h"
+
+#define MENU_BG pk_rgb(0x30, 0x34, 0x3c)
+#define BTN_BG pk_rgb(0x50, 0x58, 0x66)
+#define BTN_WARN pk_rgb(0xa0, 0x30, 0x30)
+#define BTN_DOWN pk_rgb(0x70, 0x90, 0xc0)
+#define TEXT_FG pk_rgb(0xf4, 0xf4, 0xf0)
+#define TEXT_MM 5.0
+#define GAP_MM 3.0
+
+static const char *const labels[PK_POWER_BUTTONS] = { "Starta om", "Stäng av", "Avbryt" };
+static const char *const busy[2] = { "Startar om …", "Stänger av …" };
+static const char *const verbs[2] = { "reboot", "poweroff" };
+
+static void draw(struct pk_power *p)
+{
+	struct pk_fb *fb = pk_surface_fb(p->comp, PK_SURF_MENU);
+	struct pk_rect all = { 0, 0, p->rect.w, p->rect.h };
+	pk_fb_fill(fb, all, MENU_BG);
+	if (p->chosen >= 0) {
+		/* Valt: bara vad som händer, inga knappar. */
+		pk_font_draw_centered(p->font, p->text_px, fb, all, busy[p->chosen], TEXT_FG);
+	} else {
+		for (int i = 0; i < PK_POWER_BUTTONS; i++) {
+			uint32_t bg = i == p->pressed ? BTN_DOWN : i == PK_POWER_CANCEL ? BTN_BG : BTN_WARN;
+			pk_fb_fill(fb, p->btn[i], bg);
+			pk_font_draw_centered(p->font, p->text_px, fb, p->btn[i], labels[i], TEXT_FG);
+		}
+	}
+	pk_surface_damage(p->comp, PK_SURF_MENU, all);
+}
+
+int pk_power_init(struct pk_power *p, struct pk_ui *ui, struct pk_display *disp, struct pk_wl *wl,
+		  struct pk_app *app, FILE *log)
+{
+	memset(p, 0, sizeof(*p));
+	p->comp = ui->comp;
+	p->disp = disp;
+	p->wl = wl;
+	p->app = app;
+	p->font = ui->font;
+	p->m = ui->home.m;
+	p->log = log;
+	p->chosen = -1;
+	p->pressed = -1;
+	p->exec = pk_power_exec_default;
+	p->exec_data = log;
+	pk_powerkey_init(&p->key);
+	/* Knapparna under varandra, menyn så hög som de behöver och mitt på skärmen. */
+	const struct pk_metrics *m = &p->m;
+	double w = m->w_mm - 2 * PK_POWER_PAD_MM < PK_POWER_MENU_W_MM ? m->w_mm - 2 * PK_POWER_PAD_MM : PK_POWER_MENU_W_MM;
+	double h = 2 * PK_POWER_PAD_MM + PK_POWER_BUTTONS * PK_POWER_BTN_H_MM + (PK_POWER_BUTTONS - 1) * GAP_MM;
+	p->rect = pk_mm_rect(m, (m->w_mm - w) / 2, (m->h_mm - h) / 2, w, h);
+	for (int i = 0; i < PK_POWER_BUTTONS; i++) {
+		struct pk_rect b = pk_mm_rect(m, (m->w_mm - w) / 2 + PK_POWER_PAD_MM,
+					      (m->h_mm - h) / 2 + PK_POWER_PAD_MM + i * (PK_POWER_BTN_H_MM + GAP_MM),
+					      w - 2 * PK_POWER_PAD_MM, PK_POWER_BTN_H_MM);
+		p->btn[i] = (struct pk_rect){ b.x - p->rect.x, b.y - p->rect.y, b.w, b.h };
+	}
+	p->text_px = pk_mm_to_px_y(m, TEXT_MM);
+	return pk_surface_alloc(p->comp, PK_SURF_MENU, p->rect.x, p->rect.y, p->rect.w, p->rect.h);
+}
+
+bool pk_power_screen_on(const struct pk_power *p)
+{
+	return !p->off;
+}
+
+static void screen(struct pk_power *p, bool on)
+{
+	if (p->off == !on)
+		return;
+	p->off = !on;
+	if (p->log)
+		fprintf(p->log, "pekskal: skärmen %s\n", on ? "på" : "av");
+	if (p->wl)
+		pk_wl_set_asleep(p->wl, !on);
+	if (!on)
+		return; /* DPMS i pk_power_prepare, när ingen flip är på väg */
+	if (!pk_display_on(p->disp))
+		pk_display_set_power(p->disp, true);
+	pk_comp_damage_all(p->comp); /* allt som ändrats medan den var av */
+}
+
+static void show_menu(struct pk_power *p, bool show)
+{
+	p->menu = show;
+	p->pressed = -1;
+	pk_surface_set_visible(p->comp, PK_SURF_MENU, show);
+	if (show)
+		draw(p);
+}
+
+void pk_power_action(struct pk_power *p, enum pk_power_action a, uint64_t now_us)
+{
+	(void)now_us;
+	if (a == PK_POWER_NONE || p->chosen >= 0)
+		return; /* valt: inget ångrar det */
+	if (a == PK_POWER_SHORT) {
+		if (p->menu)
+			show_menu(p, false);
+		else
+			screen(p, p->off);
+		return;
+	}
+	screen(p, true);
+	if (!p->menu)
+		show_menu(p, true);
+}
+
+void pk_power_input(struct pk_power *p, const struct input_event *ev, uint64_t now_us)
+{
+	if (ev->type == EV_KEY)
+		pk_power_action(p, pk_powerkey_key(&p->key, ev->code, ev->value, now_us), now_us);
+}
+
+/* Alla appar som kör får close; hemmet visas. */
+static void close_apps(struct pk_power *p)
+{
+	if (!p->app)
+		return;
+	for (int i = 0; i < PK_APP_MAX; i++)
+		if (p->app->e[i].used && (p->app->e[i].client || p->app->e[i].pid))
+			pk_app_close(p->app, i);
+}
+
+static bool apps_gone(const struct pk_power *p)
+{
+	if (!p->app)
+		return true;
+	for (int i = 0; i < PK_APP_MAX; i++)
+		if (p->app->e[i].used && (p->app->e[i].client || p->app->e[i].pid))
+			return false;
+	return true;
+}
+
+static void choose(struct pk_power *p, int i, uint64_t now_us)
+{
+	if (i == PK_POWER_CANCEL) {
+		show_menu(p, false);
+		return;
+	}
+	p->chosen = i;
+	p->pressed = -1;
+	p->close_end = now_us + PK_POWER_CLOSE_MS * 1000ULL;
+	if (p->log)
+		fprintf(p->log, "pekskal: %s: stänger apparna\n", labels[i]);
+	draw(p);
+	close_apps(p);
+}
+
+/* Apparna har gått eller tiden är ute: kör kommandot. */
+static void run(struct pk_power *p, uint64_t now_us)
+{
+	if (p->chosen < 0 || p->ran || (!apps_gone(p) && now_us < p->close_end))
+		return;
+	char *argv[] = { "systemctl", (char *)verbs[p->chosen], NULL };
+	if (p->log)
+		fprintf(p->log, "pekskal: kör systemctl %s%s\n", verbs[p->chosen], apps_gone(p) ? "" : " (apparna har inte gått)");
+	int st = p->exec(p->exec_data, argv);
+	if (st == 0) {
+		p->ran = true;
+		return;
+	}
+	if (p->log)
+		fprintf(p->log, "pekskal: systemctl %s gick inte (status %d), skalet går vidare\n", verbs[p->chosen], st);
+	p->chosen = -1;
+	show_menu(p, false);
+}
+
+/* Vilken knapp (x, y) på skärmen träffar, -1 = ingen. */
+static int hit(const struct pk_power *p, int x, int y)
+{
+	for (int i = 0; i < PK_POWER_BUTTONS; i++) {
+		struct pk_rect b = p->btn[i];
+		b.x += p->rect.x;
+		b.y += p->rect.y;
+		if (pk_rect_contains(b, (struct pk_rect){ x, y, 1, 1 }))
+			return i;
+	}
+	return -1;
+}
+
+bool pk_power_touch(struct pk_power *p, const struct pk_touch_event *ev, uint64_t now_us)
+{
+	if (ev->slot < 0 || ev->slot >= PK_TOUCH_SLOTS)
+		return p->off || p->menu;
+	if (ev->type == PK_TOUCH_DOWN)
+		p->owner[ev->slot] = p->off ? PK_POWER_DROP : p->menu ? PK_POWER_MENU : PK_POWER_PASS;
+	int own = p->owner[ev->slot];
+	if (ev->type == PK_TOUCH_UP)
+		p->owner[ev->slot] = PK_POWER_PASS;
+	if (own == PK_POWER_PASS)
+		return false;
+	if (own == PK_POWER_DROP || !p->menu || p->chosen >= 0)
+		return true;
+	/* Menyn: knappen fingret gick ned på lyser; valet gäller om det släpps på samma knapp. */
+	int b = hit(p, ev->x, ev->y);
+	if (ev->type == PK_TOUCH_DOWN) {
+		p->pressed = b;
+		draw(p);
+	} else if (ev->type == PK_TOUCH_UP) {
+		int was = p->pressed;
+		p->pressed = -1;
+		if (was >= 0 && was == b)
+			choose(p, b, now_us);
+		else
+			draw(p);
+	}
+	return true;
+}
+
+bool pk_power_prepare(struct pk_power *p, uint64_t now_us)
+{
+	run(p, now_us);
+	if (!p->off)
+		return true;
+	if (pk_display_on(p->disp) && !pk_display_flip_pending(p->disp) && pk_display_set_power(p->disp, false)) {
+		/* Gick den inte att släcka är den på: då ska den också visa det som händer. */
+		if (p->log)
+			fprintf(p->log, "pekskal: skärmen gick inte att släcka\n");
+		screen(p, true);
+		return true;
+	}
+	return false;
+}
+
+uint64_t pk_power_deadline(const struct pk_power *p)
+{
+	uint64_t k = pk_powerkey_deadline(&p->key), c = p->chosen >= 0 && !p->ran ? p->close_end : 0;
+	return !k ? c : !c || k < c ? k : c;
+}
+
+void pk_power_tick(struct pk_power *p, uint64_t now_us)
+{
+	pk_power_action(p, pk_powerkey_tick(&p->key, now_us), now_us);
+	run(p, now_us);
+}
+
+int pk_power_exec_default(void *data, char *const argv[])
+{
+	FILE *log = data ? data : stderr;
+	int pfd[2];
+	if (pipe2(pfd, O_CLOEXEC)) {
+		fprintf(log, "pekskal: %s: pipe: %s\n", argv[0], strerror(errno));
+		return -1;
+	}
+	pid_t pid = fork();
+	if (pid < 0) {
+		fprintf(log, "pekskal: %s: fork: %s\n", argv[0], strerror(errno));
+		close(pfd[0]);
+		close(pfd[1]);
+		return -1;
+	}
+	if (pid == 0) {
+		/* Barnet: utdata till pipen, inget annat av skalets, signalerna som vanligt. */
+		dup2(pfd[1], STDOUT_FILENO);
+		dup2(pfd[1], STDERR_FILENO);
+		close_range(3, ~0U, 0);
+		sigset_t none;
+		sigemptyset(&none);
+		sigprocmask(SIG_SETMASK, &none, NULL);
+		execvp(argv[0], argv);
+		dprintf(STDERR_FILENO, "%s: %s\n", argv[0], strerror(errno));
+		_exit(127);
+	}
+	close(pfd[1]);
+	/* systemctl svarar när jobbet ligger i kö; utdata rad för rad till loggen. */
+	char buf[1024];
+	size_t n = 0;
+	uint64_t end = pk_now_us() + PK_POWER_EXEC_MS * 1000ULL;
+	for (;;) {
+		uint64_t now = pk_now_us();
+		struct pollfd pl = { pfd[0], POLLIN, 0 };
+		if (now >= end || poll(&pl, 1, (int)((end - now) / 1000) + 1) <= 0) {
+			if (errno == EINTR && pk_now_us() < end)
+				continue;
+			break;
+		}
+		ssize_t r = read(pfd[0], buf + n, sizeof(buf) - 1 - n);
+		if (r <= 0)
+			break;
+		n += (size_t)r;
+		if (n == sizeof(buf) - 1)
+			break;
+	}
+	close(pfd[0]);
+	buf[n] = 0;
+	for (char *line = strtok(buf, "\n"); line; line = strtok(NULL, "\n"))
+		fprintf(log, "pekskal: %s: %s\n", argv[0], line);
+	int st;
+	pid_t w;
+	while ((w = waitpid(pid, &st, pk_now_us() < end ? 0 : WNOHANG)) < 0 && errno == EINTR)
+		;
+	if (w != pid) {
+		fprintf(log, "pekskal: %s svarar inte\n", argv[0]);
+		return -1;
+	}
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+int pk_power_grab(int fd, const char *path, FILE *log)
+{
+	if (ioctl(fd, EVIOCGRAB, 1)) {
+		if (log)
+			fprintf(log, "pekskal: strömknappen %s gick inte att ta (EVIOCGRAB: %s); den lämnas åt "
+				     "systemet (logind stänger av vid tryck)\n", path ? path : "?", strerror(errno));
+		close(fd);
+		return -1;
+	}
+	return 0;
+}
+
+int pk_power_open_input(const char *path, const int *skip, int nskip, FILE *log)
+{
+	int fd = pk_input_open(path, EV_KEY, KEY_POWER, skip, nskip, log);
+	if (fd < 0) {
+		if (log)
+			fprintf(log, "pekskal: ingen strömknapp\n");
+		return -1;
+	}
+	return pk_power_grab(fd, path, log) ? -1 : fd;
+}
+
+int pk_power_read(struct pk_power *p, int fd, bool *dropped, uint64_t now_us)
+{
+	struct input_event ev[16];
+	for (;;) {
+		ssize_t n = read(fd, ev, sizeof(ev));
+		if (n < 0)
+			return errno == EAGAIN ? 0 : -1;
+		if (n == 0)
+			return -1;
+		for (size_t i = 0; i < (size_t)n / sizeof(ev[0]); i++) {
+			if (ev[i].type == EV_SYN && ev[i].code == SYN_DROPPED) {
+				/* Släppet kan vara borta: hellre inget tryck än ett långt som aldrig tar slut. */
+				*dropped = true;
+				pk_powerkey_release(&p->key);
+			} else if (*dropped) {
+				if (ev[i].type == EV_SYN && ev[i].code == SYN_REPORT)
+					*dropped = false;
+			} else {
+				pk_power_input(p, &ev[i], now_us);
+			}
+		}
+	}
+}
