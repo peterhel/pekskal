@@ -289,6 +289,13 @@ static void test_keymap_lookup(void)
 	CHECK(pk_keymap_lookup(PK_KEYSYM_BACKSPACE, &code, &mods));
 	CHECK_EQ(code, KEY_BACKSPACE);
 	CHECK(!pk_keymap_lookup(pk_keysym_from_cp(0x263a), &code, &mods)); /* ☺ finns inte */
+	CHECK(pk_keymap_lookup(PK_KEYSYM_ESCAPE, &code, &mods));
+	CHECK_EQ(code, KEY_ESC);
+	CHECK(pk_keymap_lookup(PK_KEYSYM_F(5), &code, &mods));
+	CHECK_EQ(code, KEY_F5);
+	CHECK_EQ(mods, 0);
+	CHECK(pk_keymap_lookup(PK_KEYSYM_F(12), &code, &mods));
+	CHECK_EQ(code, KEY_F12);
 
 	const char *s = "aå€☺";
 	CHECK_EQ(pk_utf8_next(&s), 'a');
@@ -304,6 +311,8 @@ static void test_keymap_lookup(void)
 	CHECK(km && strlen(km) + 1 == len);
 	CHECK(km && strstr(km, "<AD11> = 34;"));
 	CHECK(km && strstr(km, "key <AD11> { type = \"TWO_LEVEL\", [ aring, Aring ] };"));
+	CHECK(km && strstr(km, "key <FK05> { type = \"ONE_LEVEL\", [ F5 ] };"));
+	CHECK(km && strstr(km, "modifier_map Control { <LCTL> };"));
 	free(km);
 }
 
@@ -473,6 +482,14 @@ static void test_client(void)
 	pump(c, NULL);
 	CHECK_EQ(st.nkey, 8);
 	CHECK_EQ(st.key[6].key, KEY_BACKSPACE);
+	/* Ctrl+F5 (ScummVM:s meny): Ctrl nere runt trycket, sedan inga modifierare. */
+	CHECK_EQ(pk_wl_send_key(S.wl, PK_KEYSYM_F(5), PK_MOD_CTRL), 0);
+	pump(c, NULL);
+	CHECK_EQ(st.nkey, 10);
+	CHECK_EQ(st.key[8].key, KEY_F5);
+	CHECK_EQ(st.key[8].mods, PK_MOD_CTRL);
+	CHECK_EQ(st.key[9].mods, PK_MOD_CTRL);
+	CHECK_EQ(st.mods, 0);
 
 	/* Klienten går: appen avkartas och en ny klient får komma in. */
 	tc_disconnect(c);

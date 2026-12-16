@@ -1844,11 +1844,12 @@ bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev)
 	return true;
 }
 
-int pk_wl_send_keysym(struct pk_wl *wl, uint32_t keysym)
+int pk_wl_send_key(struct pk_wl *wl, uint32_t keysym, uint32_t extra_mods)
 {
 	uint32_t code, mods;
 	if (!shown_top(wl) || !pk_keymap_lookup(keysym, &code, &mods))
 		return -1;
+	mods |= extra_mods;
 	uint32_t t = now_ms();
 	struct wl_resource *r;
 	wl_resource_for_each(r, &wl->keyboards)
@@ -1863,6 +1864,11 @@ int pk_wl_send_keysym(struct pk_wl *wl, uint32_t keysym)
 			wl_keyboard_send_modifiers(r, wl_display_next_serial(wl->dpy), 0, 0, 0, 0);
 	}
 	return 0;
+}
+
+int pk_wl_send_keysym(struct pk_wl *wl, uint32_t keysym)
+{
+	return pk_wl_send_key(wl, keysym, 0);
 }
 
 int pk_wl_send_utf8(struct pk_wl *wl, const char *utf8)
