@@ -41,6 +41,27 @@ static void update_tile(struct pk_app_entry *e)
 	pk_home_set_tile_state(&a->ui->home, index_of(a, e), e->pid > 0 || e->client, e->launching, e->closing);
 }
 
+static void clear_entry(struct pk_app_entry *e)
+{
+	struct pk_app *a = e->a;
+	struct wl_event_source *lt = e->launch_timer, *ct = e->close_timer;
+	if (lt)
+		wl_event_source_timer_update(lt, 0);
+	if (ct)
+		wl_event_source_timer_update(ct, 0);
+	*e = (struct pk_app_entry){ .a = a, .launch_timer = lt, .close_timer = ct };
+	pk_home_set_tile(&a->ui->home, index_of(a, e), NULL, 0);
+}
+
+/* En okänd app (från socketen, eller borttagen ur listan) som gått helt: rutan bort. */
+static bool clear_if_gone(struct pk_app_entry *e)
+{
+	if (!e->unknown || e->client || e->pid)
+		return false;
+	clear_entry(e);
+	return true;
+}
+
 static void stop_closing(struct pk_app_entry *e)
 {
 	e->closing = 0;
@@ -246,18 +267,6 @@ static void on_map(void *data, struct wl_client *c, bool mapped)
 	update_tile(e);
 }
 
-static void clear_entry(struct pk_app_entry *e)
-{
-	struct pk_app *a = e->a;
-	struct wl_event_source *lt = e->launch_timer, *ct = e->close_timer;
-	if (lt)
-		wl_event_source_timer_update(lt, 0);
-	if (ct)
-		wl_event_source_timer_update(ct, 0);
-	*e = (struct pk_app_entry){ .a = a, .launch_timer = lt, .close_timer = ct };
-	pk_home_set_tile(&a->ui->home, index_of(a, e), NULL, 0);
-}
-
 /* En klient som skalet inte startat blir en egen app (visas om inget annat visas); en klient som går släpps. */
 static void on_client(void *data, struct wl_client *c, bool connected)
 {
@@ -295,42 +304,107 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 		pk_app_show(a, -1);
 	if (a->pending == index_of(a, e))
 		a->pending = -1;
-	if (e->unknown) {
-		clear_entry(e);
-		return;
-	}
 	if (e->closing && !e->pid)
 		stop_closing(e);
+	if (clear_if_gone(e))
+		return;
 	update_tile(e);
+}
+
+static bool running(const struct pk_app_entry *e)
+{
+	return e->used && (e->client || e->pid || e->launching || e->closing);
+}
+
+/* Posten får appen d; rutan ritas om (och ikonen läses) bara om namn, färg eller ikon ändrats. */
+static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
+{
+	struct pk_app *a = e->a;
+	struct pk_home *h = &a->ui->home;
+	int i = index_of(a, e);
+	uint32_t color = d->has_color ? d->color : PK_HOME_TILE_COLOR;
+	bool same = e->used && h->tile[i].used && !strcmp(e->name, d->name) && e->color == color && !strcmp(e->icon, d->icon);
+	e->used = true;
+	e->unknown = false;
+	snprintf(e->name, sizeof(e->name), "%s", d->name);
+	snprintf(e->cmd, sizeof(e->cmd), "%s", d->cmd);
+	snprintf(e->icon, sizeof(e->icon), "%s", d->icon);
+	e->color = color;
+	e->landscape = d->landscape;
+	e->audio = d->audio;
+	if (same)
+		return;
+	pk_home_set_tile(h, i, e->name, e->color);
+	if (e->icon[0])
+		pk_home_set_tile_icon(h, i, e->icon, stderr);
+	update_tile(e);
+}
+
+static int find_def(const struct pk_applist *l, const char *name)
+{
+	for (int k = 0; k < l->n; k++)
+		if (!strcmp(l->a[k].name, name))
+			return k;
+	return -1;
+}
+
+void pk_app_update_apps(struct pk_app *a, const struct pk_applist *l)
+{
+	struct pk_home *h = &a->ui->home;
+	bool placed[PK_APPLIST_MAX] = { false }, keep[PK_APP_MAX] = { false };
+	/* Appar som kör står kvar på sin ruta. */
+	for (int i = 0; i < PK_APP_MAX; i++) {
+		struct pk_app_entry *e = &a->e[i];
+		if (!running(e))
+			continue;
+		keep[i] = true;
+		int k = find_def(l, e->name);
+		if (k >= 0 && !placed[k]) {
+			set_def(e, &l->a[k]);
+			placed[k] = true;
+		} else if (!e->unknown) {
+			fprintf(stderr, "pekskal: %s finns inte längre i applistan; rutan tas bort när den gått\n", e->name);
+			e->unknown = true;
+			e->cmd[0] = 0;
+		}
+	}
+	/* Resten i listans ordning på de lediga rutorna. */
+	int k = 0, left = 0, out = 0;
+	for (int i = 0; i < h->ntiles; i++) {
+		if (keep[i])
+			continue;
+		while (k < l->n && placed[k])
+			k++;
+		if (k < l->n) {
+			set_def(&a->e[i], &l->a[k]);
+			placed[k++] = true;
+		} else if (a->e[i].used) {
+			clear_entry(&a->e[i]);
+		}
+	}
+	for (int j = 0; j < l->n; j++)
+		out += !placed[j];
+	if ((left = out)) {
+		fprintf(stderr, "pekskal: %d av %d appar får inte plats på hemmet:", left, l->n);
+		for (int j = 0; j < l->n; j++)
+			if (!placed[j])
+				fprintf(stderr, " %s%s", l->a[j].name, --left ? "," : "\n");
+	}
+	/* Var listan tom vid start är användaren inte prövad än. */
+	if (!a->can_launch && l->n > out && a->user_name)
+		a->can_launch = pk_launch_user(&a->user, a->user_name) == 0;
 }
 
 int pk_app_set_apps(struct pk_app *a, const struct pk_applist *l, const char *user)
 {
-	struct pk_home *h = &a->ui->home;
 	pk_app_show(a, -1);
 	for (int i = 0; i < PK_APP_MAX; i++)
 		clear_entry(&a->e[i]);
-	int n = l->n < h->ntiles ? l->n : h->ntiles;
-	for (int i = 0; i < n; i++) {
-		struct pk_app_entry *e = &a->e[i];
-		const struct pk_app_def *d = &l->a[i];
-		e->used = true;
-		snprintf(e->name, sizeof(e->name), "%s", d->name);
-		snprintf(e->cmd, sizeof(e->cmd), "%s", d->cmd);
-		e->color = d->has_color ? d->color : PK_HOME_TILE_COLOR;
-		e->landscape = d->landscape;
-		e->audio = d->audio;
-		pk_home_set_tile(h, i, e->name, e->color);
-		if (d->icon[0])
-			pk_home_set_tile_icon(h, i, d->icon, stderr);
-	}
-	if (l->n > n) {
-		fprintf(stderr, "pekskal: %d av %d appar får inte plats på hemmet:", l->n - n, l->n);
-		for (int i = n; i < l->n; i++)
-			fprintf(stderr, " %s%s", l->a[i].name, i + 1 < l->n ? "," : "\n");
-	}
-	a->can_launch = n > 0 && pk_launch_user(&a->user, user) == 0;
-	return n > 0 && !a->can_launch ? -1 : 0;
+	a->user_name = user;
+	a->can_launch = false;
+	pk_app_update_apps(a, l);
+	bool any = a->e[0].used;
+	return any && !a->can_launch ? -1 : 0;
 }
 
 int pk_app_set_command(struct pk_app *a, const char *cmd, const char *user)
@@ -377,7 +451,8 @@ void pk_app_reap(struct pk_app *a)
 			set_launching(e, false);
 		if (e->closing && !e->client)
 			stop_closing(e);
-		update_tile(e);
+		if (!clear_if_gone(e))
+			update_tile(e);
 	}
 }
 
