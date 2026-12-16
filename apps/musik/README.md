@@ -77,6 +77,13 @@ Protokollet (en rad per kommando, ett svar per kommando) står i `src/proto.h`: 
 Adresserna skickas till pkspelare men aldrig tillbaka, och loggas inte: fel loggas med spårets
 namn.
 
+Ett spår som inte går att öppna (filen saknas, strömmen svarar inte) hoppas över, och mpv går
+vidare till nästa. Går ljudutgången inte att öppna (mpv:s ao-init, t.ex. när pulse håller
+ljudkortet) faller alla spår likadant: då stannar pkspelare pausad på spåret, med "ljudet är
+upptaget: …" i tillståndet, försöker igen efter 4 s (högst 3 gånger) och vid resume. pkmusik
+visar felet så länge det står i tillståndet. `test_spelare` provar det med en falsk libmpv
+(`tests/fake_mpv.c`, `build/fake/libmpv.so.2`) som felar i ao-init.
+
 ## Konfig
 
 `~/.config/pekskal/musik.conf`, se `musik.conf.example`:

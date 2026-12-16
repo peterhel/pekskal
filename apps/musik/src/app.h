@@ -53,6 +53,9 @@ struct mu_app {
 	/* Det spelarens rad visar när inget fel står där. */
 	char now_title[256], now_sub[256];
 	bool error_shown;
+	/* pkspelare står pausad på felet (ljudkortet upptaget) och rapporterar det tills det är
+	 * över: det står kvar till dess, inte bara MU_ERROR_HOLD_S. */
+	bool error_held;
 };
 
 int mu_app_init(struct mu_app *a, const struct mu_conf *conf, struct mu_ui *ui, struct mu_ops ops);
@@ -67,7 +70,8 @@ void mu_app_player(struct mu_app *a, const struct mu_state *s);
 void mu_app_time(struct mu_app *a, double pos);
 /* pkspelare svarar inte (förbindelsen bröts eller gick inte att få). */
 void mu_app_lost(struct mu_app *a);
-/* Står ett uppspelningsfel på spelarens rad? Ta bort det (efter MU_ERROR_HOLD_S). */
+/* Står ett uppspelningsfel på spelarens rad? Ta bort det (efter MU_ERROR_HOLD_S; inte ett som
+ * pkspelare fortfarande rapporterar medan den står pausad). */
 bool mu_app_error_shown(const struct mu_app *a);
 void mu_app_clear_error(struct mu_app *a);
 

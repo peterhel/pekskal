@@ -2,10 +2,12 @@
  * pkspelare som egen process (riktig mpv, ao=null) mot en WAV som testet skriver: protokollet
  * över socketen, prenumeration (positionen högst en gång i sekunden), paus, hopp, fel som syns
  * i tillståndet utan adress, tillståndsfilen (0600) och att en ny pkspelare fortsätter pausad
- * där den förra slutade. argv[1] = pkspelare.
+ * där den förra slutade. Med en falsk libmpv (argv[2], katalogen med fake_mpv.c:s libmpv.so.2):
+ * ljudkortet upptaget, pkspelare stannar pausad på spåret och försöker igen. argv[1] = pkspelare.
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -183,6 +185,14 @@ static bool is_paused(const struct mu_state *s) { return s->paused; }
 static bool after_10(const struct mu_state *s) { return s->index == 0 && s->pos >= 10 && s->pos < 13; }
 static bool has_error(const struct mu_state *s) { return s->error != NULL; }
 static bool any(const struct mu_state *s) { (void)s; return true; }
+static bool no_index(const struct mu_state *s) { return s->index < 0; }
+static bool busy_at_1(const struct mu_state *s)
+{
+	return s->index == 1 && s->paused && s->error && strstr(s->error, "ljudet är upptaget");
+}
+static bool busy_at_0(const struct mu_state *s) { return s->index == 0 && s->paused && s->error; }
+static bool plays_1(const struct mu_state *s) { return s->index == 1 && !s->paused && !s->error && s->pos >= 2; }
+static bool plays_0(const struct mu_state *s) { return s->index == 0 && !s->paused && !s->error && s->pos >= 2; }
 
 static pid_t peer_pid(int fd)
 {
@@ -315,6 +325,101 @@ static void test_activation(void)
 	close(during);
 	close(lfd);
 	unlink(asock);
+}
+
+static void touch(const char *path)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+	if (fd >= 0)
+		close(fd);
+}
+
+/* Ljudutgången går inte att öppna (pulse håller kortet): fel i ao-init på varje spår. pkspelare
+ * hoppar inte igenom listan till index -1 utan stannar pausad på spåret med felet i tillståndet,
+ * försöker igen efter några sekunder, och vid resume. */
+static void test_ao_busy(const char *fakedir)
+{
+	char dir[PATH_MAX], busy[300];
+	if (!realpath(fakedir, dir)) {
+		printf("test_spelare: ingen falsk libmpv i %s\n", fakedir);
+		failed++;
+		return;
+	}
+	snprintf(busy, sizeof(busy), "%s/upptaget", tmp);
+	touch(busy);
+	setenv("LD_LIBRARY_PATH", dir, 1);
+	setenv("FAKE_MPV_BUSY", busy, 1);
+	int conn[2];
+	pid_t pid = start_spelare(conn, 2);
+	unsetenv("LD_LIBRARY_PATH");
+	unsetenv("FAKE_MPV_BUSY");
+	int fd = conn[0], sub = conn[1];
+	CHECK(fd >= 0 && sub >= 0);
+	if (fd < 0 || sub < 0)
+		return;
+	CHECK(!strncmp(ask(sub, "subscribe"), "{", 1));
+
+	struct mu_playlist l = { 0 };
+	mu_playlist_add(&l, "Ett", "", "/finns/inte/1.flac", "local");
+	mu_playlist_add(&l, "Två", "", "/finns/inte/2.flac", "local");
+	mu_playlist_add(&l, "Tre", "", "/finns/inte/3.flac", "local");
+	char *play = mu_cmd_play(&l, 1);
+	CHECK(!strcmp(ask(fd, play), "ok"));
+	struct mu_state s = { 0 };
+	all_n = 0;
+	CHECK(wait_state(sub, &s, busy_at_1, 3000) == 0);
+	CHECK(s.count == 3 && s.error_title && !strcmp(s.error_title, "Två"));
+	CHECK(s.error && strstr(s.error, "audio output initialization failed"));
+	mu_state_clear(&s);
+	CHECK(wait_state(sub, &s, no_index, 1000) != 0); /* aldrig vidare till index -1 */
+	mu_state_clear(&s);
+	/* Felet står kvar i tillståndet, inte bara i rapporten där det hände. */
+	CHECK(ask_state(fd, &s) == 0 && busy_at_1(&s));
+	mu_state_clear(&s);
+	/* Ett automatiskt nytt försök faller likadant: samma spår, fortfarande pausad. */
+	all_n = 0;
+	CHECK(wait_state(sub, &s, busy_at_1, 6000) == 0);
+	mu_state_clear(&s);
+	CHECK(strstr(all, "\"index\":-1") == NULL);
+
+	/* Pausad: inga fler försök. Kortet blir ledigt, resume spelar samma spår. */
+	CHECK(!strcmp(ask(fd, "pause"), "ok"));
+	unlink(busy);
+	CHECK(!strcmp(ask(fd, "resume"), "ok"));
+	CHECK(wait_state(sub, &s, plays_1, 5000) == 0);
+	mu_state_clear(&s);
+
+	/* Upptaget igen: faller, och spelar av sig själv när kortet blir ledigt. */
+	touch(busy);
+	free(play);
+	play = mu_cmd_play(&l, 0);
+	CHECK(!strcmp(ask(fd, play), "ok"));
+	CHECK(wait_state(sub, &s, busy_at_0, 3000) == 0);
+	mu_state_clear(&s);
+	unlink(busy);
+	CHECK(wait_state(sub, &s, plays_0, 9000) == 0);
+	mu_state_clear(&s);
+	free(play);
+	mu_playlist_clear(&l);
+
+	CHECK(!strcmp(ask(fd, "stop"), "ok"));
+	kill(pid, SIGTERM);
+	int wst;
+	waitpid(pid, &wst, 0);
+	CHECK(exited_ok(wst, "pkspelare med falsk libmpv"));
+	close(fd);
+	close(sub);
+
+	char log[8192] = "";
+	FILE *lf = fopen(errlog, "r");
+	size_t n = lf ? fread(log, 1, sizeof(log) - 1, lf) : 0;
+	log[n] = 0;
+	if (lf)
+		fclose(lf);
+	CHECK(strstr(log, "pkspelare: kan inte spela \"Två\": ljudet är upptaget: audio output initialization failed") != NULL);
+	CHECK(strstr(log, "pkspelare: försöker spela igen (1 av ") != NULL);
+	if (failed)
+		printf("pkspelare stderr (hela):\n%s", log);
 }
 
 int main(int argc, char **argv)
@@ -478,6 +583,9 @@ int main(int argc, char **argv)
 	CHECK(!strstr(log, "HEMLIG") && !strstr(log, "api_key") && !strstr(log, "127.0.0.1"));
 	CHECK(!strstr(all, "HEMLIG") && !strstr(all, "api_key"));
 	mu_playlist_clear(&l);
+
+	if (argc > 2)
+		test_ao_busy(argv[2]);
 
 	int failed_before = failed;
 	test_activation();
