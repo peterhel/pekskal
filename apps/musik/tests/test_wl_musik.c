@@ -48,7 +48,7 @@ static struct {
 	struct pk_comp comp;
 	struct pk_loop loop;
 	struct pk_wl *wl;
-	int commits;
+	int commits, flips;
 } S;
 
 static void prepare(void *data)
@@ -64,6 +64,7 @@ static void prepare(void *data)
 static void flipped(void *data, uint64_t t)
 {
 	(void)data;
+	S.flips++;
 	pk_wl_flip_done(S.wl, t);
 }
 
@@ -83,6 +84,13 @@ static void on_commit(void *data, uint64_t t)
 {
 	(void)data, (void)t;
 	S.commits++;
+}
+
+/* Som wl_app.c när en app visas eller man går Hem: visa klienten och appytan ihop. */
+static void show(struct wl_client *c)
+{
+	pk_wl_show(S.wl, c);
+	pk_surface_set_visible(&S.comp, PK_SURF_APP, c != NULL);
 }
 
 static long now_ms(void)
@@ -253,6 +261,30 @@ int main(int argc, char **argv)
 	CHECK(cpu_ticks(pid) - cpu0 <= 1);
 	printf("pkmusik RSS i vila (Wayland, 800x840): %ld kB\n", rss_kb(pid));
 
+	/* Hem och tillbaka: skalet släpper den dolda appens bild och skickar configure när den
+	 * visas igen; pkmusik ska då rita hela fönstret på nytt (inom 2 flippar). */
+	show(NULL);
+	pump(300);
+	CHECK(!pk_wl_mapped(S.wl));
+	CHECK(px(SCREEN_W - 5, app.y + 5) != 0x262626); /* hemmet syns, inte appen */
+	show(wc);
+	int f0 = S.flips;
+	PUMP_UNTIL(S.flips >= f0 + 2, 2000);
+	CHECK(S.flips >= f0 + 2);
+	CHECK(px(SCREEN_W - 5, app.y + 5) == 0x262626);
+	CHECK(px(SCREEN_W - 5, app.y + app.h - 5) == 0x1e2a30);
+	CHECK(sum(0, head + 3 * row) == sources);
+	pk_fb_write_ppm(pk_display_front(S.disp), "wl_tillbaka.ppm");
+	/* Två gånger till, utan paus emellan. */
+	for (int i = 0; i < 2; i++) {
+		show(NULL);
+		pump(50);
+		show(wc);
+		f0 = S.flips;
+		PUMP_UNTIL(S.flips >= f0 + 2, 2000);
+		CHECK(sum(0, head + 3 * row) == sources);
+	}
+
 	/* Drag på raden "Lokalt" (5 mm): ingen vy byts. */
 	int lokalt_y = head + row + row / 2;
 	touch(PK_TOUCH_DOWN, 200, lokalt_y);
@@ -303,6 +335,16 @@ int main(int argc, char **argv)
 		printf("pkmusik under uppspelning: %d bilder på 3 s, RSS %ld kB\n", n, rss_kb(pid));
 		CHECK(n >= 2 && n <= 4);
 		pk_fb_write_ppm(pk_display_front(S.disp), "wl_spelar.ppm");
+		/* Dold medan den spelar: tidslinjens bilder hålls av servern (bufferten upptagen).
+		 * Tillbaka: hela fönstret ritas när bufferten släpps, inom 2 flippar. */
+		show(NULL);
+		pump(2500);
+		show(wc);
+		int f1 = S.flips;
+		PUMP_UNTIL(S.flips >= f1 + 2, 2000);
+		CHECK(px(app.w / 2 - mm_x(1.2), app.y + app.h - mm_y(MU_CTRL_MM) / 2) == 0x4fc3f7); /* paus: vänstra strecket */
+		CHECK(px(SCREEN_W - 5, app.y + 5) == 0x262626);
+		pk_fb_write_ppm(pk_display_front(S.disp), "wl_spelar_tillbaka.ppm");
 		/* Paus: timern stannar. */
 		tap(app.w / 2, app.h - mm_y(MU_CTRL_MM) / 2);
 		pump(500);
