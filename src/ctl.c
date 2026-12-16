@@ -20,6 +20,7 @@
 #include "utf8.h"
 #include "volume.h"
 #include "wl_app.h"
+#include "wl_keymap.h"
 
 static const struct {
 	const char *name;
@@ -30,14 +31,77 @@ static const struct {
 	{ "key", PK_CTL_KEY, 0 },   { "vol", PK_CTL_VOL, 1 },   { "back", PK_CTL_BACK, 0 },
 	{ "show", PK_CTL_SHOW, 0 }, { "apps", PK_CTL_APPS, 0 }, { "state", PK_CTL_STATE, 0 },
 	{ "power", PK_CTL_POWER, 0 }, { "screen", PK_CTL_SCREEN, 0 }, { "restart-shell", PK_CTL_RESTART_SHELL, 0 },
+	{ "key-meta", PK_CTL_META, 0 },
 };
 
-/* key: \n, \b och \\ avkodas; annat efter \ är fel. */
+static const struct {
+	const char *name;
+	uint32_t keysym;
+} specials[] = {
+	{ "esc", PK_KEYSYM_ESCAPE },	 { "enter", PK_KEYSYM_RETURN }, { "tab", PK_KEYSYM_TAB },
+	{ "backspace", PK_KEYSYM_BACKSPACE }, { "delete", PK_KEYSYM_DELETE }, { "up", PK_KEYSYM_UP },
+	{ "down", PK_KEYSYM_DOWN },	 { "left", PK_KEYSYM_LEFT },	 { "right", PK_KEYSYM_RIGHT },
+};
+
+/* Namnets keysym, eller 0. */
+static uint32_t special_sym(const char *name, size_t len)
+{
+	for (size_t i = 0; i < sizeof(specials) / sizeof(specials[0]); i++)
+		if (strlen(specials[i].name) == len && !strncmp(name, specials[i].name, len))
+			return specials[i].keysym;
+	int f;
+	char tail, buf[8];
+	if (len < sizeof(buf)) {
+		memcpy(buf, name, len);
+		buf[len] = 0;
+		if (sscanf(buf, "f%d%c", &f, &tail) == 1 && f >= 1 && f <= 12 && buf[1] != '0' && buf[1] != '+')
+			return PK_KEYSYM_F(f);
+	}
+	/* Ett tecken (ctrl+c). */
+	const char *s = name;
+	uint32_t cp = pk_utf8_next(&s);
+	return len && (size_t)(s - name) == len && cp != 0xfffd ? pk_keysym_from_cp(cp) : 0;
+}
+
+int pk_ctl_special(const char *name, size_t len, uint32_t *keysym, uint32_t *mods)
+{
+	*mods = 0;
+	for (;;) {
+		if (len > 5 && !strncmp(name, "ctrl+", 5)) {
+			*mods |= PK_MOD_CTRL;
+			name += 5, len -= 5;
+		} else if (len > 6 && !strncmp(name, "shift+", 6)) {
+			*mods |= PK_MOD_SHIFT;
+			name += 6, len -= 6;
+		} else {
+			break;
+		}
+	}
+	uint32_t code, m;
+	*keysym = special_sym(name, len);
+	return *keysym && pk_keymap_lookup(*keysym, &code, &m) ? 0 : -1;
+}
+
+/* key: \n, \b och \\ avkodas, \{NAMN} blir PK_CTL_SPECIAL NAMN }; annat efter \ är fel. */
 static int unescape(const char *s, char *out, size_t max)
 {
 	size_t n = 0;
 	for (; *s; s++) {
 		char ch = *s;
+		if (ch == PK_CTL_SPECIAL)
+			return -1;
+		if (ch == '\\' && s[1] == '{') {
+			const char *name = s + 2, *end = strchr(name, '}');
+			uint32_t sym, mods;
+			if (!end || pk_ctl_special(name, (size_t)(end - name), &sym, &mods) ||
+			    n + 2 + (size_t)(end - name) >= max)
+				return -1;
+			out[n++] = PK_CTL_SPECIAL;
+			memcpy(out + n, name, (size_t)(end - name) + 1);
+			n += (size_t)(end - name) + 1;
+			s = end;
+			continue;
+		}
 		if (ch == '\\') {
 			s++;
 			ch = *s == 'n' ? '\n' : *s == 'b' ? '\b' : *s == '\\' ? '\\' : 0;
@@ -72,14 +136,15 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 		if (!strcmp(buf, cmds[i].name))
 			k = (int)i;
 	if (k < 0) {
-		*err = "okänt kommando (shot, tap, drag, key, vol, back, show, apps, state, power, screen, restart-shell)";
+		*err = "okänt kommando (shot, tap, drag, key, key-meta, vol, back, show, apps, state, power, screen, "
+		       "restart-shell)";
 		return -1;
 	}
 	c->op = cmds[k].op;
 	switch (c->op) {
 	case PK_CTL_KEY:
 		if (!*rest || unescape(rest, c->arg, sizeof(c->arg))) {
-			*err = "key TEXT (\\n enter, \\b radera, \\\\ bakstreck)";
+			*err = "key TEXT (\\n enter, \\b radera, \\\\ bakstreck, \\{esc} \\{f5} \\{ctrl+f5} …)";
 			return -1;
 		}
 		return 0;
@@ -518,6 +583,19 @@ static void key(struct pk_ctl *c, int fd, const char *text)
 {
 	int n = 0;
 	for (const char *s = text; *s;) {
+		if (*s == PK_CTL_SPECIAL) {
+			/* Bara till den visade appen: hemmets textrad har ingen användning för dem. */
+			const char *name = s + 1, *end = strchr(name, '}');
+			uint32_t sym, mods;
+			pk_ctl_special(name, (size_t)(end - name), &sym, &mods);
+			if (c->app->cur < 0 || !pk_wl_mapped(c->app->wl) || pk_wl_send_key(c->app->wl, sym, mods)) {
+				reply(fd, "fel \\{%.*s} efter %d tecken: ingen app visas", (int)(end - name), name, n);
+				return;
+			}
+			s = end + 1;
+			n++;
+			continue;
+		}
 		const char *start = s;
 		if (pk_utf8_next(&s) == 0xfffd) {
 			reply(fd, "fel ogiltig utf-8 efter %d tecken", n);
@@ -588,6 +666,11 @@ static void run(struct pk_ctl *c, int fd, const char *line)
 	case PK_CTL_STATE: state(c, fd); break;
 	case PK_CTL_POWER: power(c, fd, cmd.n[0]); break;
 	case PK_CTL_RESTART_SHELL: restart_shell(c, fd); break;
+	case PK_CTL_META: {
+		enum pk_app_meta m = pk_app_meta(c->app, pk_now_us());
+		reply(fd, "ok %s", m == PK_APP_META_BAR ? "rad" : m == PK_APP_META_HOME ? "hem" : "inget");
+		break;
+	}
 	case PK_CTL_SCREEN:
 		if (c->power)
 			reply(fd, "ok %s", pk_power_screen_on(c->power) ? "on" : "off");
