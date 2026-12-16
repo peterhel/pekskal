@@ -78,15 +78,24 @@ void tc_destroy_xdg_surface_only(struct tc *c);
 void tc_make_popup(struct tc *c);
 /* Commit på fönstret utan något nytt (t.ex. för att en underytas position ska gälla). */
 void tc_commit(struct tc *c);
-/* Be om server-side dekoration för fönstret. */
+/* Be om server-side dekoration för fönstret (set_mode = skicka också set_mode). */
 void tc_decorate(struct tc *c);
+void tc_decorate_mode(struct tc *c, bool set_mode);
 /* Urklipp som foot gör vid start: data_device för sätet, en källa, set_selection. */
 void tc_use_clipboard(struct tc *c);
 /* En underyta till fönstret (en per test). Positionen gäller från fönstrets nästa commit. */
 void tc_sub_create(struct tc *c);
 void tc_sub_position(struct tc *c, int x, int y);
 void tc_sub_draw(struct tc *c, int w, int h, uint32_t argb);
+/* Samma men bara (x, y, dw, dh) skadat. */
+void tc_sub_draw_part(struct tc *c, int w, int h, uint32_t argb, int x, int y, int dw, int dh);
 void tc_sub_place(struct tc *c, bool above_parent);
 void tc_sub_destroy(struct tc *c);
+/* attach(NULL) + commit på underytan. */
+void tc_sub_attach_null(struct tc *c);
+/* En underyta till underytan (barnbarn till fönstret) på (x, y), med en bild w x h. */
+void tc_sub2_create(struct tc *c, int x, int y, int w, int h, uint32_t argb);
+/* xdg_wm_base.get_xdg_surface på underytan (protokollfel). */
+void tc_sub_get_xdg_surface(struct tc *c);
 
 #endif
