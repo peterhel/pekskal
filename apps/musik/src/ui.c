@@ -150,7 +150,7 @@ static int fill_px(const struct mu_ui *ui, double pos)
 
 void mu_ui_set_pos(struct mu_ui *ui, double pos)
 {
-	if ((long)pos != (long)ui->pos || fill_px(ui, pos) != fill_px(ui, ui->pos))
+	if (ui->dur > 0 && ((long)pos != (long)ui->pos || fill_px(ui, pos) != fill_px(ui, ui->pos)))
 		mu_ui_damage(ui, ui->seek);
 	ui->pos = pos;
 }
@@ -268,16 +268,17 @@ static void draw_seek(struct mu_ui *ui, struct pk_fb *fb)
 	pk_fb_fill(fb, r, C_PLAYER);
 	if (!ui->active)
 		return;
+	if (ui->dur <= 0) { /* direktsändning: ingen tidslinje, ingen längd */
+		pk_font_draw_centered(ui->font, ui->sub_px, fb, r, "Direkt", C_SUB);
+		return;
+	}
 	pk_fb_fill(fb, b, C_TRACK);
 	int f = fill_px(ui, ui->pos);
 	pk_fb_fill(fb, (struct pk_rect){ b.x, b.y, f, b.h }, C_ACCENT);
 	char t[32];
 	fmt_time(t, sizeof(t), ui->pos);
 	pk_font_draw_centered(ui->font, ui->sub_px, fb, (struct pk_rect){ r.x, r.y, b.x - r.x, r.h }, t, C_SUB);
-	if (ui->dur > 0)
-		fmt_time(t, sizeof(t), ui->dur);
-	else
-		copy(t, sizeof(t), "live");
+	fmt_time(t, sizeof(t), ui->dur);
 	pk_font_draw_centered(ui->font, ui->sub_px, fb,
 			      (struct pk_rect){ b.x + b.w, r.y, r.x + r.w - b.x - b.w, r.h }, t, C_SUB);
 }
