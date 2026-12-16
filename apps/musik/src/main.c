@@ -300,6 +300,10 @@ static void xsurf_configure(void *data, struct xdg_surface *x, uint32_t serial)
 	int w = mu->cfg_w > 0 ? mu->cfg_w : DEFAULT_W, h = mu->cfg_h > 0 ? mu->cfg_h : DEFAULT_H;
 	if (!mu->configured || w != mu->fb.w || h != mu->fb.h)
 		relayout(mu, w, h);
+	else
+		/* Samma storlek, men skalet kan ha släppt bilden (appen dold, Hem och tillbaka):
+		 * rita och committa hela fönstret. Är bufferten hos servern väntar paint på release. */
+		mu_ui_damage(&mu->ui, (struct pk_rect){ 0, 0, mu->fb.w, mu->fb.h });
 	mu->configured = true;
 }
 
