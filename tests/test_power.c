@@ -539,6 +539,15 @@ static bool a_ready(void *d) { (void)d; return true; }
 static void a_hung(void *d, uint64_t now) { (void)d, (void)now; }
 static const struct pk_audio_ops audio_ops = { a_nop, a_open, a_nop, a_holders, a_spawn, a_ready, a_hung };
 
+static pid_t reaped;
+static int reaped_status;
+static void on_reap(void *d, pid_t pid, int status)
+{
+	(void)d;
+	reaped = pid;
+	reaped_status = status;
+}
+
 /* Barnen modprobe -r, modprobe och alsactl avslutas med status 0, ett i taget. */
 static void audio_children_done(struct pk_audio *a, uint64_t now)
 {
@@ -638,6 +647,18 @@ static void test_restart_audio(void)
 	frame(t + 2000 * MS);
 	CHECK_EQ(S.power.chosen, -1);
 	CHECK(!pk_power_screen_on(&S.power));
+
+	/* Barn som inte är appar (modprobe, alsactl) går till reap_cb, med status. */
+	S.app.reap_cb = on_reap;
+	pid_t child = fork();
+	if (child == 0)
+		_exit(3);
+	for (int i = 0; i < 100 && reaped != child; i++) {
+		usleep(10000);
+		pk_app_reap(&S.app);
+	}
+	CHECK_EQ(reaped, child);
+	CHECK(WIFEXITED(reaped_status) && WEXITSTATUS(reaped_status) == 3);
 
 	/* Ett annat val pågår: hänget väntar. */
 	pk_power_action(&S.power, PK_POWER_SHORT, t + 3000 * MS);
