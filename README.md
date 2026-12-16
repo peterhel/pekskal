@@ -44,6 +44,13 @@ rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
 
+Listan läses om medan skalet kör när någon av filerna skrivs, byts ut (rename) eller tas bort
+(inotify på katalogerna, 300 ms efter den senaste ändringen; en katalog som inte fanns vid start
+bevakas inte). Nya appar får rutor och borttagna försvinner. En app som kör står kvar på sin ruta:
+finns den kvar i listan gäller ändrade flaggor och ikon direkt och ett ändrat kommando vid nästa
+start; är den borttagen blir den okänd (startas inte igen) tills den stängts, och då försvinner
+rutan. `--app` läses aldrig om.
+
 Felaktiga rader hoppas över med en rad på stderr. Ett tryck på rutan startar appen som
 `--app-user` via `WAYLAND_SOCKET`, eller visar den om den redan kör (rutan har då en liten
 markering). Medan en app visas är raden överst `< Hem`, appens namn och `×`, som stänger appen:
