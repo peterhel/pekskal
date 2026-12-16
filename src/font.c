@@ -103,12 +103,17 @@ static const struct glyph *get(struct pk_font *f, int size, uint32_t cp)
 	memset(g, 0, sizeof(*g));
 	g->cp = cp;
 	g->size = size;
-	/* Saknas glyfen blir det index 0 (tom ruta), som också cachas. */
-	if (FT_Load_Char(f->face, cp, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT))
+	/*
+	 * Saknas glyfen blir det index 0 (tom ruta), som också cachas. Inbäddade bitmappar kan vara
+	 * 1 bit/pixel; dem tar vi inte, och allt som ändå inte är grå 8-bit ritas som tomt.
+	 */
+	if (FT_Load_Char(f->face, cp, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT | FT_LOAD_NO_BITMAP))
 		return NULL;
 	FT_GlyphSlot s = f->face->glyph;
-	g->w = s->bitmap.width;
-	g->h = s->bitmap.rows;
+	if (s->bitmap.pixel_mode == FT_PIXEL_MODE_GRAY && s->bitmap.pitch > 0) {
+		g->w = s->bitmap.width;
+		g->h = s->bitmap.rows;
+	}
 	g->left = s->bitmap_left;
 	g->top = s->bitmap_top;
 	g->advance = (int)((s->advance.x + 32) >> 6);
