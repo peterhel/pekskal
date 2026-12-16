@@ -546,6 +546,92 @@ static void test_pause_releases_ao(const char *fakedir)
 	close(sub);
 }
 
+/* Giltig UTF-8 (strikt: inga överlånga, surrogat eller över U+10FFFF). */
+static bool utf8_ok(const char *str)
+{
+	for (const unsigned char *p = (const unsigned char *)str; *p;) {
+		uint32_t c = *p;
+		int n = c < 0x80 ? 0 : c >= 0xc2 && c < 0xe0 ? 1 : c >= 0xe0 && c < 0xf0 ? 2 : c >= 0xf0 && c < 0xf5 ? 3 : -1;
+		if (n < 0)
+			return false;
+		c &= n ? 0x3f >> n : 0x7f;
+		for (int i = 1; i <= n; i++) {
+			if ((p[i] & 0xc0) != 0x80)
+				return false;
+			c = c << 6 | (p[i] & 0x3f);
+		}
+		if ((n == 2 && (c < 0x800 || (c >= 0xd800 && c < 0xe000))) || (n == 3 && (c < 0x10000 || c > 0x10ffff)))
+			return false;
+		p += n + 1;
+	}
+	return true;
+}
+
+#define TITLE "Låt – Artist"
+static bool radio_titled(const struct mu_state *s)
+{
+	return s->index == 0 && !s->paused && s->media_title && !strcmp(s->media_title, TITLE);
+}
+
+/* Pausad är mpv stoppad och dess titel borta (fake_mpv frigör sina strängar): tillståndet ska
+ * ändå vara giltig UTF-8, och titeln antingen kvar eller null, aldrig frigjort minne. */
+static void test_pause_keeps_title(const char *fakedir)
+{
+	char dir[PATH_MAX];
+	if (!realpath(fakedir, dir)) {
+		printf("test_spelare: ingen falsk libmpv i %s\n", fakedir);
+		failed++;
+		return;
+	}
+	setenv("LD_LIBRARY_PATH", dir, 1);
+	setenv("FAKE_MPV_TITLE", TITLE, 1);
+	int conn[2];
+	pid_t pid = start_spelare(conn, 2);
+	unsetenv("LD_LIBRARY_PATH");
+	unsetenv("FAKE_MPV_TITLE");
+	int fd = conn[0], sub = conn[1];
+	CHECK(fd >= 0 && sub >= 0);
+	if (fd < 0 || sub < 0)
+		return;
+	CHECK(!strncmp(ask(sub, "subscribe"), "{", 1));
+
+	struct mu_playlist l = { 0 };
+	mu_playlist_add(&l, "P3", "", "/finns/inte/p3", "radio");
+	mu_playlist_add(&l, "Ett", "", "/finns/inte/1.flac", "local");
+	char *play = mu_cmd_play(&l, 0);
+	CHECK(!strcmp(ask(fd, play), "ok"));
+	free(play);
+	mu_playlist_clear(&l);
+	struct mu_state s = { 0 };
+	CHECK(wait_state(sub, &s, radio_titled, 3000) == 0);
+	mu_state_clear(&s);
+
+	for (int round = 0; round < 2; round++) {
+		CHECK(!strcmp(ask(fd, round ? "toggle" : "pause"), "ok"));
+		CHECK(wait_state(sub, &s, paused_0, 2000) == 0);
+		mu_state_clear(&s);
+		usleep(300000); /* mpv:s händelser efter stop har kommit fram */
+		const char *r = ask(fd, "state");
+		CHECK(r[0] == '{' && utf8_ok(r));
+		CHECK(mu_state_parse(r, strlen(r), &s) == 0 && paused_0(&s));
+		CHECK(!s.media_title || !strcmp(s.media_title, TITLE));
+		if (s.media_title && strcmp(s.media_title, TITLE))
+			printf("test_spelare: pausad, state: %s\n", r);
+		mu_state_clear(&s);
+		CHECK(!strcmp(ask(fd, "resume"), "ok"));
+		CHECK(wait_state(sub, &s, radio_titled, 3000) == 0);
+		mu_state_clear(&s);
+	}
+
+	CHECK(!strcmp(ask(fd, "stop"), "ok"));
+	kill(pid, SIGTERM);
+	int wst;
+	waitpid(pid, &wst, 0);
+	CHECK(exited_ok(wst, "pkspelare med falsk libmpv (titel)"));
+	close(fd);
+	close(sub);
+}
+
 int main(int argc, char **argv)
 {
 	bin = argc > 1 ? argv[1] : "../pkspelare";
@@ -711,6 +797,7 @@ int main(int argc, char **argv)
 	if (argc > 2) {
 		test_ao_busy(argv[2]);
 		test_pause_releases_ao(argv[2]);
+		test_pause_keeps_title(argv[2]);
 	}
 
 	int failed_before = failed;

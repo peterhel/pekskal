@@ -8,6 +8,10 @@
  * (som alsa i mpv: paus håller den öppen). Är $FAKE_MPV_AO satt skrivs "öppningar öppen" dit vid
  * varje ändring, så att testet ser om pkspelare håller ljudkortet.
  *
+ * Är $FAKE_MPV_TITLE satt är det media-title när ett spår laddats (som en ICY-titel för radio);
+ * när mpv stoppas eller listan tar slut blir media-title borta. Strängarna är fake_mpv:s egna och
+ * frigörs vid nästa mpv_wait_event och vid stop, så att den som sparar pekaren läser frigjort minne.
+ *
  * Händelserna tas fram en i taget när player.c frågar (mpv_wait_event), så att ett kommando
  * mellan två (stop) hinner verka, som i riktiga mpv där kärnan arbetar under tiden.
  */
@@ -32,6 +36,7 @@ struct slot {
 		int64_t i;
 		int flag;
 		double d;
+		char *s; /* malloc, ägs av slot */
 	} val;
 };
 
@@ -96,7 +101,20 @@ static void prop(mpv_handle *h, const char *name, mpv_format f, const void *v)
 			s->val.flag = *(const int *)v;
 		else if (f == MPV_FORMAT_DOUBLE && v)
 			s->val.d = *(const double *)v;
+		else if (f == MPV_FORMAT_STRING && v && !(s->val.s = strdup(v)))
+			s->prop.format = MPV_FORMAT_NONE;
 	}
+}
+
+static void drop_str(struct slot *s)
+{
+	if (s->prop.format == MPV_FORMAT_STRING) {
+		/* Skriv över först: ASan ser frigjort minne, utan ASan blir det skräp. */
+		memset(s->val.s, 0xbf, strlen(s->val.s));
+		free(s->val.s);
+	}
+	s->prop.format = MPV_FORMAT_NONE;
+	s->val.s = NULL;
 }
 
 static void set_pos(mpv_handle *h, int pos)
@@ -144,6 +162,8 @@ static void load(mpv_handle *h, int i)
 		h->loading = -1;
 		set_pos(h, -1);
 		set_ao(h, false);
+		drop_str(&h->cur); /* senaste händelsens sträng */
+		prop(h, "media-title", MPV_FORMAT_STRING, NULL);
 		return;
 	}
 	h->loading = i;
@@ -178,6 +198,9 @@ static void step(mpv_handle *h)
 	int paused = h->paused;
 	prop(h, "duration", MPV_FORMAT_DOUBLE, &dur);
 	prop(h, "pause", MPV_FORMAT_FLAG, &paused);
+	const char *title = getenv("FAKE_MPV_TITLE");
+	if (title && *title)
+		prop(h, "media-title", MPV_FORMAT_STRING, title);
 	h->playing = true;
 	go(h);
 }
@@ -207,6 +230,9 @@ int mpv_initialize(mpv_handle *h)
 
 void mpv_terminate_destroy(mpv_handle *h)
 {
+	drop_str(&h->cur);
+	for (; h->len; h->len--, h->head = (h->head + 1) % QUEUE)
+		drop_str(&h->q[h->head]);
 	close(h->pipe[0]);
 	close(h->pipe[1]);
 	free(h);
@@ -284,6 +310,7 @@ int mpv_set_property_string(mpv_handle *h, const char *name, const char *v)
 mpv_event *mpv_wait_event(mpv_handle *h, double timeout)
 {
 	(void)timeout;
+	drop_str(&h->cur);
 	if (!h->len && h->loading >= 0)
 		step(h);
 	if (!h->len) {
