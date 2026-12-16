@@ -36,7 +36,7 @@ Från skalet: `pekskal --app /väg/till/pkmusik`. Appen ansluter via `WAYLAND_SO
     jellyfin_user_id = <användarens id>
     jellyfin_token = <API-nyckel>
     music_dir = ~/Musik
-    radio = Sveriges Radio P1|https://http-live.sr.se/p1-mp3-192
+    radio = Sveriges Radio P1|https://www.sverigesradio.se/topsy/direkt/srapi/132.mp3
 
 Rader som börjar med `#` är kommentarer; `#` längre in hör till värdet.
 Filen kan innehålla en API-nyckel: är den läsbar för grupp eller andra varnar pkmusik på stderr
