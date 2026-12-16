@@ -1251,6 +1251,13 @@ struct wl_client *pk_wl_add_client_fd(struct pk_wl *wl, int fd)
 
 const char *pk_wl_socket(const struct pk_wl *wl) { return wl->socket; }
 int pk_wl_fd(const struct pk_wl *wl) { return wl_event_loop_get_fd(wl->el); }
+bool pk_wl_has_client(const struct pk_wl *wl) { return wl->client != NULL; }
+
+struct wl_event_source *pk_wl_add_timer(struct pk_wl *wl, int (*cb)(void *data), void *data)
+{
+	return wl_event_loop_add_timer(wl->el, cb, data);
+}
+
 bool pk_wl_mapped(const struct pk_wl *wl) { return wl->top && wl->top->has_content; }
 
 void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data)

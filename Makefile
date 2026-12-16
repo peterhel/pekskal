@@ -7,7 +7,7 @@ WAYLAND_SCANNER ?= wayland-scanner
 B := build
 CORE := fb display display_kms surface mm touch loop timelog repaint
 UI := zones font kbd ui_home ui_shell
-WL := wl_server wl_keymap wl_app xdg-shell-protocol xdg-decoration-unstable-v1-protocol
+WL := wl_server wl_keymap wl_app wl_launch xdg-shell-protocol xdg-decoration-unstable-v1-protocol
 CORE_O := $(CORE:%=$(B)/%.o)
 UI_O := $(UI:%=$(B)/%.o)
 WL_O := $(WL:%=$(B)/%.o)
@@ -29,6 +29,10 @@ $(B)/test_ui: $(CORE_O) $(UI_O) $(B)/test_ui.o
 $(B)/test_wl: $(CORE_O) $(UI_O) $(WL_O) $(B)/test_wl.o $(B)/test_wl_client.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(shell pkg-config --libs wayland-client)
 
+# Appen som test_wl startar via app-rutan.
+$(B)/launch_client: tests/launch_client.c $(B)/xdg-shell-protocol.o $(GEN_H) | $(B)
+	$(CC) $(CFLAGS) -I$(B) -o $@ $< $(B)/xdg-shell-protocol.o $(shell pkg-config --libs wayland-client)
+
 $(B)/%-protocol.c: protocol/%.xml | $(B)
 	$(WAYLAND_SCANNER) private-code $< $@
 $(B)/%-server-protocol.h: protocol/%.xml | $(B)
@@ -48,7 +52,7 @@ $(B)/test_%.o: tests/test_%.c src/*.h tests/*.h $(GEN_H) | $(B)
 $(B):
 	mkdir -p $@
 
-test: $(B)/test_core $(B)/test_ui $(B)/test_wl
+test: $(B)/test_core $(B)/test_ui $(B)/test_wl $(B)/launch_client
 	cd $(B) && ./test_core && ./test_ui && ./test_wl
 
 clean:

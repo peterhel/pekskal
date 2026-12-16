@@ -1,5 +1,12 @@
 #include "wl_app.h"
 
+#include <stdio.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <wayland-server-core.h>
+
 void pk_app_show(struct pk_app *a, bool show)
 {
 	a->shown = show;
@@ -19,6 +26,44 @@ static void on_key(void *data, const char *utf8, uint32_t keysym)
 	pk_home_type(&a->ui->home, utf8, keysym);
 }
 
+static void set_launching(struct pk_app *a, bool on)
+{
+	a->launching = on;
+	pk_home_set_busy(&a->ui->home, on);
+	if (a->launch_timer)
+		wl_event_source_timer_update(a->launch_timer, on ? a->launch_ms : 0);
+}
+
+static int on_launch_timeout(void *data)
+{
+	struct pk_app *a = data;
+	if (a->launching) {
+		fprintf(stderr, "pekskal: appen har inte visat något på %.1f s\n", a->launch_ms / 1000.0);
+		set_launching(a, false);
+	}
+	return 0;
+}
+
+static void launch(struct pk_app *a)
+{
+	int sv[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv)) {
+		perror("pekskal: socketpair");
+		return;
+	}
+	if (!pk_wl_add_client_fd(a->wl, sv[0])) {
+		close(sv[1]);
+		return;
+	}
+	pid_t pid = pk_launch(a->cmd, &a->user, sv[1]);
+	close(sv[1]); /* barnet har sin kopia; dör det får servern HUP och släpper klienten */
+	if (pid < 0)
+		return;
+	a->pid = pid;
+	fprintf(stderr, "pekskal: startade appen '%s' (pid %d)\n", a->cmd, (int)pid);
+	set_launching(a, true);
+}
+
 static void on_app(void *data, int app)
 {
 	struct pk_app *a = data;
@@ -26,11 +71,54 @@ static void on_app(void *data, int app)
 		pk_app_show(a, false);
 	else if (pk_wl_mapped(a->wl))
 		pk_app_show(a, true);
+	else if (a->cmd && !a->pid && !pk_wl_has_client(a->wl))
+		launch(a);
 }
 
 static void on_map(void *data, bool mapped)
 {
-	pk_app_show(data, mapped);
+	struct pk_app *a = data;
+	if (mapped && a->launching)
+		set_launching(a, false);
+	pk_app_show(a, mapped);
+}
+
+int pk_app_set_command(struct pk_app *a, const char *cmd, const char *user)
+{
+	a->cmd = NULL;
+	if (!cmd || !*cmd)
+		return 0;
+	if (pk_launch_user(&a->user, user))
+		return -1;
+	a->cmd = cmd;
+	if (!a->launch_timer)
+		a->launch_timer = pk_wl_add_timer(a->wl, on_launch_timeout, a);
+	return 0;
+}
+
+void pk_app_finish(struct pk_app *a)
+{
+	if (a->launch_timer)
+		wl_event_source_remove(a->launch_timer);
+	a->launch_timer = NULL;
+}
+
+void pk_app_reap(struct pk_app *a)
+{
+	int status;
+	for (pid_t pid; (pid = waitpid(-1, &status, WNOHANG)) > 0;) {
+		if (pid != a->pid)
+			continue;
+		a->pid = 0;
+		if (WIFEXITED(status))
+			fprintf(stderr, "pekskal: appen (pid %d) avslutades med status %d%s\n", (int)pid,
+				WEXITSTATUS(status), a->launching ? " innan den visat något" : "");
+		else if (WIFSIGNALED(status))
+			fprintf(stderr, "pekskal: appen (pid %d) dog av signal %d%s\n", (int)pid, WTERMSIG(status),
+				a->launching ? " innan den visat något" : "");
+		if (a->launching)
+			set_launching(a, false);
+	}
 }
 
 static void on_commit(void *data, uint64_t t_us)
@@ -42,7 +130,7 @@ static void on_commit(void *data, uint64_t t_us)
 
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log)
 {
-	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log };
+	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .launch_ms = PK_APP_LAUNCH_MS };
 	struct pk_rect r = pk_ui_app_area(ui);
 	if (pk_surface_alloc(ui->comp, PK_SURF_APP, r.x, r.y, r.w, r.h))
 		return -1;

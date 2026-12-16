@@ -5,7 +5,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <pwd.h>
+#include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <linux/input-event-codes.h>
@@ -946,6 +951,134 @@ static void test_integration(void)
 	free(logbuf);
 }
 
+/* Kör skalets loop (som main, utan falsk klocka) tills cond eller ms gått. */
+#define RUN_UNTIL(cond, ms)                                           \
+	do {                                                          \
+		uint64_t _end = pk_now_us() + (ms) * 1000;            \
+		while (!(cond) && pk_now_us() < _end) {               \
+			pk_loop_once(&S.loop, 10);                    \
+			pk_app_reap(&S.app);                          \
+		}                                                     \
+	} while (0)
+
+static char *slurp(const char *path)
+{
+	static char buf[1024];
+	FILE *f = fopen(path, "r");
+	size_t n = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+	buf[n] = 0;
+	if (f)
+		fclose(f);
+	return buf;
+}
+
+/* App-rutan startar appen när ingen klient finns: WAYLAND_SOCKET, inga ärvda fd:er, tom
+ * signalmask, rätt användare; den visas när den mappar och skördas när den avslutas. */
+static void test_launch(void)
+{
+	memset(&S, 0, sizeof(S));
+	struct pk_metrics m = { SCREEN_W, SCREEN_H, 107, 172 };
+	S.disp = pk_display_open_headless(SCREEN_W, SCREEN_H);
+	pk_display_set_flip_cb(S.disp, srv_flip, NULL);
+	pk_comp_init(&S.comp, SCREEN_W, SCREEN_H);
+	CHECK_EQ(pk_ui_init(&S.ui, &S.comp, &m, FONT), 0);
+	S.wl = pk_wl_create(&S.comp, S.disp, m.w_mm, m.h_mm);
+	CHECK(S.wl != NULL);
+	if (!S.wl)
+		return;
+	CHECK_EQ(pk_app_init(&S.app, &S.ui, S.wl, NULL), 0);
+	pk_loop_init(&S.loop);
+	pk_loop_set_prepare(&S.loop, srv_prepare, NULL);
+	pk_loop_add(&S.loop, pk_wl_fd(S.wl), srv_wl, NULL);
+	/* Som main: SIGCHLD blockerad (signalfd); barnet ska ändå få en tom mask. */
+	sigset_t chld, old;
+	sigemptyset(&chld);
+	sigaddset(&chld, SIGCHLD);
+	sigprocmask(SIG_BLOCK, &chld, &old);
+
+	/* Som root testas bytet till en vanlig användare (nobody); annars kör appen som vi. */
+	bool root = geteuid() == 0;
+	struct passwd *pw = root ? getpwnam("nobody") : NULL;
+	uid_t want_uid = root ? (pw ? pw->pw_uid : 65534) : getuid();
+	if (root)
+		chmod(rundir, 0777);
+	else
+		printf("launch: inte root, byte av användare hoppas över\n");
+	char out[128], cmd[512], cwd[256];
+	snprintf(out, sizeof(out), "%s/launch.txt", rundir);
+	/* Barnet går till HOME: absolut sökväg. */
+	snprintf(cmd, sizeof(cmd), "exec %s/launch_client %s", getcwd(cwd, sizeof(cwd)) ? cwd : ".", out);
+	CHECK_EQ(pk_app_set_command(&S.app, cmd, root ? "nobody" : "phablet"), 0);
+	pump(NULL, NULL);
+
+	struct pk_rect t = S.ui.home.tile[0], area = pk_ui_app_area(&S.ui);
+	tap_at(t.x + t.w / 2, t.y + t.h / 2);
+	pid_t pid = S.app.pid;
+	CHECK(pid > 0);
+	CHECK(S.ui.home.busy); /* rutan markerad tills appen visar något */
+	RUN_UNTIL(pk_wl_mapped(S.wl), 3000);
+	CHECK(pk_wl_mapped(S.wl));
+	CHECK(S.app.shown);
+	CHECK(!S.ui.home.busy);
+	pump(NULL, NULL);
+	CHECK_EQ(screen_px(10, area.y + 10), 0x2468ac);
+
+	char *rep = slurp(out), want[64];
+	snprintf(want, sizeof(want), "uid=%u\n", (unsigned)want_uid);
+	CHECK(strstr(rep, want));
+	CHECK(strstr(rep, "fds= 0 1 2 3\n")); /* bara stdio och socketen */
+	CHECK(strstr(rep, "blocked=0\n"));
+	CHECK(strstr(rep, "wayland_socket=3\n"));
+	CHECK(!strstr(rep, "xdg_runtime_dir=\n"));
+	if (!strstr(rep, "fds= 0 1 2 3\n"))
+		fprintf(stderr, "launch_client såg: %s", rep);
+
+	/* Ett andra tryck på rutan startar inget nytt, det visar appen. */
+	tap_at(area.x + 10, S.ui.home.line.y + 5); /* Hem */
+	CHECK(!S.app.shown);
+	tap_at(t.x + t.w / 2, t.y + t.h / 2);
+	CHECK(S.app.shown);
+	CHECK_EQ(S.app.pid, pid);
+
+	/* Appen avslutas (tangent): skördas, ingen zombie, appen döljs. */
+	CHECK_EQ(pk_wl_send_utf8(S.wl, "q"), 0);
+	RUN_UNTIL(!S.app.pid, 3000);
+	CHECK_EQ(S.app.pid, 0);
+	CHECK(waitpid(pid, NULL, WNOHANG) == -1 && errno == ECHILD);
+	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
+	CHECK(!pk_wl_mapped(S.wl));
+	CHECK(!S.app.shown);
+
+	/* En app som dör direkt: rutan släpps när den skördas. */
+	pk_app_set_command(&S.app, "exit 3", "phablet");
+	tap_at(t.x + t.w / 2, t.y + t.h / 2);
+	CHECK(S.ui.home.busy);
+	RUN_UNTIL(!S.app.pid, 2000);
+	CHECK_EQ(S.app.pid, 0);
+	CHECK(!S.ui.home.busy);
+
+	/* En app som aldrig visar något: rutan släpps efter launch_ms (här kort). */
+	S.app.launch_ms = 100;
+	pk_app_set_command(&S.app, "exec sleep 5", "phablet");
+	tap_at(t.x + t.w / 2, t.y + t.h / 2);
+	pid = S.app.pid;
+	CHECK(pid > 0 && S.ui.home.busy);
+	RUN_UNTIL(!S.ui.home.busy, 1000);
+	CHECK(!S.ui.home.busy);
+	if (pid > 0)
+		kill(pid, SIGTERM);
+	RUN_UNTIL(!S.app.pid, 1000);
+	CHECK_EQ(S.app.pid, 0);
+
+	pk_app_finish(&S.app);
+	pk_wl_destroy(S.wl);
+	pk_ui_finish(&S.ui);
+	pk_comp_finish(&S.comp);
+	pk_display_close(S.disp);
+	sigprocmask(SIG_SETMASK, &old, NULL);
+	unlink(out);
+}
+
 int main(void)
 {
 	snprintf(rundir, sizeof(rundir), "/tmp/pekskal-test-XXXXXX");
@@ -975,6 +1108,7 @@ int main(void)
 	test_subsurface();
 	srv_stop();
 	test_integration();
+	test_launch();
 	rmdir(rundir);
 
 	if (failed) {
