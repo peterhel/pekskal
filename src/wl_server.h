@@ -1,0 +1,64 @@
+/*
+ * Wayland-server i samma process, för en enda klient i appytan (PK_SURF_APP).
+ * wl_compositor, wl_shm (ARGB8888/XRGB8888), wl_output, xdg_wm_base med en toplevel som alltid
+ * får appytans storlek, wl_seat med wl_touch och wl_keyboard. Klient nummer två får ett
+ * protokollfel och kopplas bort.
+ *
+ * Koppling i main: pk_wl_fd i loopen med pk_wl_dispatch, pk_wl_flush i prepare (efter flip),
+ * pk_wl_flip_done från flip-callbacken, pk_wl_touch först i touch-callbacken.
+ */
+#ifndef PK_WL_SERVER_H
+#define PK_WL_SERVER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "display.h"
+#include "surface.h"
+#include "touch.h"
+
+struct pk_wl;
+
+/* mapped: klientens toplevel har fått (true) eller tappat (false) sitt innehåll. */
+typedef void (*pk_wl_map_cb)(void *data, bool mapped);
+
+/*
+ * Starta servern. Appytan i comp ska vara allokerad; dess storlek blir toplevelns.
+ * w_mm x h_mm skickas i wl_output. socket NULL = wayland-N i XDG_RUNTIME_DIR. NULL vid fel.
+ */
+struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_mm, int h_mm,
+			   const char *socket);
+void pk_wl_destroy(struct pk_wl *wl);
+
+/* Socketnamnet (värdet för WAYLAND_DISPLAY). */
+const char *pk_wl_socket(const struct pk_wl *wl);
+void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data);
+/* Har klienten ett fönster med innehåll i appytan? */
+bool pk_wl_mapped(const struct pk_wl *wl);
+
+/* fd att polla; pk_wl_dispatch när den är läsbar. Blockerar aldrig. */
+int pk_wl_fd(const struct pk_wl *wl);
+void pk_wl_dispatch(struct pk_wl *wl);
+/* Skicka det som köats till klienten. Anropas före poll. */
+void pk_wl_flush(struct pk_wl *wl);
+/* En flip landade: frame-callbacks för det som nu syns skickas. */
+void pk_wl_flip_done(struct pk_wl *wl, uint64_t t_us);
+/* Appytan har bytt storlek (pk_surface_alloc): skicka en ny configure. */
+void pk_wl_configure(struct pk_wl *wl);
+
+/*
+ * Pek i skärmkoordinater. true = händelsen gick till klienten och skalet ska låta bli den.
+ * DOWN tas bara om appytan syns, punkten ligger i den och inte under en synlig
+ * tangentbordsyta; MOTION/UP följer det finger som togs.
+ */
+bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev);
+
+/*
+ * Tangenttryck (press + release, med shift/AltGr runt om) till klienten med fokus.
+ * 0 om allt gick fram; -1 om ingen klient har fokus eller något tecken saknas i kartan
+ * (de som finns skickas ändå).
+ */
+int pk_wl_send_utf8(struct pk_wl *wl, const char *utf8);
+int pk_wl_send_keysym(struct pk_wl *wl, uint32_t keysym);
+
+#endif
