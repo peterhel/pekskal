@@ -1,0 +1,458 @@
+/* Värdtester för zoner, font, tangentbord och hem. Allt headless; skärmen dumpas som PPM i build/. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "display.h"
+#include "font.h"
+#include "kbd.h"
+#include "surface.h"
+#include "ui_home.h"
+#include "ui_shell.h"
+#include "zones.h"
+
+#define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+static int failed, checks;
+
+#define CHECK(c)                                                                     \
+	do {                                                                         \
+		checks++;                                                            \
+		if (!(c)) {                                                          \
+			failed++;                                                    \
+			fprintf(stderr, "%s:%d: FEL: %s\n", __FILE__, __LINE__, #c); \
+		}                                                                    \
+	} while (0)
+
+#define CHECK_EQ(a, b)                                                                     \
+	do {                                                                               \
+		long long _a = (a), _b = (b);                                              \
+		checks++;                                                                  \
+		if (_a != _b) {                                                            \
+			failed++;                                                          \
+			fprintf(stderr, "%s:%d: FEL: %s = %lld, väntade %lld\n", __FILE__, \
+				__LINE__, #a, _a, _b);                                     \
+		}                                                                          \
+	} while (0)
+
+static bool overlaps(struct pk_rect a, struct pk_rect b)
+{
+	return !pk_rect_empty(pk_rect_intersect(a, b));
+}
+
+static void test_zones(void)
+{
+	struct pk_metrics m = { 800, 1280, 107, 172 };
+	struct pk_zones zs = { 0 };
+	CHECK_EQ(pk_zones_add(&zs, &m, 1, 0, 0, 7.9, 20), -1); /* för smal */
+	CHECK_EQ(pk_zones_add(&zs, &m, 1, 0, 0, 20, 7.9), -1); /* för låg */
+	CHECK_EQ(zs.n, 0);
+	/* Överst först: 2 ligger över 3 där de möts. */
+	CHECK_EQ(pk_zones_add(&zs, &m, 2, 10, 10, 10, 10), 0);
+	CHECK_EQ(pk_zones_add(&zs, &m, 3, 0, 0, 30, 30), 0);
+	CHECK_EQ(pk_zones_add(&zs, &m, 4, 30, 0, 10, 30), 0);
+	int x15 = pk_mm_to_px_x(&m, 15), y15 = pk_mm_to_px_y(&m, 15);
+	CHECK_EQ(pk_zones_hit(&zs, x15, y15)->id, 2);
+	CHECK_EQ(pk_zones_hit(&zs, 1, 1)->id, 3);
+	CHECK(pk_zones_hit(&zs, pk_mm_to_px_x(&m, 50), 1) == NULL);
+	/* 3 och 4 möts vid 30 mm utan glapp och utan överlapp. */
+	int edge = pk_mm_to_px_x(&m, 30);
+	CHECK_EQ(pk_zones_hit(&zs, edge - 1, 5)->id, 3);
+	CHECK_EQ(pk_zones_hit(&zs, edge, 5)->id, 4);
+	CHECK_EQ(zs.z[1].px.x + zs.z[1].px.w, zs.z[2].px.x);
+	/* 10 mm på plattan = 74.8 px. */
+	CHECK_EQ(zs.z[0].px.w, 75);
+	pk_zones_clear(&zs);
+	CHECK(pk_zones_hit(&zs, x15, y15) == NULL);
+}
+
+static void test_font(void)
+{
+	struct pk_font *f = pk_font_open(FONT);
+	CHECK(f != NULL);
+	if (!f)
+		return;
+	CHECK(pk_font_open("/finns/inte.ttf") == NULL);
+
+	const char *s = "aå€\xff";
+	CHECK_EQ(pk_utf8_next(&s), 'a');
+	CHECK_EQ(pk_utf8_next(&s), 0xe5);
+	CHECK_EQ(pk_utf8_next(&s), 0x20ac);
+	CHECK_EQ(pk_utf8_next(&s), 0xfffd);
+	CHECK_EQ(pk_utf8_next(&s), 0);
+
+	enum { W = 64, H = 64, SIZE = 40 };
+	const uint32_t white = pk_rgb(255, 255, 255), black = 0;
+	uint32_t px[W * H];
+	struct pk_fb fb = { px, W, H, W };
+	pk_fb_fill(&fb, (struct pk_rect){ 0, 0, W, H }, white);
+	/* "L" med baslinjen vid y=50 och pennan vid x=10. */
+	int end = pk_font_draw(f, SIZE, &fb, (struct pk_rect){ 0, 0, W, H }, 10, 50, "L", black);
+	CHECK(end > 10 && end < W);
+	int asc, desc;
+	pk_font_vmetrics(f, SIZE, &asc, &desc);
+	CHECK(asc > SIZE / 2 && asc <= SIZE + 2);
+	/* Stammen: mörkt strax till höger om pennan halvvägs upp; foten: mörkt längs baslinjen. */
+	int dark = 0, outside = 0, gray = 0;
+	for (int y = 0; y < H; y++)
+		for (int x = 0; x < W; x++) {
+			uint32_t c = px[y * W + x];
+			if (c == white)
+				continue;
+			dark++;
+			if (c != black)
+				gray++;
+			if (x < 10 || x > end || y > 50 || y < 50 - asc) /* foten får nudda end */
+				outside++;
+		}
+	CHECK(dark > 100);
+	CHECK(gray > 0); /* kantutjämning blandad mot den vita bakgrunden */
+	CHECK_EQ(outside, 0);
+	CHECK_EQ(px[30 * W + 14], black);
+	CHECK_EQ(px[48 * W + 25], black);
+	CHECK_EQ(px[30 * W + 30], white); /* inne i L:et, ovanför foten */
+	/* Klippning: inget utanför clip. */
+	pk_fb_fill(&fb, (struct pk_rect){ 0, 0, W, H }, white);
+	pk_font_draw(f, SIZE, &fb, (struct pk_rect){ 0, 0, W, 40 }, 10, 50, "L", black);
+	for (int x = 0; x < W; x++)
+		CHECK_EQ(px[45 * W + x], white);
+	/* Cachen: en glyf per (tecken, storlek), ingen ny vid omritning. */
+	int n0, n1;
+	long b;
+	pk_font_cache_stats(f, &n0, &b);
+	pk_font_width(f, SIZE, "LLLL");
+	pk_font_cache_stats(f, &n1, &b);
+	CHECK_EQ(n1, n0);
+	pk_font_width(f, SIZE / 2, "L");
+	pk_font_cache_stats(f, &n1, &b);
+	CHECK_EQ(n1, n0 + 1);
+	pk_font_close(f);
+}
+
+static void check_layout(int w_mm, int h_mm)
+{
+	struct pk_metrics m = { 800, 1280, w_mm, h_mm };
+	struct pk_comp c;
+	pk_comp_init(&c, m.w_px, m.h_px);
+	struct pk_ui ui;
+	CHECK_EQ(pk_ui_init(&ui, &c, &m, FONT), 0);
+	struct pk_rect screen = { 0, 0, m.w_px, m.h_px };
+	struct pk_kbd *k = &ui.kbd;
+	CHECK_EQ(k->nkeys, 11 + 11 + 9 + 5);
+	CHECK_EQ(k->rect.y + k->rect.h, m.h_px); /* längst ned */
+	CHECK_EQ(k->rect.w, m.w_px);
+	CHECK(pk_rect_contains(screen, k->rect));
+	int row_w[PK_KBD_ROWS] = { 0 };
+	for (int i = 0; i < k->zones.n; i++) {
+		const struct pk_zone *z = &k->zones.z[i];
+		CHECK(z->w_mm >= PK_ZONE_MIN_MM && z->h_mm >= PK_ZONE_MIN_MM);
+		CHECK(z->w_mm <= 2 * 10.0 || k->keys[i].txt[0][0] == ' ');
+		CHECK(pk_rect_contains(k->rect, z->px));
+		int r = (int)((z->y_mm - (h_mm - PK_KBD_H_MM)) / PK_KBD_KEY_H_MM + 0.5);
+		row_w[r] += z->px.w;
+		for (int j = 0; j < i; j++)
+			CHECK(!overlaps(z->px, k->zones.z[j].px));
+		/* Tangentens yt-rektangel är zonen flyttad in i ytan. */
+		CHECK_EQ(k->keys[i].px.y + k->rect.y, z->px.y);
+	}
+	for (int r = 0; r < PK_KBD_ROWS; r++)
+		CHECK_EQ(row_w[r], m.w_px); /* raderna täcker hela bredden utan glapp */
+	double unit = (double)w_mm / PK_KBD_COLS;
+	CHECK(unit >= 8.0 && unit <= 10.0);
+	/* Hemmet: textraden överst, appens ruta mellan den och tangentbordet. */
+	struct pk_rect area = pk_ui_app_area(&ui);
+	CHECK_EQ(ui.home.line.y, 0);
+	CHECK(pk_rect_contains(area, ui.home.tile[0]));
+	CHECK(!overlaps(ui.home.tile[0], ui.home.line));
+	CHECK(!overlaps(ui.home.tile[0], k->rect));
+	CHECK(!overlaps(ui.home.line, k->rect));
+	CHECK(area.h > 0);
+	pk_ui_finish(&ui);
+	pk_comp_finish(&c);
+}
+
+static void test_layout(void)
+{
+	check_layout(107, 172); /* plattan */
+	check_layout(94, 151);  /* standard */
+}
+
+/* Mottagare som ersätter hemmet (så som steg 3 gör). */
+static char got[64];
+static uint32_t got_sym;
+static void on_key(void *data, const char *utf8, uint32_t keysym)
+{
+	(void)data;
+	snprintf(got, sizeof(got), "%s", utf8);
+	got_sym = keysym;
+}
+
+static int app_hits;
+static void on_app(void *data, int app)
+{
+	(void)data;
+	app_hits += app + 1;
+}
+
+struct rig {
+	struct pk_display *d;
+	struct pk_comp c;
+	struct pk_metrics m;
+	struct pk_ui ui;
+};
+
+static int touch(struct rig *r, int key, enum pk_touch_type type, int slot)
+{
+	struct pk_rect z = r->ui.kbd.zones.z[key].px;
+	struct pk_touch_event ev = { type, slot, z.x + z.w / 2, z.y + z.h / 2, 0 };
+	return pk_ui_touch(&r->ui, &ev);
+}
+
+static void tap(struct rig *r, const char *utf8)
+{
+	int k = pk_kbd_find(&r->ui.kbd, utf8);
+	CHECK(k >= 0);
+	if (k < 0)
+		return;
+	touch(r, k, PK_TOUCH_DOWN, 0);
+	touch(r, k, PK_TOUCH_UP, 0);
+}
+
+static int special(struct rig *r, enum pk_kbd_kind kind)
+{
+	for (int i = 0; i < r->ui.kbd.nkeys; i++)
+		if (r->ui.kbd.keys[i].kind == kind)
+			return i;
+	return -1;
+}
+
+static void tap_special(struct rig *r, enum pk_kbd_kind kind)
+{
+	int k = special(r, kind);
+	touch(r, k, PK_TOUCH_DOWN, 0);
+	touch(r, k, PK_TOUCH_UP, 0);
+}
+
+static void frame(struct rig *r)
+{
+	pk_comp_paint(&r->c, pk_display_back(r->d));
+	CHECK_EQ(pk_display_flip(r->d), 0);
+}
+
+static long rss_kb(void)
+{
+	FILE *f = fopen("/proc/self/status", "r");
+	char line[128];
+	long kb = -1;
+	while (f && fgets(line, sizeof(line), f))
+		if (sscanf(line, "VmRSS: %ld", &kb) == 1)
+			break;
+	if (f)
+		fclose(f);
+	return kb;
+}
+
+static int rig_open(struct rig *r, int w_mm, int h_mm)
+{
+	memset(r, 0, sizeof(*r));
+	r->m = (struct pk_metrics){ 800, 1280, w_mm, h_mm };
+	r->d = pk_display_open_headless(r->m.w_px, r->m.h_px);
+	pk_comp_init(&r->c, r->m.w_px, r->m.h_px);
+	int ret = pk_ui_init(&r->ui, &r->c, &r->m, FONT);
+	CHECK_EQ(ret, 0);
+	if (ret)
+		return -1;
+	frame(r);
+	frame(r); /* båda buffertarna fulla, inget kvar från starten */
+	return 0;
+}
+
+static void rig_close(struct rig *r)
+{
+	pk_ui_finish(&r->ui);
+	pk_comp_finish(&r->c);
+	pk_display_close(r->d);
+}
+
+static void test_typing(void)
+{
+	struct rig r;
+	long rss0 = rss_kb();
+	if (rig_open(&r, 107, 172))
+		return;
+	long rss1 = rss_kb();
+	CHECK(!pk_comp_has_damage(&r.c));
+
+	/* Ett tryck på 'a': bokstaven i textraden, skadat är bara tangenten och textraden. */
+	int a = pk_kbd_find(&r.ui.kbd, "a");
+	CHECK(touch(&r, a, PK_TOUCH_DOWN, 0));
+	CHECK(strcmp(r.ui.home.text, "a") == 0);
+	struct pk_rect key = r.ui.kbd.zones.z[a].px, line = r.ui.home.line;
+	bool saw_key = false, saw_line = false;
+	for (int i = 0; i < r.c.cur.n; i++) {
+		struct pk_rect d = r.c.cur.r[i];
+		CHECK(pk_rect_contains(key, d) || pk_rect_contains(line, d));
+		saw_key |= overlaps(d, key);
+		saw_line |= overlaps(d, line);
+	}
+	CHECK(saw_key && saw_line);
+	/* Tangenten är markerad i nästa bild. */
+	frame(&r);
+	uint32_t mid = *pk_fb_at(pk_display_front(r.d), key.x + 3 * key.w / 4, key.y + key.h / 2);
+	CHECK_EQ(mid, pk_rgb(0x70, 0x90, 0xc0));
+	/* UP skadar bara tangenten och skriver inget. */
+	CHECK(touch(&r, a, PK_TOUCH_UP, 0));
+	CHECK_EQ(r.c.cur.n, 1);
+	CHECK(pk_rect_contains(key, r.c.cur.r[0]));
+	CHECK(strcmp(r.ui.home.text, "a") == 0);
+	frame(&r);
+
+	/* Shift gäller ett tecken; åäö blir versaler; radera tar ett helt tecken. */
+	tap_special(&r, PK_KEY_SHIFT);
+	CHECK(r.ui.kbd.shift);
+	tap(&r, "å");
+	CHECK(!r.ui.kbd.shift);
+	tap(&r, "ä");
+	CHECK(strcmp(r.ui.home.text, "aÅä") == 0);
+	tap_special(&r, PK_KEY_BKSP);
+	CHECK(strcmp(r.ui.home.text, "aÅ") == 0);
+	tap_special(&r, PK_KEY_ENTER);
+	CHECK(strcmp(r.ui.home.text, "") == 0);
+	tap_special(&r, PK_KEY_BKSP); /* tom rad tål radera */
+	CHECK_EQ(r.ui.home.len, 0);
+
+	/* 123-läget. */
+	tap_special(&r, PK_KEY_MODE);
+	CHECK_EQ(r.ui.kbd.layer, 1);
+	tap(&r, "1");
+	tap(&r, "€");
+	tap_special(&r, PK_KEY_MODE);
+	tap(&r, " ");
+	CHECK(strcmp(r.ui.home.text, "1€ ") == 0);
+
+	/* Styr om tangenttrycken som steg 3 gör. */
+	pk_kbd_set_on_key(&r.ui.kbd, on_key, NULL);
+	tap(&r, "ö");
+	CHECK(strcmp(got, "ö") == 0);
+	CHECK_EQ(got_sym, 0xf6);
+	tap_special(&r, PK_KEY_SHIFT);
+	tap(&r, "q");
+	CHECK(strcmp(got, "Q") == 0);
+	CHECK_EQ(got_sym, 'Q');
+	tap_special(&r, PK_KEY_BKSP);
+	CHECK(strcmp(got, "\b") == 0);
+	CHECK_EQ(got_sym, PK_KEY_BACKSPACE);
+	tap_special(&r, PK_KEY_ENTER);
+	CHECK_EQ(got_sym, PK_KEY_RETURN);
+	tap_special(&r, PK_KEY_MODE);
+	tap(&r, "€");
+	CHECK_EQ(got_sym, 0x20ac);
+	tap_special(&r, PK_KEY_MODE);
+	CHECK(strcmp(r.ui.home.text, "1€ ") == 0); /* hemmet fick inget */
+	pk_kbd_set_on_key(&r.ui.kbd, pk_home_type, &r.ui.home);
+
+	/* Två fingrar: båda markerade, varje UP släpper sin egen. */
+	int s = pk_kbd_find(&r.ui.kbd, "s"), d = pk_kbd_find(&r.ui.kbd, "d");
+	touch(&r, s, PK_TOUCH_DOWN, 0);
+	touch(&r, d, PK_TOUCH_DOWN, 1);
+	CHECK_EQ(r.ui.kbd.pressed[0], s);
+	CHECK_EQ(r.ui.kbd.pressed[1], d);
+	touch(&r, d, PK_TOUCH_UP, 1);
+	CHECK_EQ(r.ui.kbd.pressed[1], -1);
+	CHECK_EQ(r.ui.kbd.pressed[0], s);
+	touch(&r, s, PK_TOUCH_UP, 0);
+	CHECK(strcmp(r.ui.home.text, "1€ sd") == 0);
+
+	/* Appens ruta. */
+	pk_home_set_on_app(&r.ui.home, on_app, NULL);
+	struct pk_rect t = r.ui.home.tile[0];
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 2, t.x + 2, t.y + 2, 0 };
+	CHECK(pk_ui_touch(&r.ui, &ev));
+	CHECK_EQ(app_hits, 1);
+	ev.type = PK_TOUCH_UP;
+	CHECK(!pk_ui_touch(&r.ui, &ev));
+	/* Mellan rutan och tangentbordet: ingen tar trycket. */
+	struct pk_rect area = pk_ui_app_area(&r.ui);
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 2, area.x + area.w - 2, area.y + area.h - 2, 0 };
+	CHECK(!pk_ui_touch(&r.ui, &ev));
+	/* Synlig app-yta täcker rutan: trycket lämnas till appen. */
+	CHECK_EQ(pk_surface_alloc(&r.c, PK_SURF_APP, area.x, area.y, area.w, area.h), 0);
+	pk_surface_set_visible(&r.c, PK_SURF_APP, true);
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 2, t.x + 2, t.y + 2, 0 };
+	CHECK(!pk_ui_touch(&r.ui, &ev));
+	CHECK_EQ(app_hits, 1);
+	pk_surface_set_visible(&r.c, PK_SURF_APP, false);
+
+	/* Lång text: slutet syns, inget ritas utanför raden. */
+	for (int i = 0; i < 60; i++)
+		tap(&r, "m");
+	frame(&r);
+
+	/* Skriv allt på tangentbordet i båda lägena och med shift: cachen växer till sitt tak. */
+	tap_special(&r, PK_KEY_ENTER);
+	for (int layer = 0; layer < 2; layer++) {
+		for (int sh = 0; sh < 2; sh++)
+			for (int i = 0; i < r.ui.kbd.nkeys; i++) {
+				if (r.ui.kbd.keys[i].kind != PK_KEY_CHAR)
+					continue;
+				if (sh)
+					tap_special(&r, PK_KEY_SHIFT);
+				touch(&r, i, PK_TOUCH_DOWN, 0);
+				touch(&r, i, PK_TOUCH_UP, 0);
+			}
+		tap_special(&r, PK_KEY_MODE);
+	}
+	tap_special(&r, PK_KEY_ENTER);
+	/* Versaler med shift, ! från 123-läget. */
+	const char *demo = "Hej på dig, Åsa!";
+	tap_special(&r, PK_KEY_SHIFT);
+	tap(&r, "h");
+	const char *keys[] = { "e", "j", " ", "p", "å", " ", "d", "i", "g", ",", " " };
+	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+		tap(&r, keys[i]);
+	tap_special(&r, PK_KEY_SHIFT);
+	tap(&r, "å");
+	tap(&r, "s");
+	tap(&r, "a");
+	tap_special(&r, PK_KEY_MODE);
+	tap(&r, "!");
+	tap_special(&r, PK_KEY_MODE);
+	CHECK(strcmp(r.ui.home.text, demo) == 0);
+	frame(&r);
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "screen-107x172.ppm"), 0);
+
+	int glyphs;
+	long bytes;
+	pk_font_cache_stats(r.ui.font, &glyphs, &bytes);
+	long rss2 = rss_kb();
+	printf("rss: före %ld kB, efter hem+tangentbord %ld kB (+%ld), efter alla tangenter %ld kB "
+	       "(+%ld); glyfcache %d glyfer, %ld kB\n",
+	       rss0, rss1, rss1 - rss0, rss2, rss2 - rss1, glyphs, bytes / 1024);
+	CHECK(glyphs < 300);
+	CHECK(bytes < 512 * 1024);
+	rig_close(&r);
+
+	/* Standardpanelen, för ögonkoll. */
+	if (rig_open(&r, 94, 151))
+		return;
+	tap(&r, "a");
+	frame(&r);
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "screen-94x151.ppm"), 0);
+	rig_close(&r);
+}
+
+int main(void)
+{
+	test_zones();
+	test_font();
+	test_layout();
+	test_typing();
+	if (failed) {
+		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
+		return 1;
+	}
+	printf("ok: %d kontroller\n", checks);
+	return 0;
+}
