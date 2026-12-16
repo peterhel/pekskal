@@ -24,6 +24,8 @@ struct tc_state {
 	int deco_mode; /* senaste zxdg_toplevel_decoration_v1.configure, 0 = ingen */
 	int configures;
 	int cfg_w, cfg_h;
+	bool activated; /* senaste toplevel-configure hade ACTIVATED */
+	int closes;     /* xdg_toplevel.close */
 	int frames_done;
 	int releases;
 	int out_w_mm, out_h_mm, mode_w, mode_h;

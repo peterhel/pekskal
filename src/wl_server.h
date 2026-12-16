@@ -1,8 +1,12 @@
 /*
- * Wayland-server i samma process, för en enda klient i appytan (PK_SURF_APP).
- * wl_compositor, wl_shm (ARGB8888/XRGB8888), wl_output, xdg_wm_base med en toplevel som alltid
- * får appytans storlek, wl_seat med wl_touch och wl_keyboard. Klient nummer två får ett
- * protokollfel och kopplas bort.
+ * Wayland-server i samma process för appytan (PK_SURF_APP). wl_compositor, wl_shm
+ * (ARGB8888/XRGB8888), wl_output, xdg_wm_base med toplevels som alltid får appytans storlek,
+ * wl_seat med wl_touch och wl_keyboard.
+ *
+ * Flera klienter samtidigt, men bara en visad (pk_wl_show): den ritas i appytan, har ACTIVATED
+ * och tangentbordsfokus och får pek. De dolda får inga bilder kopierade (bara den senaste
+ * bufferten sparas, osläppt, tills de visas igen) och sina frame-callbacks högst en gång per
+ * sekund.
  *
  * Koppling i main: pk_wl_fd i loopen med pk_wl_dispatch, pk_wl_flush i prepare (efter flip),
  * pk_wl_flip_done från flip-callbacken, pk_wl_touch först i touch-callbacken.
@@ -21,7 +25,9 @@ struct pk_wl;
 struct wl_client;
 
 /* mapped: klientens toplevel har fått (true) eller tappat (false) sitt innehåll. */
-typedef void (*pk_wl_map_cb)(void *data, bool mapped);
+typedef void (*pk_wl_map_cb)(void *data, struct wl_client *c, bool mapped);
+/* En klient anslöt via socketen (connected) eller gick (alla klienter, även add_client_fd:s). */
+typedef void (*pk_wl_client_cb)(void *data, struct wl_client *c, bool connected);
 /* Klientens fönster fick en ny bild i appytan (t_us = CLOCK_MONOTONIC). */
 typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us);
 
@@ -43,16 +49,27 @@ int pk_wl_listen_default(struct pk_wl *wl, const char *socket);
 /* Socketnamnet (värdet för WAYLAND_DISPLAY), "" innan pk_wl_listen. */
 const char *pk_wl_socket(const struct pk_wl *wl);
 /* Ta in en klient på en redan ansluten fd (socketpair, WAYLAND_SOCKET). Servern äger fd:n.
- * NULL vid fel. Finns redan en klient får den nya ett protokollfel och kopplas bort. */
+ * NULL vid fel. Ingen client_cb för den: anroparen vet redan. Den visas inte förrän pk_wl_show. */
 struct wl_client *pk_wl_add_client_fd(struct pk_wl *wl, int fd);
 void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data);
+/* Bara för den visade klienten. */
 void pk_wl_set_commit_cb(struct pk_wl *wl, pk_wl_commit_cb cb, void *data);
-/* Är en klient ansluten (med eller utan fönster)? */
+void pk_wl_set_client_cb(struct pk_wl *wl, pk_wl_client_cb cb, void *data);
+/* Är någon klient ansluten (med eller utan fönster)? */
 bool pk_wl_has_client(const struct pk_wl *wl);
+/* Visa klienten c i appytan (NULL = ingen): den gamla får leave och en configure utan
+ * ACTIVATED, den nya enter och en configure med. */
+void pk_wl_show(struct pk_wl *wl, struct wl_client *c);
+/* Den visade klienten, NULL = ingen. */
+struct wl_client *pk_wl_shown(const struct pk_wl *wl);
+/* Har klienten c ett fönster med innehåll (visad eller ej)? */
+bool pk_wl_client_mapped(const struct pk_wl *wl, struct wl_client *c);
+/* xdg_toplevel.close till alla klientens toplevels. Antal som fick den. */
+int pk_wl_close(struct pk_wl *wl, struct wl_client *c);
 /* En timer i wayland-loopen (som pk_wl_fd väcker): cb körs när den löper ut. */
 struct wl_event_source;
 struct wl_event_source *pk_wl_add_timer(struct pk_wl *wl, int (*cb)(void *data), void *data);
-/* Har klienten ett fönster med innehåll i appytan? */
+/* Har den visade klienten ett fönster med innehåll i appytan? */
 bool pk_wl_mapped(const struct pk_wl *wl);
 
 /* fd att polla; pk_wl_dispatch när den är läsbar. Blockerar aldrig. */

@@ -51,10 +51,12 @@ static void launch(struct pk_app *a)
 		perror("pekskal: socketpair");
 		return;
 	}
-	if (!pk_wl_add_client_fd(a->wl, sv[0])) {
+	struct wl_client *c = pk_wl_add_client_fd(a->wl, sv[0]);
+	if (!c) {
 		close(sv[1]);
 		return;
 	}
+	pk_wl_show(a->wl, c);
 	pid_t pid = pk_launch(a->cmd, &a->user, sv[1]);
 	close(sv[1]); /* barnet har sin kopia; dör det får servern HUP och släpper klienten */
 	if (pid < 0)
@@ -77,12 +79,22 @@ static void on_app(void *data, int app)
 		launch(a);
 }
 
-static void on_map(void *data, bool mapped)
+static void on_map(void *data, struct wl_client *c, bool mapped)
 {
 	struct pk_app *a = data;
+	if (c != pk_wl_shown(a->wl))
+		return;
 	if (mapped && a->launching)
 		set_launching(a, false);
 	pk_app_show(a, mapped);
+}
+
+/* En klient via socketen visas om ingen annan gör det. */
+static void on_client(void *data, struct wl_client *c, bool connected)
+{
+	struct pk_app *a = data;
+	if (connected && !pk_wl_shown(a->wl))
+		pk_wl_show(a->wl, c);
 }
 
 int pk_app_set_command(struct pk_app *a, const char *cmd, const char *user)
@@ -142,6 +154,7 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	pk_kbd_set_on_key(&ui->kbd, on_key, a);
 	pk_home_set_on_app(&ui->home, on_app, a);
 	pk_wl_set_map_cb(wl, on_map, a);
+	pk_wl_set_client_cb(wl, on_client, a);
 	pk_wl_set_commit_cb(wl, on_commit, a);
 	return 0;
 }

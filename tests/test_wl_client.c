@@ -217,15 +217,26 @@ static const struct xdg_surface_listener xsurf_listener = { .configure = xsurf_c
 
 static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *states)
 {
-	(void)t, (void)states;
+	(void)t;
 	struct tc *c = d;
 	c->st->cfg_w = w;
 	c->st->cfg_h = h;
+	c->st->activated = false;
+	uint32_t *st;
+	wl_array_for_each(st, states)
+		if (*st == XDG_TOPLEVEL_STATE_ACTIVATED)
+			c->st->activated = true;
+}
+
+static void top_close(void *d, struct xdg_toplevel *t)
+{
+	(void)t;
+	((struct tc *)d)->st->closes++;
 }
 
 static const struct xdg_toplevel_listener top_listener = {
 	.configure = top_configure,
-	.close = nop,
+	.close = top_close,
 	.configure_bounds = nop,
 	.wm_capabilities = nop,
 };

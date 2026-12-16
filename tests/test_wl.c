@@ -107,14 +107,14 @@ static void srv_wl(void *data, int fd, short revents)
 	pk_wl_dispatch(S.wl);
 }
 
-static void srv_map(void *data, bool mapped)
+static void srv_map(void *data, struct wl_client *c, bool mapped)
 {
-	(void)data;
+	(void)data, (void)c;
 	if (mapped)
 		S.maps++;
 	else
 		S.unmaps++;
-	pk_surface_set_visible(&S.comp, PK_SURF_APP, mapped);
+	pk_surface_set_visible(&S.comp, PK_SURF_APP, pk_wl_mapped(S.wl));
 }
 
 static long rss_kb(void)
@@ -189,6 +189,7 @@ static struct tc *connect_client_flags(struct tc_state *st, int flags)
 		close(sv[1]);
 		return NULL;
 	}
+	pk_wl_show(S.wl, last_client);
 	return tc_connect_fd_flags(sv[1], st, flags);
 }
 
@@ -257,16 +258,20 @@ static void test_client(void)
 	CHECK(st.keymap_ok);
 	CHECK(st.keymap_size > 0);
 
-	/* Klient nummer två kopplas bort med ett fel; den första lever vidare. */
+	/* Klient nummer två får också allt; den första lever vidare. */
+	struct wl_client *wc = last_client;
 	struct tc *c2 = connect_client(&st2);
 	CHECK(c2 != NULL);
 	if (c2) {
 		pump(c, c2);
-		CHECK(tc_error(c2) != 0);
-		CHECK(!st2.globals);
+		CHECK_EQ(tc_error(c2), 0);
+		CHECK(st2.globals);
 		tc_disconnect(c2);
+		pump(c, NULL);
 	}
 	CHECK_EQ(tc_error(c), 0);
+	CHECK(!pk_wl_shown(S.wl));
+	pk_wl_show(S.wl, wc);
 
 	/* configure med appytans storlek. */
 	tc_make_toplevel(c);
@@ -441,6 +446,110 @@ static void close_window(struct tc *c)
 }
 
 #define APP_PX() screen_px(10, app_rect.y + 10)
+
+/* Två klienter samtidigt: bara den visade ritas och får tangenter och pek; den dolda får ingen
+ * kopia (bufferten sparas osläppt) och sina frame-callbacks strypta; byte ger leave/enter och
+ * configure med/utan ACTIVATED; close går till klientens toplevels. */
+static void test_multi(void)
+{
+	struct tc_state sa, sb;
+	struct tc *a = open_window(&sa, 0, 0xffff0000);
+	struct wl_client *wa = last_client;
+	CHECK(a != NULL);
+	if (!a)
+		return;
+	CHECK_EQ(APP_PX(), 0xff0000);
+	CHECK(sa.activated);
+	struct tc *b = open_window(&sb, 0, 0xff00ff00);
+	struct wl_client *wb = last_client;
+	CHECK(b != NULL);
+	if (!b)
+		return;
+	pump(a, b);
+	CHECK(pk_wl_shown(S.wl) == wb);
+	CHECK_EQ(APP_PX(), 0x00ff00);
+	CHECK(!sa.activated);
+	CHECK(sb.activated);
+	CHECK_EQ(sa.leaves, 1);
+	CHECK_EQ(sb.enters, 1);
+	CHECK(pk_wl_client_mapped(S.wl, wa) && pk_wl_client_mapped(S.wl, wb));
+
+	/* A ritar dolt: syns inte, bufferten hålls kvar, callbacken väntar en sekund. */
+	int rel = sa.releases, fr = sa.frames_done;
+	tc_draw(a, app_rect.w, app_rect.h, 0xff0000ff, 0, 0, 10, 10);
+	pump(a, b);
+	usleep(30000);
+	pump(a, b);
+	CHECK_EQ(APP_PX(), 0x00ff00);
+	CHECK_EQ(sa.releases, rel);
+	CHECK_EQ(sa.frames_done, fr);
+	uint64_t end = pk_now_us() + 1500000;
+	while (sa.frames_done == fr && pk_now_us() < end) {
+		usleep(10000);
+		pump(a, b);
+	}
+	CHECK_EQ(sa.frames_done, fr + 1);
+
+	/* Tangenter och pek bara till B. */
+	CHECK_EQ(pk_wl_send_utf8(S.wl, "a"), 0);
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, 100, app_rect.y + 100, 1000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(a, b);
+	CHECK_EQ(sb.nkey, 2);
+	CHECK_EQ(sb.ntouch, 4);
+	CHECK_EQ(sa.nkey, 0);
+	CHECK_EQ(sa.ntouch, 0);
+
+	/* Byt till A: dess sparade buffert (hela, inte bara det skadade) syns direkt och släpps. */
+	pk_wl_show(S.wl, wa);
+	pump(a, b);
+	CHECK(pk_wl_shown(S.wl) == wa);
+	CHECK_EQ(APP_PX(), 0x0000ff);
+	CHECK_EQ(screen_px(400, app_rect.y + 400), 0x0000ff);
+	CHECK_EQ(sa.releases, rel + 1);
+	CHECK(sa.activated);
+	CHECK(!sb.activated);
+	CHECK_EQ(sa.enters, 2);
+	CHECK_EQ(sb.leaves, 1);
+	CHECK_EQ(pk_wl_send_utf8(S.wl, "a"), 0);
+	pump(a, b);
+	CHECK_EQ(sa.nkey, 2);
+	CHECK_EQ(sb.nkey, 2);
+
+	/* close går bara till den som stängs. */
+	CHECK_EQ(pk_wl_close(S.wl, wb), 1);
+	pump(a, b);
+	CHECK_EQ(sb.closes, 1);
+	CHECK_EQ(sa.closes, 0);
+
+	/* Den dolda B går: A visas vidare. Ingen visad: appytan svart, inga tangenter. */
+	int unmaps = S.unmaps;
+	tc_disconnect(b);
+	pump(a, NULL);
+	CHECK_EQ(S.unmaps, unmaps + 1);
+	CHECK(pk_wl_shown(S.wl) == wa);
+	CHECK_EQ(APP_PX(), 0x0000ff);
+	pk_wl_show(S.wl, NULL);
+	pump(a, NULL);
+	CHECK(!pk_wl_shown(S.wl));
+	CHECK(!pk_wl_mapped(S.wl));
+	CHECK_EQ(APP_PX(), 0);
+	CHECK_EQ(pk_wl_send_utf8(S.wl, "a"), -1);
+	CHECK_EQ(sa.leaves, 2);
+	/* Visas igen utan sparad buffert: svart tills klienten ritar efter sin configure. */
+	int cfg = sa.configures;
+	pk_wl_show(S.wl, wa);
+	pump(a, NULL);
+	CHECK(sa.configures > cfg);
+	CHECK_EQ(APP_PX(), 0);
+	tc_draw(a, app_rect.w, app_rect.h, 0xffffff00, 0, 0, 1, 1);
+	pump(a, NULL);
+	CHECK_EQ(APP_PX(), 0xffff00);
+	CHECK_EQ(tc_error(a), 0);
+	close_window(a);
+}
 
 /* Granskning 1: en andra toplevel (dialog) får appytan vid sin första bild och lämnar tillbaka
  * den när den stängs eller döljs; huvudfönstrets bild kommer tillbaka. */
@@ -1207,6 +1316,7 @@ int main(void)
 	test_no_touch();
 	test_subsurface();
 	test_subsurface_review();
+	test_multi();
 	srv_stop();
 	test_integration();
 	test_launch();

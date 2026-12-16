@@ -21,15 +21,34 @@
 #define DDM_VERSION 3
 
 /*
- * En wl_surface. Varje yta har en egen kopia av sin senaste bild (px), och appytan ritas ihop
- * ur den aktiva toplevelns träd: undre underytor, ytan själv, övre underytor. Ytor med
- * xdg_toplevel ligger i wl->toplevels, senast aktiv först; bara den aktiva (wl->top) visas och
- * har tangentbordsfokus.
+ * En klient. Dess toplevels ligger i toplevels, senast aktiv först; den aktiva (top) är den som
+ * visas när klienten är den visade (wl->shown). Bara den visade klienten ritas i appytan och får
+ * tangenter och pek.
+ */
+struct cl {
+	struct pk_wl *wl;
+	struct wl_client *client;
+	struct wl_listener destroy;
+	struct wl_list link;     /* i wl->clients */
+	struct wl_list surfaces; /* struct surf.clink */
+	struct surf *top;
+	struct wl_list toplevels; /* struct surf.link */
+	bool mapped;              /* senast rapporterat till map_cb */
+	bool dying;               /* rivs: skicka inget, städa bara */
+};
+
+/*
+ * En wl_surface. Den visade klientens ytor har en egen kopia av sin senaste bild (px), och
+ * appytan ritas ihop ur den aktiva toplevelns träd: undre underytor, ytan själv, övre underytor.
+ * En dold klients ytor har ingen kopia: bara en referens till den senaste bufferten (held), som
+ * kopieras när klienten visas igen.
  */
 struct surf {
 	struct pk_wl *wl;
+	struct cl *cl;
+	struct wl_list clink; /* i cl->surfaces */
 	struct wl_resource *res, *xdg, *top, *popup, *sub, *deco;
-	struct wl_list link; /* i wl->toplevels medan top finns, annars tom */
+	struct wl_list link; /* i cl->toplevels medan top finns, annars tom */
 	/* Underyta: förälder, plats i dess listor, position (ny position gäller från förälderns commit). */
 	struct surf *parent;
 	struct wl_list below, above; /* barnen, nedifrån och upp */
@@ -45,7 +64,9 @@ struct surf {
 	/* Aktuellt. */
 	bool configured;
 	bool has_content; /* har en bild (en buffert har committats och inte tagits bort med NULL) */
-	struct pk_fb px;  /* ytans bild, XRGB; px.px NULL = ingen */
+	struct pk_fb px;  /* ytans bild, XRGB; px.px NULL = ingen (alltid för en dold klient) */
+	struct wl_resource *held; /* dold klient: senaste bufferten, inte släppt */
+	struct wl_listener held_destroy;
 };
 
 struct pk_wl {
@@ -55,40 +76,65 @@ struct pk_wl {
 	struct pk_display *disp;
 	int w_mm, h_mm;
 	char socket[64];
-	struct wl_client *client; /* den enda; NULL medan den rivs */
-	struct wl_listener client_created, client_destroy;
-	struct surf *top;         /* aktiv toplevel */
-	struct wl_list toplevels; /* struct surf.link */
-	bool mapped;              /* senast rapporterat till map_cb */
-	struct wl_list keyboards, touches;
+	struct wl_listener client_created;
+	struct wl_list clients; /* struct cl.link */
+	struct cl *shown;       /* den som ritas i appytan, NULL = ingen */
+	bool adding;            /* pk_wl_add_client_fd: skalets egen klient, ingen client_cb */
+	struct wl_list keyboards, touches; /* alla klienters */
 	/* Frame-callbacks: next skickas vid nästa flip, later vid flippen därefter. */
 	struct wl_list frames_next, frames_later;
 	/* Blir det ingen flip skickas next ändå, högst en gång per FRAME_MS. */
 	struct wl_event_source *frame_timer;
 	bool timer_armed;
 	uint64_t last_frame_us;
-	bool owned[PK_TOUCH_SLOTS]; /* fingret gick ned i klienten */
+	/* Dolda klienters callbacks: högst en gång per HIDDEN_FRAME_MS. */
+	struct wl_list frames_hidden;
+	struct wl_event_source *hidden_timer;
+	bool hidden_armed;
+	bool owned[PK_TOUCH_SLOTS]; /* fingret gick ned i den visade klienten */
 	int keymap_fd;
 	size_t keymap_len;
 	pk_wl_map_cb map_cb;
 	void *map_data;
 	pk_wl_commit_cb commit_cb;
 	void *commit_data;
+	pk_wl_client_cb client_cb;
+	void *client_data;
 };
 
 #define FRAME_MS 16
+#define HIDDEN_FRAME_MS 1000
 
 static int on_frame_timer(void *data);
+static int on_hidden_timer(void *data);
 
 static uint32_t now_ms(void)
 {
 	return (uint32_t)(pk_now_us() / 1000);
 }
 
-/* Resursen hör till en klient som håller på att rivas: skicka inget, städa bara. */
-static bool dying(struct pk_wl *wl, struct wl_resource *r)
+static struct cl *cl_of(struct wl_client *c)
 {
-	return wl->client != wl_resource_get_client(r);
+	return c ? wl_client_get_user_data(c) : NULL;
+}
+
+/* Resursen hör till en klient som håller på att rivas: skicka inget, städa bara. */
+static bool dying(struct wl_resource *r)
+{
+	struct cl *cl = cl_of(wl_resource_get_client(r));
+	return !cl || cl->dying;
+}
+
+/* Resursen (tangentbord, pek) hör till den visade klienten. */
+static bool of_shown(struct pk_wl *wl, struct wl_resource *r)
+{
+	return wl->shown && wl_resource_get_client(r) == wl->shown->client;
+}
+
+/* Den toplevel som syns i appytan, NULL = ingen. */
+static struct surf *shown_top(struct pk_wl *wl)
+{
+	return wl->shown ? wl->shown->top : NULL;
 }
 
 static void destroy_res(struct wl_client *c, struct wl_resource *r)
@@ -144,6 +190,39 @@ static void on_buffer_destroy(struct wl_listener *l, void *data)
 	s->buffer = NULL;
 }
 
+/* Den sparade bufferten (dold klient) släpps: tillbaka till klienten om send. */
+static void drop_held(struct surf *s, bool send)
+{
+	if (!s->held)
+		return;
+	wl_list_remove(&s->held_destroy.link);
+	if (send && !dying(s->held))
+		wl_buffer_send_release(s->held);
+	s->held = NULL;
+}
+
+static void on_held_destroy(struct wl_listener *l, void *data)
+{
+	(void)data;
+	struct surf *s = wl_container_of(l, s, held_destroy);
+	wl_list_remove(&s->held_destroy.link);
+	s->held = NULL;
+}
+
+static void hold(struct surf *s, struct wl_resource *b)
+{
+	drop_held(s, true);
+	s->held = b;
+	s->held_destroy.notify = on_held_destroy;
+	wl_resource_add_destroy_listener(b, &s->held_destroy);
+}
+
+static void free_px(struct surf *s)
+{
+	free(s->px.px);
+	s->px = (struct pk_fb){ 0 };
+}
+
 static struct surf *root_of(struct surf *s)
 {
 	while (s->parent)
@@ -164,7 +243,7 @@ static void abs_pos(const struct surf *s, int *x, int *y)
 /* Hör ytan till det som visas i appytan? */
 static bool shown(struct pk_wl *wl, struct surf *s)
 {
-	return wl->top && root_of(s) == wl->top;
+	return shown_top(wl) && root_of(s) == shown_top(wl);
 }
 
 static struct pk_rect grow(struct pk_rect a, struct pk_rect b)
@@ -215,7 +294,7 @@ static void recompose(struct pk_wl *wl, struct pk_rect r)
 	r = pk_rect_intersect(r, (struct pk_rect){ 0, 0, fb->w, fb->h });
 	if (pk_rect_empty(r))
 		return;
-	struct surf *t = wl->top;
+	struct surf *t = shown_top(wl);
 	/* Täcker roten hela r behövs ingen svart botten. */
 	if (!t || !t->has_content || !pk_rect_contains((struct pk_rect){ 0, 0, t->px.w, t->px.h }, r))
 		pk_fb_fill(fb, r, 0);
@@ -234,21 +313,32 @@ static void recompose_all(struct pk_wl *wl)
  * Kopiera de skadade delarna av klientens buffert till ytans egen bild. d får det ändrade i
  * ytans koordinater (allt om storleken ändrats eller ytan saknade bild). false vid protokollfel.
  */
-static bool take_buffer(struct surf *s, struct wl_resource *buffer, struct pk_damage *d)
+/* En buffert vi kan läsa: wl_shm med rimlig stride. Annars protokollfel och NULL. */
+static struct wl_shm_buffer *shm_of(struct surf *s, struct wl_resource *buffer)
 {
 	struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
 	if (!shm) {
 		wl_client_post_implementation_error(wl_resource_get_client(buffer),
 						    "pekskal tar bara wl_shm-buffertar");
-		return false;
+		return NULL;
 	}
-	/* wl_shm annonserar bara ARGB8888/XRGB8888; alfa ignoreras, allt ritas som XRGB. */
-	int bw = wl_shm_buffer_get_width(shm), bh = wl_shm_buffer_get_height(shm);
+	int bw = wl_shm_buffer_get_width(shm);
 	int32_t stride = wl_shm_buffer_get_stride(shm);
 	if (stride % 4 || stride / 4 < bw) {
 		wl_resource_post_error(s->res, WL_SURFACE_ERROR_INVALID_SIZE, "stride %d för bredd %d", stride, bw);
-		return false;
+		return NULL;
 	}
+	return shm;
+}
+
+static bool take_buffer(struct surf *s, struct wl_resource *buffer, struct pk_damage *d)
+{
+	struct wl_shm_buffer *shm = shm_of(s, buffer);
+	if (!shm)
+		return false;
+	/* wl_shm annonserar bara ARGB8888/XRGB8888; alfa ignoreras, allt ritas som XRGB. */
+	int bw = wl_shm_buffer_get_width(shm), bh = wl_shm_buffer_get_height(shm);
+	int32_t stride = wl_shm_buffer_get_stride(shm);
 	struct pk_rect all = { 0, 0, bw, bh };
 	*d = s->damage;
 	if (!s->px.px || s->px.w != bw || s->px.h != bh) {
@@ -282,11 +372,29 @@ static void send_enter(struct pk_wl *wl, struct wl_resource *kbd)
 {
 	struct wl_array keys;
 	wl_array_init(&keys);
-	wl_keyboard_send_enter(kbd, wl_display_next_serial(wl->dpy), wl->top->res, &keys);
+	wl_keyboard_send_enter(kbd, wl_display_next_serial(wl->dpy), shown_top(wl)->res, &keys);
 	wl_keyboard_send_modifiers(kbd, wl_display_next_serial(wl->dpy), 0, 0, 0, 0);
 	wl_array_release(&keys);
 }
 
+/* Tangentbordsfokus till den visade klientens aktiva toplevel (enter) eller från den (leave). */
+static void focus(struct pk_wl *wl, bool enter)
+{
+	struct surf *t = shown_top(wl);
+	if (!t || dying(t->res))
+		return;
+	struct wl_resource *r;
+	wl_resource_for_each(r, &wl->keyboards) {
+		if (!of_shown(wl, r))
+			continue;
+		if (enter)
+			send_enter(wl, r);
+		else
+			wl_keyboard_send_leave(r, wl_display_next_serial(wl->dpy), t->res);
+	}
+}
+
+/* Storleken är alltid appytans; ACTIVATED bara för den visade klienten. */
 static void send_configure(struct pk_wl *wl, struct surf *s)
 {
 	if (!s->top || !s->xdg)
@@ -297,25 +405,43 @@ static void send_configure(struct pk_wl *wl, struct surf *s)
 	/* Maximerad: klienten ska ta exakt den här storleken och strunta i skuggor. */
 	struct wl_array states;
 	wl_array_init(&states);
-	uint32_t *st = wl_array_add(&states, 2 * sizeof(*st));
+	bool active = s->cl == wl->shown;
+	uint32_t *st = wl_array_add(&states, (active ? 2 : 1) * sizeof(*st));
 	if (st) {
 		st[0] = XDG_TOPLEVEL_STATE_MAXIMIZED;
-		st[1] = XDG_TOPLEVEL_STATE_ACTIVATED;
+		if (active)
+			st[1] = XDG_TOPLEVEL_STATE_ACTIVATED;
 	}
 	xdg_toplevel_send_configure(s->top, fb->w, fb->h, &states);
 	wl_array_release(&states);
 	xdg_surface_send_configure(s->xdg, wl_display_next_serial(wl->dpy));
 }
 
-/* Säg till skalet när "det finns ett fönster att visa" ändras. */
-static void update_mapped(struct pk_wl *wl)
+/* Alla klientens konfigurerade toplevels (efter byte av storlek eller visad klient). */
+static void configure_all(struct cl *cl)
 {
-	bool mapped = pk_wl_mapped(wl);
-	if (mapped == wl->mapped)
+	struct surf *s;
+	if (cl->dying)
 		return;
-	wl->mapped = mapped;
-	if (wl->map_cb)
-		wl->map_cb(wl->map_data, mapped);
+	wl_list_for_each(s, &cl->toplevels, link)
+		if (s->configured)
+			send_configure(cl->wl, s);
+}
+
+static bool cl_mapped(const struct cl *cl)
+{
+	return cl && !cl->dying && cl->top && cl->top->has_content;
+}
+
+/* Säg till skalet när "klienten har ett fönster att visa" ändras. */
+static void update_mapped(struct cl *cl)
+{
+	bool mapped = cl_mapped(cl);
+	if (cl->dying || mapped == cl->mapped)
+		return;
+	cl->mapped = mapped;
+	if (cl->wl->map_cb)
+		cl->wl->map_cb(cl->wl->map_data, cl->client, mapped);
 }
 
 static void cancel_touches(struct pk_wl *wl)
@@ -328,38 +454,39 @@ static void cancel_touches(struct pk_wl *wl)
 	struct wl_resource *r;
 	if (any)
 		wl_resource_for_each(r, &wl->touches)
-			if (!dying(wl, r))
+			if (of_shown(wl, r) && !dying(r))
 				wl_touch_send_cancel(r);
 }
 
-/* Gör s (eller ingen) aktiv: leave till den gamla (om wl->top fortfarande pekar på den), enter
- * till den nya, och rita appytan ur dess träd. */
-static void activate(struct pk_wl *wl, struct surf *s)
+/* Gör s (eller ingen) aktiv i sin klient. Är klienten den visade: leave till den gamla (om
+ * cl->top fortfarande pekar på den), enter till den nya, och rita appytan ur dess träd. */
+static void activate(struct cl *cl, struct surf *s)
 {
-	struct surf *old = wl->top;
-	if (old != s) {
-		struct wl_resource *r;
-		if (old && !dying(wl, old->res))
-			wl_resource_for_each(r, &wl->keyboards)
-				wl_keyboard_send_leave(r, wl_display_next_serial(wl->dpy), old->res);
-		cancel_touches(wl);
-		wl->top = s;
+	struct pk_wl *wl = cl->wl;
+	bool vis = cl == wl->shown;
+	if (cl->top != s) {
+		if (vis) {
+			focus(wl, false);
+			cancel_touches(wl);
+		}
+		cl->top = s;
 		if (s) {
 			wl_list_remove(&s->link);
-			wl_list_insert(&wl->toplevels, &s->link);
-			wl_resource_for_each(r, &wl->keyboards)
-				send_enter(wl, r);
+			wl_list_insert(&cl->toplevels, &s->link);
 		}
-		recompose_all(wl);
+		if (vis) {
+			focus(wl, true);
+			recompose_all(wl);
+		}
 	}
-	update_mapped(wl);
+	update_mapped(cl);
 }
 
 /* Den som ska lyftas när den aktiva försvinner: senast aktiva med en bild, annars senaste. */
-static struct surf *next_top(struct pk_wl *wl, struct surf *except)
+static struct surf *next_top(struct cl *cl, struct surf *except)
 {
 	struct surf *s, *any = NULL;
-	wl_list_for_each(s, &wl->toplevels, link) {
+	wl_list_for_each(s, &cl->toplevels, link) {
 		if (s == except)
 			continue;
 		if (s->has_content)
@@ -371,19 +498,19 @@ static struct surf *next_top(struct pk_wl *wl, struct surf *except)
 }
 
 /* s slutar vara toplevel (rollen eller ytan förstörs). alive: ytan lever och kan få leave. */
-static void remove_toplevel(struct pk_wl *wl, struct surf *s, bool alive)
+static void remove_toplevel(struct surf *s, bool alive)
 {
+	struct cl *cl = s->cl;
 	wl_list_remove(&s->link);
 	wl_list_init(&s->link);
 	s->has_content = false;
-	if (wl->top != s)
+	if (cl->top != s)
 		return;
-	bool teardown = dying(wl, s->res);
-	if (!alive || teardown)
-		wl->top = NULL; /* ingen leave till en yta som försvinner */
-	activate(wl, teardown ? NULL : next_top(wl, NULL));
-	if (!wl->top)
-		recompose_all(wl);
+	if (!alive || cl->dying)
+		cl->top = NULL; /* ingen leave till en yta som försvinner */
+	activate(cl, cl->dying ? NULL : next_top(cl, NULL));
+	if (!cl->top && cl == cl->wl->shown)
+		recompose_all(cl->wl);
 }
 
 /* Underytan lämnar sin förälder; det den täckte ritas om. */
@@ -491,12 +618,23 @@ static void surface_set_int(struct wl_client *c, struct wl_resource *r, int32_t 
 /* En ny bild (b) eller ingen (b == NULL) på ytan s. */
 static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *b)
 {
+	struct cl *cl = s->cl;
 	bool had = s->has_content;
 	struct pk_rect before = extent(s);
 	int old_w = s->px.w, old_h = s->px.h;
 	struct pk_damage d = { .n = 0 };
 	if (!b) {
 		s->has_content = false;
+		drop_held(s, true);
+	} else if (cl != wl->shown) {
+		/* Dold klient: ingen kopia, bara bufferten sparas tills klienten visas. */
+		if (shm_of(s, b)) {
+			s->has_content = true;
+			free_px(s);
+			hold(s, b);
+		} else {
+			wl_buffer_send_release(b);
+		}
 	} else {
 		if (take_buffer(s, b, &d))
 			s->has_content = true;
@@ -504,12 +642,12 @@ static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *
 		wl_buffer_send_release(b);
 	}
 
-	if (s->top && !b && s == wl->top && had) {
+	if (s->top && !b && s == cl->top && had) {
 		/* Dold (Qt döljer dialoger så): lyft nästa. */
-		activate(wl, next_top(wl, s));
-	} else if (s->top && b && s != wl->top && !had && s->has_content) {
+		activate(cl, next_top(cl, s));
+	} else if (s->top && b && s != cl->top && !had && s->has_content) {
 		/* En ny (eller dold) toplevel blir aktiv vid sin första bild, inte förr. */
-		activate(wl, s);
+		activate(cl, s);
 	} else if (shown(wl, s)) {
 		if (!b || !had || old_w != s->px.w || old_h != s->px.h) {
 			recompose(wl, before);
@@ -521,7 +659,7 @@ static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *
 				recompose(wl, (struct pk_rect){ d.r[i].x + x, d.r[i].y + y, d.r[i].w, d.r[i].h });
 		}
 	}
-	update_mapped(wl);
+	update_mapped(cl);
 	if (b && s->has_content && shown(wl, s) && wl->commit_cb)
 		wl->commit_cb(wl->commit_data, pk_now_us());
 }
@@ -533,8 +671,10 @@ static void surface_commit(struct wl_client *c, struct wl_resource *r)
 	struct pk_wl *wl = s->wl;
 
 	/* Det som committas nu kommer med i den flip som begärs härnäst. Är en flip redan på
-	 * väg syns det först i flippen efter den. */
-	struct wl_list *dst = pk_display_flip_pending(wl->disp) ? &wl->frames_later : &wl->frames_next;
+	 * väg syns det först i flippen efter den. En dold klient får vänta på hidden_timer. */
+	struct wl_list *dst = s->cl != wl->shown		    ? &wl->frames_hidden
+			      : pk_display_flip_pending(wl->disp) ? &wl->frames_later
+								  : &wl->frames_next;
 	wl_list_insert_list(dst->prev, &s->frames);
 	wl_list_init(&s->frames);
 
@@ -607,7 +747,7 @@ static void surface_destroyed(struct wl_resource *r)
 	if (s->top) {
 		wl_resource_set_user_data(s->top, NULL);
 		s->top = NULL;
-		remove_toplevel(wl, s, false);
+		remove_toplevel(s, false);
 	}
 	if (s->xdg)
 		wl_resource_set_user_data(s->xdg, NULL);
@@ -616,11 +756,13 @@ static void surface_destroyed(struct wl_resource *r)
 	if (s->deco)
 		wl_resource_set_user_data(s->deco, NULL);
 	clear_buffer(s);
+	drop_held(s, true);
+	wl_list_remove(&s->clink);
 	/* Ej committade callbacks skickas aldrig: förstör dem. Rivs klienten gör libwayland det. */
 	struct wl_resource *cb, *tmp;
 	wl_resource_for_each_safe(cb, tmp, &s->frames)
 	{
-		if (dying(wl, cb)) {
+		if (dying(cb)) {
 			unlink_res(cb);
 			wl_list_init(wl_resource_get_link(cb));
 		} else {
@@ -635,7 +777,7 @@ static void surface_destroyed(struct wl_resource *r)
 
 static void compositor_create_surface(struct wl_client *c, struct wl_resource *r, uint32_t id)
 {
-	struct surf *s = calloc(1, sizeof(*s));
+	struct surf *s = cl_of(c) ? calloc(1, sizeof(*s)) : NULL;
 	struct wl_resource *res = s ? wl_resource_create(c, &wl_surface_interface, wl_resource_get_version(r), id)
 				    : NULL;
 	if (!res) {
@@ -644,6 +786,8 @@ static void compositor_create_surface(struct wl_client *c, struct wl_resource *r
 		return;
 	}
 	s->wl = wl_resource_get_user_data(r);
+	s->cl = cl_of(c);
+	wl_list_insert(&s->cl->surfaces, &s->clink);
 	s->res = res;
 	wl_list_init(&s->frames);
 	wl_list_init(&s->link);
@@ -932,7 +1076,7 @@ static void seat_get_keyboard(struct wl_client *c, struct wl_resource *r, uint32
 	wl_keyboard_send_keymap(k, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, wl->keymap_fd, wl->keymap_len);
 	if (wl_resource_get_version(k) >= WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION)
 		wl_keyboard_send_repeat_info(k, 0, 0); /* ingen upprepning i version 1 */
-	if (wl->top)
+	if (of_shown(wl, k) && shown_top(wl))
 		send_enter(wl, k);
 }
 
@@ -974,7 +1118,7 @@ static void toplevel_destroyed(struct wl_resource *r)
 		return;
 	s->top = NULL;
 	s->configured = false;
-	remove_toplevel(s->wl, s, true);
+	remove_toplevel(s, true);
 }
 
 static void xdg_surface_get_toplevel(struct wl_client *c, struct wl_resource *r, uint32_t id)
@@ -989,11 +1133,10 @@ static void xdg_surface_get_toplevel(struct wl_client *c, struct wl_resource *r,
 					     toplevel_destroyed, s);
 	if (!t || !s)
 		return;
-	struct pk_wl *wl = s->wl;
 	s->top = t;
 	s->configured = false;
 	s->has_content = false;
-	wl_list_insert(&wl->toplevels, &s->link);
+	wl_list_insert(&s->cl->toplevels, &s->link);
 	if (wl_resource_get_version(t) >= XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION) {
 		struct wl_array caps;
 		wl_array_init(&caps);
@@ -1001,8 +1144,8 @@ static void xdg_surface_get_toplevel(struct wl_client *c, struct wl_resource *r,
 		wl_array_release(&caps);
 	}
 	/* Visas inget annat får den fokus direkt; annars först vid sin första bild. */
-	if (!pk_wl_mapped(wl))
-		activate(wl, s);
+	if (!cl_mapped(s->cl))
+		activate(s->cl, s);
 }
 
 static void popup_destroyed(struct wl_resource *r)
@@ -1124,33 +1267,54 @@ static void bind_wm_base(struct wl_client *c, void *data, uint32_t version, uint
 
 /* ---- klienter ---- */
 
+/*
+ * Klienten rivs (före dess resurser): den syns inte längre och får inget mer. Skalet får veta
+ * att den avkartats och gått; struct cl lever tills resurserna är borta (free_cl).
+ */
 static void on_client_destroy(struct wl_listener *l, void *data)
 {
 	(void)data;
-	struct pk_wl *wl = wl_container_of(l, wl, client_destroy);
-	wl_list_remove(&l->link);
-	wl->client = NULL;
+	struct cl *cl = wl_container_of(l, cl, destroy);
+	struct pk_wl *wl = cl->wl;
+	wl_list_remove(&cl->link);
+	cl->dying = true;
+	if (cl->mapped && wl->map_cb)
+		wl->map_cb(wl->map_data, cl->client, false);
+	cl->mapped = false;
+	if (wl->client_cb)
+		wl->client_cb(wl->client_data, cl->client, false);
+	if (wl->shown == cl) {
+		for (int i = 0; i < PK_TOUCH_SLOTS; i++)
+			wl->owned[i] = false;
+		wl->shown = NULL;
+		recompose_all(wl);
+	}
+}
+
+static void free_cl(void *data)
+{
+	free(data);
 }
 
 static void on_client_created(struct wl_listener *l, void *data)
 {
 	struct pk_wl *wl = wl_container_of(l, wl, client_created);
 	struct wl_client *c = data;
-	if (wl->client) {
-		wl_client_post_implementation_error(c, "pekskal tar bara en klient åt gången");
+	struct cl *cl = calloc(1, sizeof(*cl));
+	if (!cl) {
+		wl_client_post_no_memory(c);
 		return;
 	}
-	wl->client = c;
-	wl->client_destroy.notify = on_client_destroy;
-	wl_client_add_destroy_listener(c, &wl->client_destroy);
-}
-
-/* En bortvisad klient ska inte ens se några globaler. */
-static bool global_filter(const struct wl_client *c, const struct wl_global *g, void *data)
-{
-	(void)g;
-	struct pk_wl *wl = data;
-	return c == wl->client;
+	cl->wl = wl;
+	cl->client = c;
+	wl_list_init(&cl->surfaces);
+	wl_list_init(&cl->toplevels);
+	wl_list_insert(wl->clients.prev, &cl->link);
+	wl_client_set_user_data(c, cl, free_cl);
+	cl->destroy.notify = on_client_destroy;
+	wl_client_add_destroy_listener(c, &cl->destroy);
+	if (!wl->adding && wl->client_cb)
+		wl->client_cb(wl->client_data, c, true);
 }
 
 static int make_keymap(struct pk_wl *wl)
@@ -1192,7 +1356,8 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	wl_list_init(&wl->touches);
 	wl_list_init(&wl->frames_next);
 	wl_list_init(&wl->frames_later);
-	wl_list_init(&wl->toplevels);
+	wl_list_init(&wl->clients);
+	wl_list_init(&wl->frames_hidden);
 	if (make_keymap(wl)) {
 		fprintf(stderr, "pekskal: kunde inte skapa tangentbordskartan\n");
 		goto fail;
@@ -1202,7 +1367,8 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 		goto fail;
 	wl->el = wl_display_get_event_loop(wl->dpy);
 	wl->frame_timer = wl_event_loop_add_timer(wl->el, on_frame_timer, wl);
-	if (!wl->frame_timer || wl_display_init_shm(wl->dpy) ||
+	wl->hidden_timer = wl_event_loop_add_timer(wl->el, on_hidden_timer, wl);
+	if (!wl->frame_timer || !wl->hidden_timer || wl_display_init_shm(wl->dpy) ||
 	    !wl_global_create(wl->dpy, &wl_compositor_interface, COMPOSITOR_VERSION, wl, bind_compositor) ||
 	    !wl_global_create(wl->dpy, &wl_output_interface, OUTPUT_VERSION, wl, bind_output) ||
 	    !wl_global_create(wl->dpy, &wl_seat_interface, SEAT_VERSION, wl, bind_seat) ||
@@ -1213,7 +1379,6 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 		goto fail;
 	wl->client_created.notify = on_client_created;
 	wl_display_add_client_created_listener(wl->dpy, &wl->client_created);
-	wl_display_set_global_filter(wl->dpy, global_filter, wl);
 	return wl;
 fail:
 	pk_wl_destroy(wl);
@@ -1228,6 +1393,8 @@ void pk_wl_destroy(struct pk_wl *wl)
 		wl_display_destroy_clients(wl->dpy);
 		if (wl->frame_timer)
 			wl_event_source_remove(wl->frame_timer);
+		if (wl->hidden_timer)
+			wl_event_source_remove(wl->hidden_timer);
 		wl_display_destroy(wl->dpy);
 	}
 	if (wl->keymap_fd >= 0)
@@ -1254,7 +1421,9 @@ int pk_wl_listen_default(struct pk_wl *wl, const char *socket)
 
 struct wl_client *pk_wl_add_client_fd(struct pk_wl *wl, int fd)
 {
+	wl->adding = true;
 	struct wl_client *c = wl_client_create(wl->dpy, fd);
+	wl->adding = false;
 	if (!c)
 		close(fd);
 	return c;
@@ -1262,14 +1431,81 @@ struct wl_client *pk_wl_add_client_fd(struct pk_wl *wl, int fd)
 
 const char *pk_wl_socket(const struct pk_wl *wl) { return wl->socket; }
 int pk_wl_fd(const struct pk_wl *wl) { return wl_event_loop_get_fd(wl->el); }
-bool pk_wl_has_client(const struct pk_wl *wl) { return wl->client != NULL; }
+bool pk_wl_has_client(const struct pk_wl *wl) { return !wl_list_empty(&wl->clients); }
 
 struct wl_event_source *pk_wl_add_timer(struct pk_wl *wl, int (*cb)(void *data), void *data)
 {
 	return wl_event_loop_add_timer(wl->el, cb, data);
 }
 
-bool pk_wl_mapped(const struct pk_wl *wl) { return wl->top && wl->top->has_content; }
+bool pk_wl_mapped(const struct pk_wl *wl) { return cl_mapped(wl->shown); }
+bool pk_wl_client_mapped(const struct pk_wl *wl, struct wl_client *c)
+{
+	(void)wl;
+	return cl_mapped(cl_of(c));
+}
+struct wl_client *pk_wl_shown(const struct pk_wl *wl) { return wl->shown ? wl->shown->client : NULL; }
+
+void pk_wl_show(struct pk_wl *wl, struct wl_client *c)
+{
+	struct cl *n = cl_of(c), *o = wl->shown;
+	if (n && n->dying)
+		n = NULL;
+	if (n == o)
+		return;
+	struct surf *s;
+	if (o) {
+		/* Den gamla: leave, inga fingrar kvar, ingen bild sparad, inte längre ACTIVATED. */
+		focus(wl, false);
+		cancel_touches(wl);
+		wl->shown = NULL;
+		wl_list_for_each(s, &o->surfaces, clink)
+			free_px(s);
+		configure_all(o);
+	}
+	wl->shown = n;
+	if (n) {
+		/* Det den committat medan den var dold kopieras nu; resten ritar den efter configure. */
+		wl_list_for_each(s, &n->surfaces, clink) {
+			struct wl_resource *b = s->held;
+			struct pk_damage d;
+			if (b && !take_buffer(s, b, &d))
+				s->has_content = false;
+			drop_held(s, true);
+		}
+		configure_all(n);
+		focus(wl, true);
+		struct wl_resource *cb, *tmp;
+		wl_resource_for_each_safe(cb, tmp, &wl->frames_hidden) {
+			if (wl_resource_get_client(cb) != n->client)
+				continue;
+			unlink_res(cb);
+			wl_list_insert(wl->frames_next.prev, wl_resource_get_link(cb));
+		}
+	}
+	recompose_all(wl);
+}
+
+int pk_wl_close(struct pk_wl *wl, struct wl_client *c)
+{
+	(void)wl;
+	struct cl *cl = cl_of(c);
+	int n = 0;
+	struct surf *s;
+	if (cl && !cl->dying) {
+		wl_list_for_each(s, &cl->toplevels, link) {
+			xdg_toplevel_send_close(s->top);
+			n++;
+		}
+	}
+	return n;
+}
+
+void pk_wl_set_client_cb(struct pk_wl *wl, pk_wl_client_cb cb, void *data)
+{
+	wl->client_cb = cb;
+	wl->client_data = data;
+}
 
 void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data)
 {
@@ -1299,18 +1535,35 @@ void pk_wl_flush(struct pk_wl *wl)
 		wl_event_source_timer_update(wl->frame_timer, ms < 1 ? 1 : ms > FRAME_MS ? FRAME_MS : (int)ms);
 		wl->timer_armed = true;
 	}
+	if (!wl_list_empty(&wl->frames_hidden) && !wl->hidden_armed) {
+		wl_event_source_timer_update(wl->hidden_timer, HIDDEN_FRAME_MS);
+		wl->hidden_armed = true;
+	}
 	wl_display_flush_clients(wl->dpy);
 }
 
-static void send_frames(struct pk_wl *wl, uint64_t t_us)
+static void send_list(struct wl_list *l, uint64_t t_us)
 {
 	struct wl_resource *cb, *tmp;
-	wl_resource_for_each_safe(cb, tmp, &wl->frames_next)
+	wl_resource_for_each_safe(cb, tmp, l)
 	{
 		wl_callback_send_done(cb, (uint32_t)(t_us / 1000));
 		wl_resource_destroy(cb);
 	}
+}
+
+static void send_frames(struct pk_wl *wl, uint64_t t_us)
+{
+	send_list(&wl->frames_next, t_us);
 	wl->last_frame_us = t_us;
+}
+
+static int on_hidden_timer(void *data)
+{
+	struct pk_wl *wl = data;
+	wl->hidden_armed = false;
+	send_list(&wl->frames_hidden, pk_now_us());
+	return 0;
 }
 
 static int on_frame_timer(void *data)
@@ -1334,20 +1587,30 @@ void pk_wl_configure(struct pk_wl *wl)
 {
 	/* Appytan är ny och tom: rita den ur trädet. */
 	recompose_all(wl);
-	if (wl->top && wl->top->configured)
-		send_configure(wl, wl->top);
+	struct cl *cl;
+	wl_list_for_each(cl, &wl->clients, link)
+		configure_all(cl);
+}
+
+static bool shown_has_touch(struct pk_wl *wl)
+{
+	struct wl_resource *r;
+	wl_resource_for_each(r, &wl->touches)
+		if (of_shown(wl, r))
+			return true;
+	return false;
 }
 
 bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev)
 {
 	if (ev->slot < 0 || ev->slot >= PK_TOUCH_SLOTS)
 		return false;
-	struct surf *s = wl->top;
+	struct surf *s = shown_top(wl);
 	const struct pk_surface *app = &wl->comp->surf[PK_SURF_APP], *kbd = &wl->comp->surf[PK_SURF_KBD];
 	if (ev->type == PK_TOUCH_DOWN) {
 		struct pk_rect pt = { ev->x, ev->y, 1, 1 };
 		/* Utan wl_touch kan klienten inte ta emot trycket: då är det skalets. */
-		if (!s || !s->has_content || wl_list_empty(&wl->touches) || !app->visible ||
+		if (!s || !s->has_content || !shown_has_touch(wl) || !app->visible ||
 		    !pk_rect_contains(app->rect, pt) ||
 		    (kbd->visible && pk_rect_contains(kbd->rect, pt)))
 			return false;
@@ -1360,6 +1623,8 @@ bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev)
 	struct wl_resource *r;
 	wl_resource_for_each(r, &wl->touches)
 	{
+		if (!of_shown(wl, r))
+			continue;
 		switch (ev->type) {
 		case PK_TOUCH_DOWN:
 			wl_touch_send_down(r, wl_display_next_serial(wl->dpy), t, s->res, ev->slot, x, y);
@@ -1377,12 +1642,14 @@ bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev)
 int pk_wl_send_keysym(struct pk_wl *wl, uint32_t keysym)
 {
 	uint32_t code, mods;
-	if (!wl->top || !pk_keymap_lookup(keysym, &code, &mods))
+	if (!shown_top(wl) || !pk_keymap_lookup(keysym, &code, &mods))
 		return -1;
 	uint32_t t = now_ms();
 	struct wl_resource *r;
 	wl_resource_for_each(r, &wl->keyboards)
 	{
+		if (!of_shown(wl, r))
+			continue;
 		if (mods)
 			wl_keyboard_send_modifiers(r, wl_display_next_serial(wl->dpy), mods, 0, 0, 0);
 		wl_keyboard_send_key(r, wl_display_next_serial(wl->dpy), t, code, WL_KEYBOARD_KEY_STATE_PRESSED);
@@ -1395,8 +1662,8 @@ int pk_wl_send_keysym(struct pk_wl *wl, uint32_t keysym)
 
 int pk_wl_send_utf8(struct pk_wl *wl, const char *utf8)
 {
-	int ret = wl->top ? 0 : -1;
-	for (uint32_t cp; wl->top && (cp = pk_utf8_next(&utf8));)
+	int ret = shown_top(wl) ? 0 : -1;
+	for (uint32_t cp; shown_top(wl) && (cp = pk_utf8_next(&utf8));)
 		if (pk_wl_send_keysym(wl, pk_keysym_from_cp(cp)))
 			ret = -1;
 	return ret;
