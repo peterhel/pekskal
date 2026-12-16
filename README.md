@@ -50,6 +50,11 @@ markering). Medan en app visas är raden överst `< Hem`, appens namn och `×`, 
 kopierade och frame-callbacks en gång per sekund. En klient som ansluter via socketen blir en
 egen app, 'okänd'.
 
+GPU-renderade appar (EGL/Mesa) får `zwp_linux_dmabuf_v1` version 4 med kortets renderingsnod som
+main_device: bara XRGB8888, ARGB8888, XBGR8888 och ABGR8888 med modifier LINEAR. Ingen scanout:
+skalet mappar bufferten och kopierar det skadade till appens bild, som för wl_shm, omgivet av
+`DMA_BUF_IOCTL_SYNC`. `--verbose` loggar kopieringstiden (snitt och längsta) per 100 bilder.
+
 Volym: skalet läser mixern direkt (`/dev/snd/controlC<N>` för kortet `--card-id`, utan
 libasound) och styr `… Master Playback Volume`, gemensam för högtalare och hörlurar, i procent i
 dB-skala. Volymknapparna (första `/dev/input/event*` med `KEY_VOLUMEUP`, eller `--keys DEV`)

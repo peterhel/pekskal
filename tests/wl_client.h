@@ -14,6 +14,7 @@
 
 /* tc_connect_fd_flags */
 #define TC_NO_TOUCH 1 /* be inte om wl_touch */
+#define TC_DMABUF_V3 2 /* bind zwp_linux_dmabuf_v1 version 3 (annars 4) */
 
 enum { TC_DOWN, TC_MOTION, TC_UP, TC_FRAME, TC_CANCEL };
 
@@ -44,6 +45,32 @@ struct tc_state {
 	} key[TC_MAX_EV];
 	int nkey;
 	uint32_t mods;
+	/* zwp_linux_dmabuf_v1 */
+	int dmabuf_version;   /* bunden version, 0 = ingen global */
+	int dmabuf_modifiers; /* version 3: modifier-händelser med LINEAR */
+	int fb_done;          /* feedback.done */
+	int fb_formats;       /* index i senaste tranchen */
+	int fb_table_linear;  /* par i format-tabellen med LINEAR */
+	bool fb_table_xrgb;   /* XRGB8888 finns i tabellen */
+	uint64_t fb_main_dev;
+	int dmabuf_created, dmabuf_failed;
+};
+
+/* En dmabuf-buffert ur en memfd. Nollor ger standard: XRGB8888, LINEAR, stride w*4, offset 0,
+ * fd precis stor nog, plan 0, create_immed av, hela bufferten skadad. */
+struct tc_dmabuf {
+	int w, h;
+	uint32_t argb;   /* pixlarnas värde i minnet */
+	uint32_t format; /* 0 = XRGB8888 */
+	uint64_t modifier;
+	int stride, offset;
+	long size;       /* fd:ns storlek, 0 = offset + stride * h */
+	int plane;       /* index för första add */
+	int extra_plane; /* 0 = inget, annars ett andra add med index extra_plane - 1 */
+	uint32_t flags;
+	bool immed;      /* create_immed, annars create och attach när created kommer */
+	bool sub;        /* på underytan i stället för fönstret */
+	int dx, dy, dw, dh; /* skadat, dw = 0: hela */
 };
 
 struct tc;
@@ -101,5 +128,11 @@ void tc_sub_attach_null(struct tc *c);
 void tc_sub2_create(struct tc *c, int x, int y, int w, int h, uint32_t argb);
 /* xdg_wm_base.get_xdg_surface på underytan (protokollfel). */
 void tc_sub_get_xdg_surface(struct tc *c);
+/* get_default_feedback (surface = false) eller get_surface_feedback för fönstret. */
+void tc_dmabuf_feedback(struct tc *c, bool surface);
+/* Ny dmabuf-buffert enligt d, attach + damage + frame + commit (när den finns). */
+void tc_dmabuf_draw(struct tc *c, const struct tc_dmabuf *d);
+/* Protokollfelets kod och gränssnitt (NULL om inget). */
+uint32_t tc_protocol_error(struct tc *c, const char **iface);
 
 #endif
