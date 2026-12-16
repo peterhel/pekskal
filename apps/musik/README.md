@@ -69,7 +69,7 @@ namn.
     jellyfin_user_id = <användarens id>
     jellyfin_token = <API-nyckel>
     music_dir = ~/Musik
-    radio = Sveriges Radio P1|https://www.sverigesradio.se/topsy/direkt/srapi/132.mp3
+    radio = Sveriges Radio P1|https://live1.sr.se/p1-mp3-192
 
 Rader som börjar med `#` är kommentarer; `#` längre in hör till värdet.
 Filen kan innehålla en API-nyckel: är den läsbar för grupp eller andra varnar pkmusik på stderr
