@@ -14,10 +14,14 @@ WL_O := $(WL:%=$(B)/%.o)
 PROTOS := xdg-shell xdg-decoration-unstable-v1
 GEN_H := $(PROTOS:%=$(B)/%-server-protocol.h) $(PROTOS:%=$(B)/%-client-protocol.h)
 
-all: pekskal
+all: pekskal pkctl
 
 pekskal: $(CORE_O) $(UI_O) $(WL_O) $(B)/main.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+
+# Kontrollsocketens klient: bara ctl.h (konstanterna), ingen länkning mot skalet.
+pkctl: tools/pkctl.c src/ctl.h src/loop.h src/touch.h
+	$(CC) $(CFLAGS) -Isrc -o $@ $<
 
 $(B)/test_core: $(CORE_O) $(B)/test_core.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
@@ -58,10 +62,14 @@ $(B)/test_%.o: tests/test_%.c src/*.h tests/*.h $(GEN_H) | $(B)
 $(B):
 	mkdir -p $@
 
-test: $(B)/test_core $(B)/test_ui $(B)/test_vol $(B)/test_wl $(B)/test_ctl $(B)/launch_client
+test: $(B)/test_core $(B)/test_ui $(B)/test_vol $(B)/test_wl $(B)/test_ctl $(B)/launch_client pkctl
 	cd $(B) && ./test_core && ./test_ui && ./test_vol && ./test_wl && ./test_ctl
+	@# pkctl utan skal: status 2 och en förklaring; fel användning: status 2.
+	./pkctl -s $(B)/finns-inte state 2>/dev/null; test $$? = 2
+	./pkctl 2>/dev/null; test $$? = 2
+	@echo "ok: pkctl" 
 
 clean:
-	rm -rf $(B) pekskal
+	rm -rf $(B) pekskal pkctl
 
 .PHONY: all test clean
