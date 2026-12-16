@@ -14,6 +14,7 @@
 
 #include <linux/input.h>
 
+#include "audio.h"
 #include "display_priv.h"
 #include "power.h"
 #include "powerkey.h"
@@ -315,10 +316,11 @@ static void test_menu_layout(void)
 		for (int j = 0; j < i; j++)
 			CHECK(pk_rect_empty(pk_rect_intersect(b, p->btn[j])));
 	}
-	/* Ordningen uppifrån: Starta om skalet, Starta om, Stäng av, Avbryt. */
+	/* Ordningen uppifrån: Starta om skalet, Starta om, Stäng av, Starta om ljudet, Avbryt. */
 	CHECK(p->btn[PK_POWER_SHELL].y < p->btn[PK_POWER_REBOOT].y);
 	CHECK(p->btn[PK_POWER_REBOOT].y < p->btn[PK_POWER_POWEROFF].y);
-	CHECK(p->btn[PK_POWER_POWEROFF].y < p->btn[PK_POWER_CANCEL].y);
+	CHECK(p->btn[PK_POWER_POWEROFF].y < p->btn[PK_POWER_AUDIO].y);
+	CHECK(p->btn[PK_POWER_AUDIO].y < p->btn[PK_POWER_CANCEL].y);
 
 	/* Synlig och överst: menyns färg på skärmen, inte hemmets. */
 	pk_power_action(&S.power, PK_POWER_LONG, 1000 * MS);
@@ -527,6 +529,124 @@ static void test_restart_shell(void)
 	rig_close();
 }
 
+/* Ljudet med falska steg: inga som håller kortet, barnen avslutas när testet säger det. */
+static int audio_spawns, audio_opens;
+static void a_nop(void *d) { (void)d; }
+static void a_open(void *d) { (void)d; audio_opens++; }
+static int a_holders(void *d, int sig) { (void)d, (void)sig; return 0; }
+static pid_t a_spawn(void *d, char *const argv[]) { (void)d, (void)argv; return 1000 + audio_spawns++; }
+static bool a_ready(void *d) { (void)d; return true; }
+static void a_hung(void *d, uint64_t now) { (void)d, (void)now; }
+static const struct pk_audio_ops audio_ops = { a_nop, a_open, a_nop, a_holders, a_spawn, a_ready, a_hung };
+
+/* Barnen modprobe -r, modprobe och alsactl avslutas med status 0, ett i taget. */
+static void audio_children_done(struct pk_audio *a, uint64_t now)
+{
+	pk_audio_tick(a, now + PK_AUDIO_STEP_MS * MS); /* ingen håller kortet: modprobe -r */
+	for (int i = 0; i < 3 && a->child; i++)
+		CHECK(pk_audio_child(a, a->child, 0, now + (i + 2) * PK_AUDIO_STEP_MS * MS));
+}
+
+/* Starta om ljudet: menyn visar vad som händer och stängs när det är klart; apparna stängs inte. */
+static void test_restart_audio(void)
+{
+	if (rig_open())
+		return;
+	struct pk_audio audio;
+	pk_audio_init(&audio, &audio_ops, NULL, logf);
+	audio_spawns = audio_opens = 0;
+	uint64_t t = 1000 * MS;
+	int x, y;
+
+	/* Utan ljud: menyn stängs, inget val. pkctl: fel. */
+	pk_power_action(&S.power, PK_POWER_LONG, t);
+	btn_center(PK_POWER_AUDIO, &x, &y);
+	tap(x, y, t + 100 * MS);
+	CHECK(!S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+	CHECK_EQ(pk_power_restart_audio(&S.power, t + 200 * MS, false), -1);
+	CHECK(!S.power.menu);
+
+	S.power.audio = &audio;
+	struct pk_app_entry *e = &S.app.e[0];
+	pid_t pid = e->pid = fake_app(false);
+	pk_power_action(&S.power, PK_POWER_LONG, t + 300 * MS);
+	tap(x, y, t + 400 * MS);
+	CHECK_EQ(S.power.chosen, PK_POWER_AUDIO);
+	CHECK(S.power.menu);
+	CHECK(pk_audio_busy(&audio));
+	CHECK_EQ(e->closing, 0); /* appen får vara kvar: håller den kortet dödar ljudet den */
+	CHECK_EQ(pk_power_deadline(&S.power), 0);
+	CHECK_EQ(pk_power_restart_audio(&S.power, t + 450 * MS, false), -1); /* pågår */
+	frame(t + 500 * MS);
+	CHECK(S.power.menu);
+	/* Ett tryck i menyn medan det pågår: tas, gör inget. */
+	tap(x, y, t + 550 * MS);
+	CHECK_EQ(S.passed, 0);
+	CHECK_EQ(S.power.chosen, PK_POWER_AUDIO);
+	audio_children_done(&audio, t + 600 * MS);
+	CHECK(!pk_audio_busy(&audio));
+	CHECK_EQ(audio_spawns, 3);
+	CHECK_EQ(audio_opens, 1);
+	frame(t + 2000 * MS);
+	CHECK(!S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+	CHECK_EQ(S.execs, 0);
+	CHECK_EQ(S.quits, 0);
+	kill(pid, SIGKILL);
+	waitpid(pid, NULL, 0);
+	e->pid = 0;
+
+	/* pkctl med skärmen av: tänds, menyn visar vad som händer. Kort tryck under tiden släcker. */
+	t += 5000 * MS;
+	pk_power_action(&S.power, PK_POWER_SHORT, t);
+	frame(t + 10 * MS);
+	CHECK(!pk_power_screen_on(&S.power));
+	CHECK_EQ(pk_power_restart_audio(&S.power, t + 100 * MS, false), 0);
+	CHECK(pk_power_screen_on(&S.power));
+	CHECK(S.power.menu);
+	CHECK(!S.power.hung);
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 200 * MS);
+	CHECK(!pk_power_screen_on(&S.power));
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 300 * MS);
+	CHECK(pk_power_screen_on(&S.power));
+	audio_children_done(&audio, t + 400 * MS);
+	frame(t + 2000 * MS);
+	CHECK(!S.power.menu);
+
+	/* Hänget med skärmen på: notisen, två rader. */
+	t += 5000 * MS;
+	CHECK_EQ(pk_power_restart_audio(&S.power, t, true), 0);
+	CHECK(S.power.menu);
+	CHECK(S.power.hung);
+	frame(t + 100 * MS);
+	pk_fb_write_ppm(pk_display_front(S.disp), "power_audio_hung.ppm");
+	audio_children_done(&audio, t + 200 * MS);
+	frame(t + 2000 * MS);
+	CHECK(!S.power.menu);
+	CHECK(!S.power.hung);
+
+	/* Hänget med skärmen av: förblir av, ingen meny; ljudet startas om ändå. */
+	t += 5000 * MS;
+	pk_power_action(&S.power, PK_POWER_SHORT, t);
+	frame(t + 10 * MS);
+	CHECK_EQ(pk_power_restart_audio(&S.power, t + 100 * MS, true), 0);
+	CHECK(!pk_power_screen_on(&S.power));
+	CHECK(!S.power.menu);
+	CHECK(pk_audio_busy(&audio));
+	audio_children_done(&audio, t + 200 * MS);
+	frame(t + 2000 * MS);
+	CHECK_EQ(S.power.chosen, -1);
+	CHECK(!pk_power_screen_on(&S.power));
+
+	/* Ett annat val pågår: hänget väntar. */
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 3000 * MS);
+	CHECK_EQ(pk_power_restart_shell(&S.power, t + 3100 * MS), 0);
+	CHECK_EQ(pk_power_restart_audio(&S.power, t + 3200 * MS, true), -1);
+	CHECK(!pk_audio_busy(&audio));
+	rig_close();
+}
+
 /* Riktig exec (inte systemctl): status och utdata till loggen. Grab på något som inte är en
  * evdev-enhet: en rad i loggen, fd:n stängd. */
 static void test_exec_grab(void)
@@ -560,6 +680,7 @@ int main(void)
 	test_menu_choice();
 	test_close_apps();
 	test_restart_shell();
+	test_restart_audio();
 	test_exec_grab();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);

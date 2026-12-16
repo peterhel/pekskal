@@ -1,6 +1,6 @@
 /*
  * Strömknappen i skalet: skärmen av och på, och menyn Starta om skalet / Starta om / Stäng av /
- * Avbryt.
+ * Starta om ljudet / Avbryt.
  * - kort tryck: skärmen av (DPMS, när ingen flip är på väg), eller på igen med full omritning;
  *   är menyn öppen stängs den i stället;
  * - långt tryck (medan knappen hålls): menyn i PK_SURF_MENU mitt på skärmen; var skärmen av
@@ -15,6 +15,9 @@
  *   stängs menyn och skalet går vidare.
  * - Starta om skalet: apparna får close på samma sätt, sedan quit (main avslutar loopen, städar,
  *   återställer CRTC och avslutar med PK_POWER_RESTART_STATUS; systemd startar det igen).
+ * - Starta om ljudet: pk_audio_restart (audio.h); menyn visar vad som händer tills det är klart.
+ *   Har ljudet hängt sig (pk_power_restart_audio med hung) visas samma meny som notis, med
+ *   'Ljudet hängde sig' överst, om skärmen är på; är den av startas ljudet om i mörkret.
  * Ingen klocka här inne: tiderna kommer utifrån; main väcker pk_power_tick vid pk_power_deadline.
  */
 #ifndef PK_POWER_H
@@ -40,13 +43,21 @@
 /* Skalets slutstatus efter Starta om skalet: ren (SuccessExitStatus), Restart=always startar igen. */
 #define PK_POWER_RESTART_STATUS 75
 
-enum pk_power_choice { PK_POWER_SHELL, PK_POWER_REBOOT, PK_POWER_POWEROFF, PK_POWER_CANCEL, PK_POWER_BUTTONS };
+enum pk_power_choice {
+	PK_POWER_SHELL,
+	PK_POWER_REBOOT,
+	PK_POWER_POWEROFF,
+	PK_POWER_AUDIO,
+	PK_POWER_CANCEL,
+	PK_POWER_BUTTONS
+};
 
 /* Kör argv (argv[0] söks i PATH); slutstatus, -1 om det inte gick att köra eller vänta. */
 typedef int (*pk_power_exec_fn)(void *data, char *const argv[]);
 /* Avsluta skalet med status (main: loopen slutar, städning, exit). */
 typedef void (*pk_power_quit_fn)(void *data, int status);
 
+struct pk_audio;
 struct pk_ui;
 struct pk_wl;
 struct pk_app;
@@ -57,13 +68,17 @@ struct pk_power {
 	struct pk_display *disp;
 	struct pk_wl *wl;   /* NULL = inga klienter att strypa */
 	struct pk_app *app; /* apparna som stängs före omstart, NULL = inga */
+	struct pk_audio *audio; /* Starta om ljudet; NULL = går inte (menyn stängs) */
 	struct pk_font *font;
 	struct pk_metrics m;
 	struct pk_powerkey key;
 	bool off;  /* skärmen ska vara av */
 	bool menu; /* menyn visas */
-	int chosen; /* PK_POWER_SHELL/REBOOT/POWEROFF: apparna stängs, sedan quit eller kommandot; -1 = inget */
-	bool ran;   /* quit eller kommandot har körts och gick bra: vänta på att systemd tar oss */
+	int chosen; /* PK_POWER_SHELL/REBOOT/POWEROFF: apparna stängs, sedan quit eller kommandot;
+		     * PK_POWER_AUDIO: ljudet startas om; -1 = inget */
+	bool ran;   /* quit eller kommandot har körts och gick bra: vänta på att systemd tar oss;
+		     * för ljudet: omstarten pågår */
+	bool hung;  /* ljudet startas om för att det hängt sig (notisen) */
 	uint64_t close_end;
 	struct pk_rect rect; /* menyn på skärmen */
 	struct pk_rect btn[PK_POWER_BUTTONS]; /* i menyns koordinater */
@@ -85,6 +100,12 @@ void pk_power_action(struct pk_power *p, enum pk_power_action a, uint64_t now_us
 /* Som valet Starta om skalet i menyn (pkctl restart-shell): menyn visas med vad som händer. -1 om
  * ett val redan pågår. */
 int pk_power_restart_shell(struct pk_power *p, uint64_t now_us);
+/*
+ * Som Starta om ljudet i menyn (pkctl restart-audio): skärmen tänds och menyn visar vad som
+ * händer. hung: ljudvakten såg ett häng; då tänds inte skärmen, och menyn är en notis bara om den
+ * redan är på. -1 om ett val redan pågår eller ljudet inte går att starta om.
+ */
+int pk_power_restart_audio(struct pk_power *p, uint64_t now_us, bool hung);
 /* En händelse från knappens enhet. */
 void pk_power_input(struct pk_power *p, const struct input_event *ev, uint64_t now_us);
 /* Pekhändelse före allt annat: true om den inte ska vidare (menyn tog den, eller skärmen är av). */
