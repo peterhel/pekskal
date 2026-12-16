@@ -9,7 +9,12 @@
  *   tap X Y                  DOWN, PK_CTL_TAP_MS, UP. Svar när UP är skickat.
  *   drag X1 Y1 X2 Y2 MS      DOWN, MOTION var PK_CTL_STEP_MS, UP efter MS ms.
  *   key TEXT                 som tangentbordet: hemmets textrad eller den visade appen.
- *                            \n = enter, \b = radera, \\ = \.
+ *                            \n = enter, \b = radera, \\ = \. \{NAMN} = en specialtangent till
+ *                            den visade appen: esc, f1 … f12, enter, tab, backspace, delete,
+ *                            up, down, left, right eller ett tecken, med ctrl+ och/eller shift+
+ *                            före (\{esc}, \{ctrl+f5}, \{ctrl+c}).
+ *   key-meta                 som Windows-knappen: raden över en liggande app, eller Hem. Svar
+ *                            'ok rad', 'ok hem' eller 'ok inget' (hemmet visas).
  *   vol N                    volymen i procent (0 = tyst).
  *   back                     Hem.
  *   show NAMN                visa appen, eller starta den (som ett tryck på rutan).
@@ -61,17 +66,24 @@ enum pk_ctl_op {
 	PK_CTL_POWER,
 	PK_CTL_SCREEN,
 	PK_CTL_RESTART_SHELL,
+	PK_CTL_META,
 };
 
 struct pk_ctl_cmd {
 	enum pk_ctl_op op;
 	int n[5];  /* tap X Y, drag X1 Y1 X2 Y2 MS, vol N, power: 1 = long */
 	bool ppm;  /* shot -ppm */
-	char arg[PK_CTL_LINE_MAX]; /* shot: filen ("" = standard), key: texten avkodad, show: namnet */
+	/* shot: filen ("" = standard), key: texten avkodad (en specialtangent: PK_CTL_SPECIAL NAMN }),
+	 * show: namnet */
+	char arg[PK_CTL_LINE_MAX];
 };
+
+#define PK_CTL_SPECIAL '\x01'
 
 /* Tolka en rad (ett \n på slutet tas bort). 0, eller -1 med orsaken i *err. */
 int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err);
+/* En specialtangents namn (len byte, utan \{ }): keysym och modifierare (wl_keymap.h). -1 om okänd. */
+int pk_ctl_special(const char *name, size_t len, uint32_t *keysym, uint32_t *mods);
 
 struct pk_app;
 struct pk_volume;

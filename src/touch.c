@@ -143,6 +143,11 @@ void pk_touch_feed(struct pk_touch *t, const struct input_event *ev)
 		}
 		return;
 	}
+	if (!t->dropped && ev->type == EV_KEY && ev->code == KEY_LEFTMETA && ev->value != 2 && t->key_cb) {
+		t->key_cb(t->key_data, ev->code, ev->value,
+			  (uint64_t)ev->input_event_sec * 1000000 + ev->input_event_usec);
+		return;
+	}
 	if (t->dropped || ev->type != EV_ABS)
 		return;
 	if (ev->code == ABS_MT_SLOT) {

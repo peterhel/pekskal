@@ -65,13 +65,22 @@ blandas mot rutans färg och får rundade hörn; bara den skalade bilden (ca 70 
 inte. En ikon som saknas, är trasig, större än 4 MB eller över 4096 px ger en rad på stderr och
 rutan får bokstaven. PNG-avkodningen är `third_party/stb_image.h` (v2.34, public domain/MIT).
 
-`|landscape` gör appen liggande: medan den visas går appytan från textraden till skärmens
-nederkant (tangentbordet döljs) och appen får configure med bredd > höjd, på plattan 1280 minus
-textraden x 800. Skalet vrider bilden 90° medurs när det kopierar den till skärmen (i CPU, bara
-det skadade), så plattan ska hållas vriden moturs; pek vrids tillbaka till appens koordinater.
-Textraden med `< Hem` och `×` ligger kvar längs plattans (nu vänstra) kant. Läget väljs i listan,
+`|landscape` gör appen liggande i helskärm: medan den visas täcker appytan hela skärmen (ingen
+textrad, inget tangentbord) och appen får configure med bredd > höjd, på plattan 1280 x 800.
+Skalet vrider bilden 90° medurs när det kopierar den till skärmen (i CPU, bara det skadade), så
+plattan ska hållas vriden moturs; pek vrids tillbaka till appens koordinater. Läget väljs i listan,
 inte av appen: en Android-app med `screenOrientation="landscape"` eller `userLandscape` får raden
 när den läggs in (ATL behöver inget eget protokoll, den ritar bara i den storlek configure ger).
+
+Vägen tillbaka är Windows-knappen. Medan en liggande app visas tar den fram en rad överst i det
+liggande läget (längs plattans högra långsida): `< Hem  Esc  Meny  namn  ×`. Raden göms efter 4 s;
+ett tryck på Esc eller Meny räknar om tiden. `< Hem` och `×` gör som i textraden, `Esc` skickar Esc
+och `Meny` Ctrl+F5 till appen (ScummVM: hoppa över intro, menyn). Ett andra tryck på
+Windows-knappen medan raden syns går Hem. Med en stående app går knappen Hem direkt; på hemmet gör
+den inget. Själva tangenten går aldrig till appen. Skalet tar den från pekskärmens ström (Goodix
+annonserar KEY_LEFTMETA som hemknapp) och från den första andra enheten med KEY_LEFTMETA som inte
+är pekskärmen, volymknapparna eller strömknappen (på plattan `gpio-keys`); den enheten tas med
+EVIOCGRAB. Skärmen av: knappen gör inget.
 
 `|ljud` är för appar som spelar ljud själva (Waydroid, ScummVM): när en sådan startas (inte när
 en som redan kör visas igen) skickar skalet `release` till pkspelare på `/run/pkspelare.sock`.
@@ -143,6 +152,9 @@ släpps in. Över SSH:
     sudo ./pkctl tap 400 600           # DOWN, 50 ms, UP
     sudo ./pkctl drag 400 900 400 300 500
     sudo ./pkctl key 'hej\n'           # \n enter, \b radera, \\ bakstreck
+    sudo ./pkctl key '\{ctrl+f5}'      # specialtangent till appen: \{esc} \{f1}…\{f12} \{enter}
+                                       # \{tab} \{up} … med ctrl+/shift+ före, eller ett tecken
+    sudo ./pkctl key-meta              # som Windows-knappen: ok rad | ok hem | ok inget
     sudo ./pkctl vol 40
     sudo ./pkctl back                  # Hem
     sudo ./pkctl show Musik            # visa, eller starta som ett tryck på rutan

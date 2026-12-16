@@ -27,6 +27,7 @@
 #include "timelog.h"
 #include "ui_shell.h"
 #include "wl_app.h"
+#include "wl_keymap.h"
 #include "wl_client.h"
 #include "wl_server.h"
 
@@ -99,12 +100,30 @@ static void test_parse(void)
 	CHECK(c.op == PK_CTL_SCREEN);
 	CHECK_EQ(pk_ctl_parse("restart-shell\n", &c, &err), 0);
 	CHECK(c.op == PK_CTL_RESTART_SHELL);
+	CHECK_EQ(pk_ctl_parse("key-meta", &c, &err), 0);
+	CHECK(c.op == PK_CTL_META);
+	/* Specialtangenter: kvar som PK_CTL_SPECIAL NAMN }. */
+	CHECK_EQ(pk_ctl_parse("key a\\{esc}\\{ctrl+f5}\\{ctrl+shift+c}{}", &c, &err), 0);
+	CHECK(!strcmp(c.arg, "a\x01" "esc}\x01" "ctrl+f5}\x01" "ctrl+shift+c}{}"));
+	uint32_t sym, mods;
+	CHECK_EQ(pk_ctl_special("ctrl+f5", 7, &sym, &mods), 0);
+	CHECK(sym == PK_KEYSYM_F(5) && mods == PK_MOD_CTRL);
+	CHECK_EQ(pk_ctl_special("f12", 3, &sym, &mods), 0);
+	CHECK(sym == PK_KEYSYM_F(12) && mods == 0);
+	CHECK_EQ(pk_ctl_special("shift+tab", 9, &sym, &mods), 0);
+	CHECK(sym == PK_KEYSYM_TAB && mods == PK_MOD_SHIFT);
+	CHECK_EQ(pk_ctl_special("ctrl+å", strlen("ctrl+å"), &sym, &mods), 0);
+	CHECK(sym == 0xe5 && mods == PK_MOD_CTRL);
+	CHECK_EQ(pk_ctl_special("f", 1, &sym, &mods), 0);
+	CHECK_EQ(sym, 'f');
 
 	static const char *bad[] = {
 		"", "tapp 1 2", "tap 1", "tap 1 2 3", "tap x 2", "tap 1 2x", "drag 1 2 3 4", "drag 1 2 3 4 0",
 		"drag 1 2 3 4 10001", "vol", "vol tio", "key", "key \\q", "show", "shot rel.png",
 		"shot /a /b", "shot -ppm rel.ppm", "back nu", "state x", "tap 1 99999999999",
 		"power", "power kort", "power short long", "screen on", "restart-shell nu",
+		"key-meta nu", "key \\{", "key \\{esc", "key \\{}", "key \\{f13}", "key \\{f0}", "key \\{f05}",
+		"key \\{ctrl+}", "key \\{ctrl+ab}", "key \\{Esc}", "key \\{☺}", "key \x01",
 	};
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		err = NULL;
@@ -495,6 +514,24 @@ static void test_shell(void)
 	CHECK_EQ(st.key[0].key, KEY_A);
 	CHECK_EQ(st.key[2].key, KEY_SEMICOLON); /* ö på svensk layout */
 	CHECK(!strcmp(S.ui.home.text, "eja"));
+	/* Specialtangenter till appen: Esc, Ctrl+F5, och vanliga tecken runt om. */
+	st.nkey = 0;
+	CHECK_STR(cmd(fd, "key \\{esc}\\{ctrl+f5}x", c), "ok 3 tecken");
+	pump(c);
+	CHECK_EQ(st.nkey, 6);
+	CHECK_EQ(st.key[0].key, KEY_ESC);
+	CHECK_EQ(st.key[0].mods, 0);
+	CHECK_EQ(st.key[2].key, KEY_F5);
+	CHECK_EQ(st.key[2].mods, PK_MOD_CTRL);
+	CHECK_EQ(st.key[4].key, KEY_X);
+	CHECK_EQ(st.key[4].mods, 0);
+	/* key-meta: en stående app → Hem; på hemmet inget. */
+	CHECK_STR(cmd(fd, "key-meta", c), "ok hem");
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_STR(cmd(fd, "key-meta", c), "ok inget");
+	CHECK_STR(cmd(fd, "key \\{esc}", c), "fel \\{esc} efter 0 tecken");
+	CHECK_STR(cmd(fd, "key ab\\{esc}", c), "fel \\{esc} efter 2 tecken");
+	CHECK(!strcmp(S.ui.home.text, "ejaab"));
 
 	/* back och show. */
 	CHECK_STR(cmd(fd, "back", c), "ok hem");

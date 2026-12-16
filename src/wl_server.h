@@ -122,5 +122,7 @@ bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev);
  */
 int pk_wl_send_utf8(struct pk_wl *wl, const char *utf8);
 int pk_wl_send_keysym(struct pk_wl *wl, uint32_t keysym);
+/* Som pk_wl_send_keysym med extra_mods (PK_MOD_CTRL …) nere runt trycket, t.ex. Ctrl+F5. */
+int pk_wl_send_key(struct pk_wl *wl, uint32_t keysym, uint32_t extra_mods);
 
 #endif

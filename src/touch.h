@@ -26,6 +26,8 @@ struct pk_touch_event {
 };
 
 typedef void (*pk_touch_cb)(void *data, const struct pk_touch_event *ev);
+/* En tangent från pekskärmens ström (Goodix: hemknappen som KEY_LEFTMETA). value 1 ned, 0 upp. */
+typedef void (*pk_touch_key_cb)(void *data, unsigned code, int value, uint64_t t_us);
 
 /* Vändning efter skalning, i skärmens koordinater: först byte av axlar, sedan spegling. */
 enum {
@@ -53,6 +55,8 @@ struct pk_touch {
 	} s[PK_TOUCH_DEV_SLOTS];
 	pk_touch_cb cb;
 	void *data;
+	pk_touch_key_cb key_cb; /* bara KEY_LEFTMETA; NULL = ignoreras. Sätts efter init/open. */
+	void *key_data;
 	/* Läs alla slots för en ABS_MT-kod (EVIOCGMTSLOTS). NULL = går inte; tester sätter en egen. */
 	int (*get_slots)(struct pk_touch *t, unsigned code, int32_t *vals, int n);
 };

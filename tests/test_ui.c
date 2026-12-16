@@ -16,6 +16,7 @@
 #include "pngw.h"
 #include "surface.h"
 #include "timelog.h"
+#include "ui_bar.h"
 #include "ui_home.h"
 #include "ui_shell.h"
 #include "zones.h"
@@ -1207,6 +1208,87 @@ static void test_appwatch(void)
 	rmdir(dir);
 }
 
+/* Raden över en liggande app: en vriden remsa längs högra långsidan, gömd efter 4 s (falsk
+ * klocka), Esc och Meny räknar om tiden; zonerna träffas genom vridningen. */
+static void test_bar(void)
+{
+	struct rig r;
+	if (rig_open(&r, 94, 151))
+		return;
+	struct pk_bar b;
+	CHECK_EQ(pk_bar_init(&b, &r.c, r.ui.font, &r.m), 0);
+	const struct pk_surface *s = &r.c.surf[PK_SURF_BAR];
+	CHECK(s->rot && !s->visible);
+	CHECK_EQ(s->rect.x + s->rect.w, 800);
+	CHECK_EQ(s->rect.y, 0);
+	CHECK_EQ(s->rect.h, 1280);
+	CHECK_EQ(s->fb.w, 1280);
+	CHECK_EQ(s->fb.h, s->rect.w);
+	CHECK(s->rect.w >= 90 && s->rect.w <= 110); /* 12 mm */
+	CHECK(!pk_bar_visible(&b));
+	CHECK_EQ(pk_bar_deadline(&b), 0);
+
+	/* Radens (x, y) på skärmen: (rect.x + rect.w - 1 - y, x). */
+#define BAR_PT(rr) (s->rect.x + s->rect.w - 1 - ((rr).y + (rr).h / 2)), ((rr).x + (rr).w / 2)
+	uint64_t t0 = 1000000000;
+	pk_bar_show(&b, "ScummVM", t0);
+	CHECK(pk_bar_visible(&b) && s->visible);
+	CHECK_EQ(pk_bar_deadline(&b), t0 + PK_BAR_SHOW_US);
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "bar.ppm"), 0);
+	/* Radens bakgrund i remsan, över hemmet. */
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 800 - 2, 300) & 0xffffff, 0xf4f4f0);
+	pk_bar_tick(&b, t0 + PK_BAR_SHOW_US - 1);
+	CHECK(pk_bar_visible(&b));
+
+	/* Esc räknar om tiden; MOTION och UP för det fingret är radens. */
+	enum pk_bar_action act;
+	uint64_t t1 = t0 + 3000000;
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, BAR_PT(b.esc), t1 };
+	CHECK(pk_bar_touch(&b, &ev, &act));
+	CHECK_EQ(act, PK_BAR_ESC);
+	CHECK_EQ(pk_bar_deadline(&b), t1 + PK_BAR_SHOW_US);
+	ev.type = PK_TOUCH_MOTION;
+	ev.x -= 300;
+	CHECK(pk_bar_touch(&b, &ev, &act));
+	CHECK_EQ(act, PK_BAR_NONE);
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_bar_touch(&b, &ev, &act));
+	ev.type = PK_TOUCH_MOTION;
+	CHECK(!pk_bar_touch(&b, &ev, &act));
+	struct pk_touch_event menu = { PK_TOUCH_DOWN, 1, BAR_PT(b.menu), t1 + 1 }, h = { PK_TOUCH_DOWN, 2, BAR_PT(b.home), t1 + 2 },
+			      x = { PK_TOUCH_DOWN, 3, BAR_PT(b.close), t1 + 3 }, name = { PK_TOUCH_DOWN, 4, BAR_PT(b.name), t1 + 4 };
+	CHECK(pk_bar_touch(&b, &menu, &act));
+	CHECK_EQ(act, PK_BAR_MENU);
+	CHECK_EQ(pk_bar_deadline(&b), t1 + 1 + PK_BAR_SHOW_US);
+	CHECK(pk_bar_touch(&b, &h, &act));
+	CHECK_EQ(act, PK_BAR_HOME);
+	CHECK(pk_bar_touch(&b, &x, &act));
+	CHECK_EQ(act, PK_BAR_CLOSE);
+	CHECK(pk_bar_touch(&b, &name, &act)); /* namnet: radens, men ingenting */
+	CHECK_EQ(act, PK_BAR_NONE);
+	CHECK_EQ(pk_bar_deadline(&b), t1 + 1 + PK_BAR_SHOW_US);
+	/* Utanför raden: inte radens. */
+	struct pk_touch_event out = { PK_TOUCH_DOWN, 5, 400, 640, t1 };
+	CHECK(!pk_bar_touch(&b, &out, &act));
+
+	/* Tiden går ut: gömd, och ett tryck där raden låg är inte radens. */
+	pk_bar_tick(&b, t1 + 1 + PK_BAR_SHOW_US);
+	CHECK(!pk_bar_visible(&b) && !s->visible);
+	CHECK_EQ(pk_bar_deadline(&b), 0);
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 6, BAR_PT(b.esc), t1 };
+	CHECK(!pk_bar_touch(&b, &ev, &act));
+	frame(&r);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 800 - 2, 300) & 0xffffff, 0x203048); /* hemmet igen */
+	/* Visas igen och göms direkt (Hem). */
+	pk_bar_show(&b, "x", t1);
+	pk_bar_hide(&b);
+	CHECK(!pk_bar_visible(&b) && !s->visible);
+#undef BAR_PT
+	rig_close(&r);
+}
+
 int main(void)
 {
 	test_applist();
@@ -1218,6 +1300,7 @@ int main(void)
 	test_font();
 	test_layout();
 	test_typing();
+	test_bar();
 	test_timelog();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);

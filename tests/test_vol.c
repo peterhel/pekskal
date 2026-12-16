@@ -16,6 +16,7 @@
 #include <sound/tlv.h>
 
 #include "display.h"
+#include "metakey.h"
 #include "mixer.h"
 #include "ui_shell.h"
 #include "ui_vol.h"
@@ -934,8 +935,50 @@ static void test_volume(void)
 	rig_close(&r);
 }
 
+static int meta_presses;
+
+static void on_meta_press(void *data)
+{
+	(void)data;
+	meta_presses++;
+}
+
+/* Windows-knappens enhet: tryck ned räknas, upprepning, släpp, andra tangenter och det som
+ * kommer efter SYN_DROPPED (till SYN_REPORT) gör det inte; stängd enhet = -1. */
+static void test_metakey(void)
+{
+	int p[2];
+	CHECK_EQ(pipe2(p, O_NONBLOCK | O_CLOEXEC), 0);
+	struct input_event ev[] = {
+		{ .type = EV_KEY, .code = KEY_LEFTMETA, .value = 1 },
+		{ .type = EV_SYN, .code = SYN_REPORT },
+		{ .type = EV_KEY, .code = KEY_LEFTMETA, .value = 2 },
+		{ .type = EV_KEY, .code = KEY_LEFTMETA, .value = 0 },
+		{ .type = EV_KEY, .code = 561, .value = 1 },
+		{ .type = EV_SYN, .code = SYN_REPORT },
+		{ .type = EV_SYN, .code = SYN_DROPPED },
+		{ .type = EV_KEY, .code = KEY_LEFTMETA, .value = 1 },
+		{ .type = EV_SYN, .code = SYN_REPORT },
+		{ .type = EV_KEY, .code = KEY_LEFTMETA, .value = 0 },
+		{ .type = EV_KEY, .code = KEY_LEFTMETA, .value = 1 },
+		{ .type = EV_SYN, .code = SYN_REPORT },
+	};
+	CHECK_EQ(write(p[1], ev, sizeof(ev)), (long)sizeof(ev));
+	bool dropped = false;
+	meta_presses = 0;
+	CHECK_EQ(pk_metakey_read(p[0], &dropped, on_meta_press, NULL), 0);
+	CHECK_EQ(meta_presses, 2);
+	CHECK(!dropped);
+	close(p[1]);
+	CHECK_EQ(pk_metakey_read(p[0], &dropped, on_meta_press, NULL), -1);
+	close(p[0]);
+	/* En enhet som inte finns. */
+	CHECK_EQ(pk_metakey_open("/finns/inte", NULL, 0, NULL), -1);
+}
+
 int main(void)
 {
+	test_metakey();
 	test_pct_linear();
 	test_pct_db();
 	test_mixer();

@@ -11,6 +11,8 @@
 
 #include <wayland-server-core.h>
 
+#include "wl_keymap.h"
+
 #define UNKNOWN_COLOR 0xa0a0a0
 
 static int index_of(struct pk_app *a, struct pk_app_entry *e)
@@ -81,6 +83,7 @@ void pk_app_show(struct pk_app *a, int i)
 	}
 	a->cur = e ? i : -1;
 	a->pending = -1; /* det som visas nu gäller, inte en start som ännu inte mappat */
+	pk_bar_hide(&a->bar);
 	pk_wl_show(a->wl, e ? e->client : NULL);
 	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, e != NULL);
 	/* Liggande täcker appytan tangentbordets plats: inget tangentbord. */
@@ -470,10 +473,11 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	for (int i = 0; i < PK_APP_MAX; i++)
 		a->e[i].a = a;
 	struct pk_rect r = pk_ui_app_area(ui);
-	if (pk_surface_alloc(ui->comp, PK_SURF_APP, r.x, r.y, r.w, r.h))
+	if (pk_surface_alloc(ui->comp, PK_SURF_APP, r.x, r.y, r.w, r.h) ||
+	    pk_bar_init(&a->bar, ui->comp, ui->font, &ui->home.m))
 		return -1;
-	/* Liggande: från textraden till skärmens nederkant, där tangentbordet annars ligger. */
-	pk_wl_set_landscape_area(wl, (struct pk_rect){ r.x, r.y, r.w, ui->comp->h - r.y });
+	/* Liggande: hela skärmen; textraden finns som raden (Windows-knappen). */
+	pk_wl_set_landscape_area(wl, (struct pk_rect){ 0, 0, ui->comp->w, ui->comp->h });
 	pk_wl_configure(wl);
 	pk_kbd_set_on_key(&ui->kbd, on_key, a);
 	pk_home_set_on_app(&ui->home, on_app, a);
@@ -483,8 +487,60 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	return 0;
 }
 
+static bool shown_landscape(const struct pk_app *a)
+{
+	return a->cur >= 0 && a->ui->comp->surf[PK_SURF_APP].rot;
+}
+
+enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us)
+{
+	if (a->cur < 0)
+		return PK_APP_META_NONE;
+	if (shown_landscape(a) && !pk_bar_visible(&a->bar)) {
+		pk_bar_show(&a->bar, a->e[a->cur].name, now_us);
+		return PK_APP_META_BAR;
+	}
+	pk_app_show(a, -1);
+	return PK_APP_META_HOME;
+}
+
+void pk_app_tick(struct pk_app *a, uint64_t now_us)
+{
+	pk_bar_tick(&a->bar, now_us);
+}
+
+uint64_t pk_app_deadline(const struct pk_app *a)
+{
+	return pk_bar_deadline(&a->bar);
+}
+
+/* Raden över den liggande appen: Hem och × som textraden, Esc och Meny som tangenter till appen. */
+static bool bar_touch(struct pk_app *a, const struct pk_touch_event *ev)
+{
+	enum pk_bar_action act;
+	unsigned seq = a->ui->comp->seq;
+	if (!pk_bar_touch(&a->bar, ev, &act))
+		return false;
+	bool key = false;
+	switch (act) {
+	case PK_BAR_HOME: pk_app_show(a, -1); break;
+	case PK_BAR_CLOSE: pk_app_close(a, a->cur); break;
+	case PK_BAR_ESC: key = !pk_wl_send_key(a->wl, PK_KEYSYM_ESCAPE, 0); break;
+	case PK_BAR_MENU: key = !pk_wl_send_key(a->wl, PK_KEYSYM_F(5), PK_MOD_CTRL); break;
+	case PK_BAR_NONE: break;
+	}
+	if (a->log && ev->type == PK_TOUCH_DOWN && (key || a->ui->comp->seq != seq)) {
+		pk_timelog_input(a->log, ev->t_us, ev->x, ev->y);
+		if (key)
+			pk_timelog_await_commit(a->log);
+	}
+	return true;
+}
+
 void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev)
 {
+	if (bar_touch(a, ev))
+		return;
 	if (pk_wl_touch(a->wl, ev)) {
 		if (a->log && ev->type == PK_TOUCH_DOWN) {
 			pk_timelog_input(a->log, ev->t_us, ev->x, ev->y);

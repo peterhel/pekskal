@@ -73,7 +73,20 @@ static const struct key keys[] = {
 	{ KEY_RIGHT, "RGHT", { "Right" }, { PK_KEYSYM_RIGHT } },
 	{ KEY_DOWN, "DOWN", { "Down" }, { PK_KEYSYM_DOWN } },
 	{ KEY_DELETE, "DELE", { "Delete" }, { PK_KEYSYM_DELETE } },
+	{ KEY_F1, "FK01", { "F1" }, { PK_KEYSYM_F(1) } },
+	{ KEY_F2, "FK02", { "F2" }, { PK_KEYSYM_F(2) } },
+	{ KEY_F3, "FK03", { "F3" }, { PK_KEYSYM_F(3) } },
+	{ KEY_F4, "FK04", { "F4" }, { PK_KEYSYM_F(4) } },
+	{ KEY_F5, "FK05", { "F5" }, { PK_KEYSYM_F(5) } },
+	{ KEY_F6, "FK06", { "F6" }, { PK_KEYSYM_F(6) } },
+	{ KEY_F7, "FK07", { "F7" }, { PK_KEYSYM_F(7) } },
+	{ KEY_F8, "FK08", { "F8" }, { PK_KEYSYM_F(8) } },
+	{ KEY_F9, "FK09", { "F9" }, { PK_KEYSYM_F(9) } },
+	{ KEY_F10, "FK10", { "F10" }, { PK_KEYSYM_F(10) } },
+	{ KEY_F11, "FK11", { "F11" }, { PK_KEYSYM_F(11) } },
+	{ KEY_F12, "FK12", { "F12" }, { PK_KEYSYM_F(12) } },
 	{ KEY_LEFTSHIFT, "LFSH", { "Shift_L" }, { 0xffe1 } },
+	{ KEY_LEFTCTRL, "LCTL", { "Control_L" }, { 0xffe3 } },
 	{ KEY_RIGHTALT, "RALT", { "ISO_Level3_Shift" }, { 0xfe03 } },
 };
 
@@ -151,6 +164,7 @@ char *pk_keymap_string(size_t *len)
 	      "};\n"
 	      "xkb_compat \"pekskal\" {\n"
 	      "\tinterpret Shift_L { action = SetMods(modifiers = Shift); };\n"
+	      "\tinterpret Control_L { action = SetMods(modifiers = Control); };\n"
 	      "\tinterpret ISO_Level3_Shift { action = SetMods(modifiers = Mod5); };\n"
 	      "};\n"
 	      "xkb_symbols \"pekskal\" {\n",
@@ -164,6 +178,7 @@ char *pk_keymap_string(size_t *len)
 		fputs(" ] };\n", f);
 	}
 	fputs("\tmodifier_map Shift { <LFSH> };\n"
+	      "\tmodifier_map Control { <LCTL> };\n"
 	      "\tmodifier_map Mod5 { <RALT> };\n"
 	      "};\n"
 	      "};\n",

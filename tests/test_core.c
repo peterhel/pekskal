@@ -399,6 +399,52 @@ static void feed(struct pk_touch *t, const struct input_event *ev, size_t n)
 		pk_touch_feed(t, &ev[i]);
 }
 
+static unsigned key_got[8][2];
+static int nkey_got;
+
+static void record_key(void *data, unsigned code, int value, uint64_t t_us)
+{
+	(void)data, (void)t_us;
+	if (nkey_got < 8) {
+		key_got[nkey_got][0] = code;
+		key_got[nkey_got++][1] = (unsigned)value;
+	}
+}
+
+/* Pekskärmens hemknapp (KEY_LEFTMETA) går till key_cb; andra tangenter, upprepning och det som
+ * kommer efter SYN_DROPPED gör det inte, och fingrarna påverkas inte. */
+static void test_touch_key(void)
+{
+	struct pk_touch t;
+	pk_touch_init(&t, (struct pk_touch_axis){ 0, 799, 800 }, (struct pk_touch_axis){ 0, 1279, 1280 },
+		      record, NULL);
+	static const struct input_event s[] = {
+		EV(1, 0, EV_KEY, KEY_LEFTMETA, 1),
+		SYN(1, 0),
+		EV(1, 100, EV_KEY, KEY_LEFTMETA, 2), /* upprepning */
+		EV(1, 200, EV_KEY, KEY_LEFTMETA, 0),
+		EV(1, 200, EV_KEY, BTN_TOUCH, 1),
+		EV(1, 200, EV_ABS, ABS_MT_TRACKING_ID, 3),
+		EV(1, 200, EV_ABS, ABS_MT_POSITION_X, 10),
+		EV(1, 200, EV_ABS, ABS_MT_POSITION_Y, 20),
+		SYN(1, 200),
+		EV(1, 300, EV_SYN, SYN_DROPPED, 0),
+		EV(1, 300, EV_KEY, KEY_LEFTMETA, 1),
+		SYN(1, 400),
+	};
+	ngot = nkey_got = 0;
+	feed(&t, s, 3); /* utan key_cb: inget */
+	CHECK_EQ(nkey_got, 0);
+	t.key_cb = record_key;
+	feed(&t, s, sizeof(s) / sizeof(s[0]));
+	CHECK_EQ(nkey_got, 2);
+	CHECK(key_got[0][0] == KEY_LEFTMETA && key_got[0][1] == 1);
+	CHECK(key_got[1][0] == KEY_LEFTMETA && key_got[1][1] == 0);
+	/* Fingret: ned, och upp vid omläsningen efter SYN_DROPPED (ingen get_slots). */
+	CHECK_EQ(ngot, 2);
+	CHECK(got[0].type == PK_TOUCH_DOWN && got[0].x == 10 && got[0].y == 20);
+}
+
 static void test_evdev(void)
 {
 	struct pk_touch t;
@@ -1072,6 +1118,7 @@ int main(void)
 	test_surface_rot();
 	test_surface_lock();
 	test_evdev();
+	test_touch_key();
 	test_touch_flags();
 	test_timelog();
 	test_logbuf();

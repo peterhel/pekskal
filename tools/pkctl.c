@@ -1,6 +1,7 @@
 /*
  * pkctl: ett kommando till skalets kontrollsocket och svaret på stdout. Kräver root (sudo).
- *   pkctl [-s SOCKET] KOMMANDO [ARG …]     t.ex. pkctl shot, pkctl tap 400 600, pkctl key hej\n
+ *   pkctl [-s SOCKET] KOMMANDO [ARG …]     t.ex. pkctl shot, pkctl tap 400 600, pkctl key hej\n,
+ *                                          pkctl key '\{ctrl+f5}', pkctl key-meta
  * Argumenten skickas ihop med mellanslag. shot med en relativ FIL får den här katalogen framför.
  * Slutstatus: 0 'ok …', 1 'fel …', 2 om skalet inte gick att nå eller inte svarade.
  */
@@ -19,9 +20,10 @@
 static int usage(void)
 {
 	fprintf(stderr, "användning: pkctl [-s SOCKET (%s)] KOMMANDO [ARG …]\n"
-			"  shot [-ppm] [FIL]  tap X Y  drag X1 Y1 X2 Y2 MS  key TEXT  vol N\n"
+			"  shot [-ppm] [FIL]  tap X Y  drag X1 Y1 X2 Y2 MS  key TEXT  key-meta  vol N\n"
 			"  back  show NAMN  apps  state  power short|long  screen\n"
-			"  restart-shell\n", PK_CTL_DEFAULT);
+			"  restart-shell\n"
+			"key: \\n enter, \\b radera, \\{esc} \\{f5} \\{ctrl+f5} … till appen\n", PK_CTL_DEFAULT);
 	return 2;
 }
 

@@ -13,8 +13,12 @@
  * - tangenttryck och pek går bara till den visade appen, annars till hemmets textrad;
  * - tryck som går till klienten loggas: input → klientens nästa commit → flip;
  * - rutan för en app som kör har en liten markering;
- * - en app med '|landscape' visas liggande från textraden till skärmens nederkant (bilden vriden
- *   medurs: plattan hålls vriden moturs) och tangentbordet döljs medan den syns;
+ * - en app med '|landscape' visas liggande över hela skärmen (bilden vriden medurs: plattan hålls
+ *   vriden moturs), utan textrad och tangentbord. Windows-knappen (pk_app_meta) visar raden
+ *   '< Hem  Esc  Meny  namn  ×' överst i det liggande läget (ui_bar.h) i 4 s; Esc skickar Esc och
+ *   Meny Ctrl+F5 till appen (ScummVM). Ett andra tryck medan raden syns = Hem;
+ * - Windows-knappen när en stående app visas = Hem; på hemmet gör den inget. Tangenten går aldrig
+ *   till appen;
  * - när en app med '|ljud' startas (inte när en som redan kör visas) får pkspelare 'release' på
  *   audio_sock: den släpper ljudkortet och avslutar sig, så att libmpv och ffmpeg (~54 MB) går
  *   tillbaka. Skalet väntar inte på svaret; ett fel (ingen pkspelare) blir en rad på stderr.
@@ -26,6 +30,7 @@
 
 #include "applist.h"
 #include "timelog.h"
+#include "ui_bar.h"
 #include "ui_shell.h"
 #include "wl_launch.h"
 #include "wl_server.h"
@@ -70,7 +75,10 @@ struct pk_app {
 	const char *user_name; /* från pk_app_set_apps; ska leva lika länge som appen */
 	int launch_ms, close_ms, term_ms; /* PK_APP_*_MS; tester kortar dem */
 	const char *audio_sock; /* PK_APP_AUDIO_SOCK; NULL = skicka inget */
+	struct pk_bar bar;      /* raden över en liggande app */
 };
+
+enum pk_app_meta { PK_APP_META_NONE, PK_APP_META_BAR, PK_APP_META_HOME };
 
 /* Allokera app-ytan, skicka configure och sätt callbacks i ui och wl. -1 vid fel. */
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log);
@@ -98,7 +106,14 @@ void pk_app_reap(struct pk_app *a);
 void pk_app_show(struct pk_app *a, int i);
 /* Stäng app i: hemmet visas, close till klienten, sedan SIGTERM och SIGKILL om den dröjer. */
 void pk_app_close(struct pk_app *a, int i);
-/* En pekhändelse från skärmen: klienten först, annars gränssnittet. */
+/* En pekhändelse från skärmen: raden över en liggande app, klienten, annars gränssnittet. */
 void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev);
+/* Windows-knappen trycktes ned: visa raden (liggande app), gå Hem (raden syns redan, eller en
+ * stående app) eller inget (hemmet). Vad som hände. */
+enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us);
+/* Klockan har gått: göm raden om dess tid är ute. */
+void pk_app_tick(struct pk_app *a, uint64_t now_us);
+/* När pk_app_tick ska köras härnäst, 0 = aldrig. */
+uint64_t pk_app_deadline(const struct pk_app *a);
 
 #endif
