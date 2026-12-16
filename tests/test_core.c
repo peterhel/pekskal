@@ -599,7 +599,18 @@ static void test_logbuf(void)
 	CHECK_EQ(b.len, PK_LOGBUF_SIZE);
 	fclose(f);
 
-	/* EINTR: försöks igen, allt kommer ut. */
+	/* En ensam skrivning större än bufferten: de gamla raderna och början av den nya räknas. */
+	pk_logbuf_init(&b, 7, fake_write);
+	pk_logbuf_add(&b, "gammal\n", 7);
+	static char huge[PK_LOGBUF_SIZE + 100];
+	memset(huge, 'y', sizeof(huge));
+	huge[10] = '\n'; /* en hel rad i början som inte ryms */
+	huge[sizeof(huge) - 1] = '\n';
+	pk_logbuf_add(&b, huge, sizeof(huge));
+	CHECK_EQ(b.len, PK_LOGBUF_SIZE);
+	CHECK_EQ(b.dropped, 3); /* gammal, raden i början, och den halva raden som kapades */
+
+		/* EINTR: försöks igen, allt kommer ut. */
 	pk_logbuf_init(&b, 7, fake_write);
 	written_len = 0;
 	pk_logbuf_add(&b, "a\nb\n", 4);

@@ -27,16 +27,21 @@ FILE *pk_logbuf_file(struct pk_logbuf *b)
 	return f;
 }
 
+static unsigned lines(const char *s, size_t n)
+{
+	unsigned k = 0;
+	for (size_t i = 0; i < n; i++)
+		k += s[i] == '\n';
+	return k + (n && s[n - 1] != '\n');
+}
+
 /* Släng hela rader framifrån tills minst need (1..len) byte är fria. */
 static void drop(struct pk_logbuf *b, size_t need)
 {
 	size_t cut = need;
 	while (cut < b->len && b->buf[cut - 1] != '\n')
 		cut++;
-	for (size_t i = 0; i < cut; i++)
-		b->dropped += b->buf[i] == '\n';
-	if (b->buf[cut - 1] != '\n')
-		b->dropped++; /* allt slängt, även en halv rad sist */
+	b->dropped += lines(b->buf, cut); /* allt slängt: även en halv rad sist */
 	memmove(b->buf, b->buf + cut, b->len - cut);
 	b->len -= cut;
 }
@@ -44,7 +49,11 @@ static void drop(struct pk_logbuf *b, size_t need)
 void pk_logbuf_add(struct pk_logbuf *b, const char *s, size_t n)
 {
 	if (n > sizeof(b->buf)) {
-		s += n - sizeof(b->buf);
+		/* Bara slutet ryms: allt gammalt och början av det nya slängs och räknas. */
+		size_t skip = n - sizeof(b->buf);
+		b->dropped += lines(b->buf, b->len) + lines(s, skip);
+		b->len = 0;
+		s += skip;
 		n = sizeof(b->buf);
 	}
 	if (b->len + n > sizeof(b->buf))
@@ -80,13 +89,6 @@ static size_t put(struct pk_logbuf *b, const char *s, size_t n)
 	return done;
 }
 
-static unsigned lines(const char *s, size_t n)
-{
-	unsigned k = 0;
-	for (size_t i = 0; i < n; i++)
-		k += s[i] == '\n';
-	return k + (n && s[n - 1] != '\n');
-}
 
 /*
  * EAGAIN: det som inte kom ut ligger kvar till nästa gång. Andra fel: resten slängs och räknas,
