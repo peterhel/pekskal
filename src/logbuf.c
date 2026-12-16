@@ -1,5 +1,6 @@
 #include "logbuf.h"
 
+#include <errno.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -61,28 +62,59 @@ int64_t pk_logbuf_wait(const struct pk_logbuf *b, uint64_t now_us)
 	return (int64_t)(b->last + PK_LOGBUF_PERIOD_US - now_us);
 }
 
-static void put(struct pk_logbuf *b, const char *s, size_t n)
+/* Skriv så mycket som går; EINTR försöks igen. Antal skrivna byte, errno satt om det blev färre. */
+static size_t put(struct pk_logbuf *b, const char *s, size_t n)
 {
-	while (n) {
-		ssize_t w = b->write(b->fd, s, n);
-		if (w <= 0)
-			return; /* fel: raderna är borta, loopen ska inte vänta på dem */
-		s += w;
-		n -= (size_t)w;
+	size_t done = 0;
+	while (done < n) {
+		ssize_t w = b->write(b->fd, s + done, n - done);
+		if (w < 0 && errno == EINTR)
+			continue;
+		if (w <= 0) {
+			if (w == 0)
+				errno = EIO;
+			break;
+		}
+		done += (size_t)w;
 	}
+	return done;
 }
 
+static unsigned lines(const char *s, size_t n)
+{
+	unsigned k = 0;
+	for (size_t i = 0; i < n; i++)
+		k += s[i] == '\n';
+	return k + (n && s[n - 1] != '\n');
+}
+
+/*
+ * EAGAIN: det som inte kom ut ligger kvar till nästa gång. Andra fel: resten slängs och räknas,
+ * så att nästa skrivning säger hur många rader som gick förlorade.
+ */
 void pk_logbuf_flush(struct pk_logbuf *b, uint64_t now_us)
 {
 	if (!b->len && !b->dropped)
 		return;
+	b->last = now_us;
 	if (b->dropped) {
 		char head[64];
-		int n = snprintf(head, sizeof(head), "logg: %u rader slängda, bufferten var full\n", b->dropped);
-		put(b, head, (size_t)n);
+		size_t n = (size_t)snprintf(head, sizeof(head),
+					    "logg: %u rader slängda (full buffert eller skrivfel)\n", b->dropped);
+		size_t w = put(b, head, n);
+		if (w == 0 && errno == EAGAIN)
+			return;
+		b->dropped = 0;
+		if (w < n && errno == EAGAIN)
+			return; /* halv rubrik ute; raderna försöks nästa gång */
 	}
-	put(b, b->buf, b->len);
+	size_t w = put(b, b->buf, b->len);
+	if (w < b->len && errno == EAGAIN) {
+		memmove(b->buf, b->buf + w, b->len - w);
+		b->len -= w;
+		return;
+	}
+	if (w < b->len)
+		b->dropped += lines(b->buf + w, b->len - w);
 	b->len = 0;
-	b->dropped = 0;
-	b->last = now_us;
 }

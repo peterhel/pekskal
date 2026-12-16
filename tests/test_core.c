@@ -1,4 +1,5 @@
 /* Värdtester. Rör aldrig /dev/dri eller /dev/input: allt går mot headless och inspelade händelser. */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -508,10 +509,23 @@ static int writes;
 static char written[2 * PK_LOGBUF_SIZE];
 static size_t written_len;
 
+static int fail_errno;  /* nästa anrop misslyckas med detta errno */
+static size_t fail_after; /* ...efter så här många byte (0 = direkt) */
+
 static ssize_t fake_write(int fd, const void *buf, size_t n)
 {
 	(void)fd;
 	writes++;
+	if (fail_errno && !fail_after) {
+		errno = fail_errno;
+		if (fail_errno == EINTR)
+			fail_errno = 0; /* en gång */
+		return -1;
+	}
+	if (fail_errno && n > fail_after)
+		n = fail_after;
+	if (fail_errno)
+		fail_after -= n;
 	if (n > 100)
 		n = 100; /* korta skrivningar: resten ska skrivas i nästa anrop */
 	if (written_len + n <= sizeof(written)) {
@@ -584,6 +598,43 @@ static void test_logbuf(void)
 	CHECK_EQ(b.dropped, 1);
 	CHECK_EQ(b.len, PK_LOGBUF_SIZE);
 	fclose(f);
+
+	/* EINTR: försöks igen, allt kommer ut. */
+	pk_logbuf_init(&b, 7, fake_write);
+	written_len = 0;
+	pk_logbuf_add(&b, "a\nb\n", 4);
+	fail_errno = EINTR;
+	fail_after = 0;
+	pk_logbuf_flush(&b, 1);
+	CHECK_EQ(written_len, 4);
+	CHECK_EQ(b.len, 0);
+
+	/* EAGAIN efter 2 byte: resten ligger kvar och kommer ut nästa gång. */
+	written_len = 0;
+	pk_logbuf_add(&b, "ett\ntva\n", 8);
+	fail_errno = EAGAIN;
+	fail_after = 2;
+	pk_logbuf_flush(&b, 2);
+	CHECK_EQ(written_len, 2);
+	CHECK_EQ(b.len, 6);
+	CHECK_EQ(b.dropped, 0);
+	fail_errno = 0;
+	pk_logbuf_flush(&b, 3);
+	CHECK_EQ(written_len, 8);
+	CHECK(memcmp(written, "ett\ntva\n", 8) == 0);
+
+	/* Annat fel: raderna slängs men räknas, och nästa skrivning säger det. */
+	written_len = 0;
+	pk_logbuf_add(&b, "x\ny\nz", 5);
+	fail_errno = EIO;
+	fail_after = 0;
+	pk_logbuf_flush(&b, 4);
+	CHECK_EQ(b.len, 0);
+	CHECK_EQ(b.dropped, 3);
+	fail_errno = 0;
+	pk_logbuf_flush(&b, 5);
+	written[written_len] = 0;
+	CHECK(strncmp(written, "logg: 3 rader slängda", 21) == 0);
 }
 
 /* ---- loop ---- */
