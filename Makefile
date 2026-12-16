@@ -7,7 +7,7 @@ WAYLAND_SCANNER ?= wayland-scanner
 B := build
 CORE := fb pngw display display_kms surface mm touch loop timelog logbuf prio repaint mixer volkeys
 UI := zones font kbd ui_home ui_shell applist ui_vol volume
-WL := wl_server wl_keymap wl_app wl_launch xdg-shell-protocol xdg-decoration-unstable-v1-protocol
+WL := wl_server wl_keymap wl_app wl_launch ctl xdg-shell-protocol xdg-decoration-unstable-v1-protocol
 CORE_O := $(CORE:%=$(B)/%.o)
 UI_O := $(UI:%=$(B)/%.o)
 WL_O := $(WL:%=$(B)/%.o)
@@ -30,6 +30,9 @@ $(B)/test_vol: $(CORE_O) $(UI_O) $(B)/test_vol.o
 
 # Klienten bor i en egen fil: server- och klienthuvudena för wayland krockar i samma fil.
 $(B)/test_wl: $(CORE_O) $(UI_O) $(WL_O) $(B)/test_wl.o $(B)/test_wl_client.o
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(shell pkg-config --libs wayland-client)
+
+$(B)/test_ctl: $(CORE_O) $(UI_O) $(WL_O) $(B)/test_ctl.o $(B)/test_wl_client.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(shell pkg-config --libs wayland-client)
 
 # Appen som test_wl startar via app-rutan.
@@ -55,8 +58,8 @@ $(B)/test_%.o: tests/test_%.c src/*.h tests/*.h $(GEN_H) | $(B)
 $(B):
 	mkdir -p $@
 
-test: $(B)/test_core $(B)/test_ui $(B)/test_vol $(B)/test_wl $(B)/launch_client
-	cd $(B) && ./test_core && ./test_ui && ./test_vol && ./test_wl
+test: $(B)/test_core $(B)/test_ui $(B)/test_vol $(B)/test_wl $(B)/test_ctl $(B)/launch_client
+	cd $(B) && ./test_core && ./test_ui && ./test_vol && ./test_wl && ./test_ctl
 
 clean:
 	rm -rf $(B) pekskal
