@@ -20,6 +20,7 @@
 #include "ui_shell.h"
 #include "ui_vol.h"
 #include "volkeys.h"
+#include "volume.h"
 
 #define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
@@ -615,6 +616,190 @@ static void test_home_field(void)
 	rig_close(&r);
 }
 
+/* ---- Allt ihop: knappar, uttag, list och fält mot det falska kortet ---- */
+
+static struct input_event iev(unsigned type, unsigned code, int value)
+{
+	return (struct input_event){ .type = type, .code = code, .value = value };
+}
+
+static void key(struct pk_volume *v, unsigned code, int value, uint64_t t)
+{
+	struct input_event e = iev(EV_KEY, code, value);
+	pk_volume_input(v, &e, t);
+}
+
+static long master(struct fake_card *f)
+{
+	return f->e[1].val[0];
+}
+
+static void test_volume(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	struct pk_volume v;
+	CHECK_EQ(pk_volume_init(&v, &r.ui, stderr), 0);
+	CHECK(!pk_volume_active(&v));
+	/* Utan mixer: knapparna gör inget, inget fält. */
+	key(&v, KEY_VOLUMEUP, 1, 0);
+	key(&v, KEY_VOLUMEUP, 0, 0);
+	CHECK(!pk_volbar_visible(&v.bar));
+	CHECK_EQ(pk_volume_deadline(&v), 0);
+	CHECK_EQ(r.ui.home.vol_pct, -1);
+
+	struct fake_card f;
+	fake_init(&f);
+	CHECK_EQ(fake_attach(&f, &v.mx), 0);
+	pk_volume_start(&v);
+	/* Startnivån ur mixern: 90 av 180 = -45 dB. */
+	CHECK_EQ(v.pct, pk_mixer_to_pct(&v.mx.master, 90));
+	CHECK(!v.muted);
+	CHECK_EQ(r.ui.home.vol_pct, v.pct);
+	CHECK(!pk_volbar_visible(&v.bar));
+	int start = v.pct;
+
+	/* Upp: ett steg, Master skriven, listen visas. */
+	uint64_t t = 1000 * MS;
+	key(&v, KEY_VOLUMEUP, 1, t);
+	CHECK_EQ(v.pct, start + 6);
+	CHECK_EQ(master(&f), pk_mixer_from_pct(&v.mx.master, start + 6));
+	CHECK(pk_volbar_visible(&v.bar));
+	CHECK_EQ(v.bar.pct, start + 6);
+	CHECK_EQ(r.ui.home.vol_pct, start + 6);
+	CHECK(pk_comp_has_damage(&r.c));
+	/* Håll: upprepning via deadline/tick. */
+	CHECK_EQ(pk_volume_deadline(&v), t + 400 * MS);
+	pk_volume_tick(&v, t + 400 * MS);
+	CHECK_EQ(v.pct, start + 12);
+	CHECK_EQ(pk_volume_deadline(&v), t + 520 * MS);
+	pk_volume_tick(&v, t + 520 * MS);
+	key(&v, KEY_VOLUMEUP, 0, t + 600 * MS);
+	CHECK_EQ(v.pct, start + 18);
+	/* Släppt: bara listens tid kvar. */
+	CHECK_EQ(pk_volume_deadline(&v), t + 520 * MS + 1500 * MS);
+	CHECK(!pk_mixer_dispatch(&v.mx)); /* egna skrivningar är ingen ändring */
+
+	/* Ned till 0: tyst, Master på min. Ned igen: fortfarande tyst. Upp: ett steg. */
+	t = 10000 * MS;
+	for (int i = 0; i < 20; i++) {
+		key(&v, KEY_VOLUMEDOWN, 1, t);
+		key(&v, KEY_VOLUMEDOWN, 0, t);
+	}
+	CHECK(v.muted);
+	CHECK_EQ(v.pct, 0);
+	CHECK_EQ(master(&f), 0);
+	CHECK(r.ui.home.vol_muted);
+	CHECK(v.bar.muted);
+	key(&v, KEY_VOLUMEUP, 1, t);
+	key(&v, KEY_VOLUMEUP, 0, t);
+	CHECK(!v.muted);
+	CHECK_EQ(v.pct, 6);
+	CHECK(master(&f) > 0);
+	/* Till 100 och inte längre. */
+	for (int i = 0; i < 20; i++) {
+		key(&v, KEY_VOLUMEUP, 1, t);
+		key(&v, KEY_VOLUMEUP, 0, t);
+	}
+	CHECK_EQ(v.pct, 100);
+	CHECK_EQ(master(&f), 180);
+
+	/* Båda: tyst, och nivån från före den första knappens steg sparad. */
+	key(&v, KEY_VOLUMEDOWN, 1, t);
+	CHECK_EQ(v.pct, 94);
+	key(&v, KEY_VOLUMEUP, 1, t + 20 * MS);
+	CHECK(v.muted);
+	CHECK_EQ(v.pct, 100);
+	CHECK_EQ(master(&f), 0);
+	CHECK_EQ(pk_volume_deadline(&v), t + 20 * MS + 1500 * MS); /* ingen upprepning */
+	key(&v, KEY_VOLUMEDOWN, 0, t + 100 * MS);
+	key(&v, KEY_VOLUMEUP, 0, t + 100 * MS);
+	/* Båda igen medan det är tyst: förblir tyst, fast upp kom först. */
+	key(&v, KEY_VOLUMEUP, 1, t + 200 * MS);
+	CHECK(!v.muted);
+	key(&v, KEY_VOLUMEDOWN, 1, t + 200 * MS);
+	CHECK(v.muted);
+	CHECK_EQ(master(&f), 0);
+	key(&v, KEY_VOLUMEDOWN, 0, t + 300 * MS);
+	key(&v, KEY_VOLUMEUP, 0, t + 300 * MS);
+	CHECK_EQ(v.pct, 100);
+	/* Upp: samma nivå tillbaka, inget steg. */
+	key(&v, KEY_VOLUMEUP, 1, t + 600 * MS);
+	key(&v, KEY_VOLUMEUP, 0, t + 600 * MS);
+	CHECK(!v.muted);
+	CHECK_EQ(v.pct, 100);
+	CHECK_EQ(master(&f), 180);
+
+	/* Listen göms i tid och skalet väcks inte mer. */
+	pk_volume_tick(&v, t + 600 * MS + 1500 * MS);
+	CHECK(!pk_volbar_visible(&v.bar));
+	CHECK_EQ(pk_volume_deadline(&v), 0);
+
+	/* Någon annan ändrar: fält och lista följer, listen visas inte. */
+	fake_set(&f, "PGA1.0 1 Master Playback Volume", 90);
+	pk_volume_mixer(&v);
+	CHECK_EQ(v.pct, start);
+	CHECK_EQ(r.ui.home.vol_pct, start);
+	CHECK(!pk_volbar_visible(&v.bar));
+	fake_set(&f, "PGA1.0 1 Master Playback Volume", 0);
+	pk_volume_mixer(&v);
+	CHECK(v.muted);
+	CHECK_EQ(v.pct, start); /* sparad till upp */
+	fake_set(&f, "PGA1.0 1 Master Playback Volume", 180);
+	pk_volume_mixer(&v);
+	CHECK(!v.muted);
+	CHECK_EQ(v.pct, 100);
+
+	/* Fältet på hemmet visar listen; drag på listen sätter nivån. */
+	struct pk_touch_event ev = tev(PK_TOUCH_DOWN, 0, r.ui.home.vol.x + 10, r.ui.home.vol.y + 10);
+	CHECK(pk_ui_touch(&r.ui, &ev));
+	CHECK(pk_volbar_visible(&v.bar));
+	t = 30000 * MS;
+	struct pk_rect tr = v.bar.track;
+	int by = v.bar.rect.y + v.bar.rect.h / 2;
+	ev = tev(PK_TOUCH_DOWN, 1, tr.x + (tr.w - 1) / 2, by);
+	CHECK(pk_volume_touch(&v, &ev, t));
+	CHECK_EQ(v.pct, 50);
+	CHECK_EQ(master(&f), pk_mixer_from_pct(&v.mx.master, 50));
+	ev = tev(PK_TOUCH_MOTION, 1, 0, by);
+	CHECK(pk_volume_touch(&v, &ev, t));
+	CHECK(v.muted);
+	CHECK_EQ(master(&f), 0);
+	ev = tev(PK_TOUCH_UP, 1, 0, by);
+	CHECK(pk_volume_touch(&v, &ev, t));
+	ev = tev(PK_TOUCH_DOWN, 2, 400, 700); /* inte på listen */
+	CHECK(!pk_volume_touch(&v, &ev, t));
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "volym-tyst.ppm"), 0);
+
+	/* Uttaget: in = högtalaren av och hörlurarna på (alla kanaler), ut = tvärtom. */
+	struct input_event sw = iev(EV_SW, SW_HEADPHONE_INSERT, 1);
+	pk_volume_input(&v, &sw, t);
+	CHECK_EQ(fake_by_name(&f, "Speaker Playback Switch")->val[0], 0);
+	CHECK_EQ(fake_by_name(&f, "Speaker Channel Switch")->val[1], 0);
+	CHECK_EQ(fake_by_name(&f, "HP Playback Switch")->val[0], 1);
+	CHECK_EQ(fake_by_name(&f, "HP Channel Switch")->val[0], 1);
+	CHECK_EQ(fake_by_name(&f, "HP Channel Switch")->val[1], 1);
+	int w = f.writes;
+	pk_volume_input(&v, &sw, t); /* samma läge: inget skrivs */
+	CHECK_EQ(f.writes, w);
+	sw.value = 0;
+	pk_volume_input(&v, &sw, t);
+	CHECK_EQ(fake_by_name(&f, "Speaker Playback Switch")->val[0], 1);
+	CHECK_EQ(fake_by_name(&f, "Speaker Channel Switch")->val[0], 1);
+	CHECK_EQ(fake_by_name(&f, "HP Playback Switch")->val[0], 0);
+	CHECK_EQ(fake_by_name(&f, "HP Channel Switch")->val[1], 0);
+	/* Andra brytare: ingenting. */
+	w = f.writes;
+	sw = iev(EV_SW, SW_LID, 1);
+	pk_volume_input(&v, &sw, t);
+	CHECK_EQ(f.writes, w);
+
+	fake_finish(&f, &v.mx);
+	rig_close(&r);
+}
+
 int main(void)
 {
 	test_pct_linear();
@@ -623,6 +808,7 @@ int main(void)
 	test_volkeys();
 	test_volbar();
 	test_home_field();
+	test_volume();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;
