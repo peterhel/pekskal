@@ -26,6 +26,7 @@ int pk_ui_init(struct pk_ui *ui, struct pk_comp *comp, const struct pk_metrics *
 
 void pk_ui_finish(struct pk_ui *ui)
 {
+	pk_home_finish(&ui->home);
 	pk_font_close(ui->font);
 	ui->font = NULL;
 }

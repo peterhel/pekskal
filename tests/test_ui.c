@@ -1,5 +1,6 @@
 /* Värdtester för zoner, font, tangentbord och hem. Allt headless; skärmen dumpas som PPM i build/. */
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -901,6 +902,107 @@ static void test_icon_load(void)
 	unlink(path);
 }
 
+/* size x size RGBA: en skiva i färgen c med mjuk kant på genomskinlig bakgrund, en ljus fläck uppe till vänster. */
+static int write_disk_png(const char *path, int size, uint32_t c)
+{
+	unsigned char *px = malloc((size_t)size * size * 4);
+	float r = size * 0.45f, mid = size / 2.0f;
+	for (int y = 0; y < size; y++)
+		for (int x = 0; x < size; x++) {
+			unsigned char *p = px + ((size_t)y * size + x) * 4;
+			float dx = x + 0.5f - mid, dy = y + 0.5f - mid, d = sqrtf(dx * dx + dy * dy);
+			float a = r - d + 0.5f, hl = 1 - hypotf(dx + r / 3, dy + r / 3) / r;
+			a = a < 0 ? 0 : a > 1 ? 1 : a;
+			hl = hl < 0 ? 0 : hl * hl;
+			for (int k = 0; k < 3; k++)
+				p[k] = (unsigned char)(ch(c, 16 - 8 * k) + (255 - ch(c, 16 - 8 * k)) * hl);
+			p[3] = (unsigned char)(a * 255 + 0.5f);
+		}
+	int ret = write_rgba_png(path, size, size, px);
+	free(px);
+	return ret;
+}
+
+static uint32_t bg_px(struct rig *r, int x, int y)
+{
+	return *pk_fb_at(pk_surface_fb(&r->c, PK_SURF_BG), x, y);
+}
+
+static void test_home_icons(void)
+{
+	struct rig r;
+	if (rig_open(&r, 94, 151))
+		return;
+	struct pk_home *h = &r.ui.home;
+	CHECK(h->ntiles >= 14);
+	char path[4][256];
+	const uint32_t colors[4] = { 0xd04030, 0x3080d0, 0x40a050, 0x202020 };
+	for (int i = 0; i < 4; i++) {
+		snprintf(path[i], sizeof(path[i]), "%s/pk-hem-%d-%d.png", tmpdir(), (int)getpid(), i);
+		CHECK_EQ(write_disk_png(path[i], i == 2 ? 48 : 256, colors[i]), 0);
+	}
+	const char *names[] = { "Musik", "Webb", "Karta", "Terminal", "Saknas", "Text" };
+	for (int i = 0; i < 6; i++)
+		pk_home_set_tile(h, i, names[i], i == 5 ? PK_HOME_TILE_COLOR : 0xe0e0e0);
+	char *errbuf = NULL;
+	size_t errlen = 0;
+	FILE *err = open_memstream(&errbuf, &errlen);
+	for (int i = 0; i < 4; i++)
+		CHECK_EQ(pk_home_set_tile_icon(h, i, path[i], err), 0);
+	/* Saknad ikon: en rad, bokstaven kvar. Tom ruta tar ingen ikon. */
+	CHECK_EQ(pk_home_set_tile_icon(h, 4, "/finns/inte/ikon.png", err), -1);
+	CHECK_EQ(pk_home_set_tile_icon(h, h->ntiles - 1, path[0], err), -1);
+	fclose(err);
+	CHECK_EQ(count_lines(errbuf), 1);
+	CHECK(strstr(errbuf, "ikon /finns/inte/ikon.png:"));
+	free(errbuf);
+	CHECK(h->tile[0].icon && !h->tile[4].icon && !h->tile[h->ntiles - 1].icon);
+
+	/* Mitten av skivan är ikonens färg (opak, utanför fläcken), hörnet rundat mot hemmets bakgrund,
+	 * rutans kant utanför skivan är rutans färg. Rutan utan ikon har kvar sin färg. */
+	struct pk_rect t0 = h->tile[0].r, t4 = h->tile[4].r;
+	CHECK(near(bg_px(&r, t0.x + t0.w * 3 / 4, t0.y + t0.h * 3 / 4), colors[0], 2));
+	CHECK_EQ(bg_px(&r, t0.x, t0.y), 0x203048);
+	CHECK_EQ(bg_px(&r, t0.x + t0.w / 2, t0.y), 0xe0e0e0);
+	CHECK_EQ(bg_px(&r, t4.x + 2, t4.y + t4.h / 2), 0xe0e0e0);
+	/* Den lilla ikonen (48 px) växer till rutan. */
+	struct pk_rect t2 = h->tile[2].r;
+	CHECK(near(bg_px(&r, t2.x + t2.w * 3 / 4, t2.y + t2.h * 3 / 4), colors[2], 4));
+
+	/* Kör-markeringen syns över ikonen: mörk ruta med ljus kant. Startar: bokstavsrutan igen. */
+	pk_home_set_tile_state(h, 3, true, false, false);
+	int mw = pk_mm_to_px_x(&r.m, 3.0), pad = mw / 2;
+	struct pk_rect t3 = h->tile[3].r;
+	CHECK_EQ(bg_px(&r, t3.x + t3.w - pad - mw / 2, t3.y + pad + mw / 2), 0x202020);
+	CHECK_EQ(bg_px(&r, t3.x + t3.w - pad - mw / 2, t3.y + pad - 1), 0xf4f4f0);
+	pk_home_set_tile_state(h, 1, false, true, false);
+	CHECK_EQ(bg_px(&r, h->tile[1].r.x + 2, h->tile[1].r.y + h->tile[1].r.h / 2), 0x80b0e0);
+	pk_home_set_tile_state(h, 1, false, false, false);
+	frame(&r);
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-icons.ppm"), 0);
+
+	/* Minnet: bara den skalade bilden blir kvar, inte originalet (256 x 256 x 4 = 256 kB). */
+	long before = rss_kb();
+	int n = 0;
+	for (int i = 6; i < h->ntiles && n < 8; i++, n++) {
+		pk_home_set_tile(h, i, "X", 0x808080);
+		CHECK_EQ(pk_home_set_tile_icon(h, i, path[0], stderr), 0);
+	}
+	long per = (rss_kb() - before) / (n ? n : 1);
+	long tile_kb = (long)t0.w * t0.h * 4 / 1024;
+	printf("ikoner: %d px x %d px, %ld kB per ikon, RSS +%ld kB per ikon\n", t0.w, t0.h, tile_kb, per);
+	CHECK(per <= tile_kb + 16);
+
+	/* En ny app på rutan tar bort ikonen. */
+	pk_home_set_tile(h, 0, "Ny", 0x123456);
+	CHECK(!h->tile[0].icon);
+	CHECK_EQ(bg_px(&r, t0.x, t0.y), 0x123456);
+	for (int i = 0; i < 4; i++)
+		unlink(path[i]);
+	rig_close(&r);
+}
+
 static void test_applist(void)
 {
 	struct pk_applist l = { .n = 0 };
@@ -1023,6 +1125,7 @@ int main(void)
 	test_applist();
 	test_icon_find();
 	test_icon_load();
+	test_home_icons();
 	test_zones();
 	test_font();
 	test_layout();

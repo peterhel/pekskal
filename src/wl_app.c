@@ -300,6 +300,8 @@ int pk_app_set_apps(struct pk_app *a, const struct pk_applist *l, const char *us
 		e->color = d->has_color ? d->color : PK_HOME_TILE_COLOR;
 		e->landscape = d->landscape;
 		pk_home_set_tile(h, i, e->name, e->color);
+		if (d->icon[0])
+			pk_home_set_tile_icon(h, i, d->icon, stderr);
 	}
 	if (l->n > n) {
 		fprintf(stderr, "pekskal: %d av %d appar får inte plats på hemmet:", l->n - n, l->n);

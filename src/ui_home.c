@@ -1,9 +1,11 @@
 #include "ui_home.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "font.h"
+#include "icon.h"
 #include "kbd.h"
 
 #define HOME_BG pk_rgb(0x20, 0x30, 0x48)
@@ -18,6 +20,8 @@
 #define LABEL_TEXT_MM 3.0
 #define INITIAL_MM 8.0
 #define MARK_MM 3.0
+#define MARK_EDGE_MM 0.4 /* ljus kant runt kör-markeringen över en ikon */
+#define ICON_RADIUS_MM 2.5
 #define MARGIN_MM 4.0
 
 static int baseline(struct pk_home *h, int size_px, struct pk_rect r)
@@ -110,18 +114,31 @@ static void draw_tile(struct pk_home *h, int i)
 	pk_fb_fill(fb, t->r, bg);
 	pk_fb_fill(fb, t->label, HOME_BG);
 	if (t->used) {
-		char initial[8];
-		snprintf(initial, sizeof(initial), "%s", t->closing ? "×" : "…");
-		if (!t->busy && !t->closing) {
-			const char *s = t->name;
-			pk_utf8_next(&s);
-			snprintf(initial, sizeof(initial), "%.*s", (int)(s - t->name), t->name);
+		bool icon = t->icon && !t->busy && !t->closing;
+		if (icon) {
+			struct pk_fb src = { t->icon, t->r.w, t->r.h, t->r.w };
+			pk_fb_blit(fb, t->r.x, t->r.y, &src, (struct pk_rect){ 0, 0, t->r.w, t->r.h });
+		} else {
+			char initial[8];
+			snprintf(initial, sizeof(initial), "%s", t->closing ? "×" : "…");
+			if (!t->busy && !t->closing) {
+				const char *s = t->name;
+				pk_utf8_next(&s);
+				snprintf(initial, sizeof(initial), "%.*s", (int)(s - t->name), t->name);
+			}
+			pk_font_draw_centered(h->font, h->initial_px, fb, t->r, initial, TILE_FG);
 		}
-		pk_font_draw_centered(h->font, h->initial_px, fb, t->r, initial, TILE_FG);
 		if (t->running) {
 			int mw = pk_mm_to_px_x(&h->m, MARK_MM), mh = pk_mm_to_px_y(&h->m, MARK_MM);
 			int pad = mw / 2;
-			pk_fb_fill(fb, (struct pk_rect){ t->r.x + t->r.w - mw - pad, t->r.y + pad, mw, mh }, TILE_FG);
+			struct pk_rect mark = { t->r.x + t->r.w - mw - pad, t->r.y + pad, mw, mh };
+			/* Över en ikon får markeringen en ljus kant så att den syns på mörka bilder. */
+			if (icon) {
+				int e = pk_mm_to_px_x(&h->m, MARK_EDGE_MM);
+				e = e < 1 ? 1 : e;
+				pk_fb_fill(fb, (struct pk_rect){ mark.x - e, mark.y - e, mark.w + 2 * e, mark.h + 2 * e }, LABEL_FG);
+			}
+			pk_fb_fill(fb, mark, TILE_FG);
 		}
 		char name[PK_HOME_NAME_MAX + 4];
 		int n = fit(h, h->label_px, t->name, t->label.w);
@@ -197,11 +214,43 @@ void pk_home_set_tile(struct pk_home *h, int i, const char *name, uint32_t color
 	if (i < 0 || i >= h->ntiles)
 		return;
 	struct pk_home_tile *t = &h->tile[i];
+	free(t->icon);
+	t->icon = NULL;
 	t->used = name != NULL;
 	snprintf(t->name, sizeof(t->name), "%s", name ? name : "");
 	t->color = color;
 	t->running = t->busy = t->closing = false;
 	draw_tile(h, i);
+}
+
+int pk_home_set_tile_icon(struct pk_home *h, int i, const char *icon, FILE *err)
+{
+	if (i < 0 || i >= h->ntiles || !h->tile[i].used)
+		return -1;
+	struct pk_home_tile *t = &h->tile[i];
+	char path[512];
+	if (pk_icon_find(icon, PK_ICON_ROOT, path, sizeof(path), err))
+		return -1;
+	uint32_t *px = malloc((size_t)t->r.w * t->r.h * sizeof(*px));
+	int radius = pk_mm_to_px_x(&h->m, ICON_RADIUS_MM);
+	if (!px || pk_icon_load(path, t->r.w, t->r.h, t->color, radius, HOME_BG, px, err)) {
+		if (!px && err)
+			fprintf(err, "pekskal: ikon %s: slut på minne, rutan får en bokstav\n", icon);
+		free(px);
+		return -1;
+	}
+	free(t->icon);
+	t->icon = px;
+	draw_tile(h, i);
+	return 0;
+}
+
+void pk_home_finish(struct pk_home *h)
+{
+	for (int i = 0; i < h->ntiles; i++) {
+		free(h->tile[i].icon);
+		h->tile[i].icon = NULL;
+	}
 }
 
 void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool busy, bool closing)
