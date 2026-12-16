@@ -13,8 +13,10 @@
  *   1. mixer_close (skalet släpper sin control-fd) och release (pkspelare släpper ljudkortet);
  *   2. holders: de som fortfarande håller /dev/snd/pcm* och som får dödas (appar som skalet
  *      startat och pkspelare, aldrig skalet själv) får SIGTERM, efter PK_AUDIO_TERM_MS SIGKILL;
- *   3. modprobe -r PK_AUDIO_MODULE, sedan modprobe PK_AUDIO_MODULE (barnprocesser, spawn; slutet
- *      kommer via pk_audio_child från mains SIGCHLD);
+ *   3. modprobe -r MODUL, sedan modprobe MODUL (barnprocesser, spawn; slutet kommer via
+ *      pk_audio_child från mains SIGCHLD). MODUL är ljudprocessorns drivrutin: --audio-module,
+ *      annars härledd ur sysfs (pk_audio_find_module: SOF eller det äldre SST), annars
+ *      PK_AUDIO_MODULE;
  *   4. vänta på kortet (card_ready), högst PK_AUDIO_CARD_MS;
  *   5. alsactl restore, sedan mixer_open.
  * Går ett steg fel loggas det och nästa tas ändå: mixern ska alltid öppnas igen på slutet.
@@ -28,7 +30,8 @@
 #include <stdio.h>
 #include <sys/types.h>
 
-#define PK_AUDIO_MODULE "snd_sof_acpi_intel_byt"
+#define PK_AUDIO_MODULE "snd_sof_acpi_intel_byt" /* om inget annat går att få fram */
+#define PK_AUDIO_MODULE_MAX 64
 #define PK_AUDIO_SND_DIR "/dev/snd"
 #define PK_AUDIO_POLL_MS 1000
 #define PK_AUDIO_IDLE_MS 5000 /* utan inotify */
@@ -81,6 +84,7 @@ struct pk_audio {
 	void *data;
 	FILE *log;
 	char glob[PK_AUDIO_PATH_MAX]; /* status-filerna; "" = ingen vakt (inget kort) */
+	char module[PK_AUDIO_MODULE_MAX]; /* drivrutinen som laddas om; PK_AUDIO_MODULE från början */
 	int ifd;      /* inotify på /dev/snd, -1 = ingen: läs var PK_AUDIO_IDLE_MS */
 	bool active;  /* någon pcm var öppen vid senaste läsningen, eller har öppnats sedan */
 	uint64_t next_read;
@@ -102,6 +106,15 @@ void pk_audio_set_card(struct pk_audio *a, const char *dir, uint64_t now_us);
 int pk_audio_watch(struct pk_audio *a, const char *dir);
 /* inotify-fd:n är läsbar: en pcm för uppspelning som öppnas väcker läsningen. */
 void pk_audio_inotify(struct pk_audio *a, uint64_t now_us);
+
+/*
+ * Ljudprocessorns modul för kortet i sys (t.ex. /sys/class/sound/card0): kortets enhet är
+ * maskindrivrutinens (bytcr_rt5640), och den registreras av ljudprocessorns drivrutin med
+ * processorn som förälder. Förälderns driver/module (snd_sof_acpi_intel_byt eller
+ * snd_intel_sst_acpi), annars enhetens egen. 0 och namnet i out, -1 om ingen modul syns (inbyggd
+ * drivrutin, inget kort).
+ */
+int pk_audio_find_module(const char *sys, char *out, size_t size);
 
 /* Tolka en status-fil: 'closed', annars state: och hw_ptr (*hw, 0 om raden saknas). */
 enum pk_audio_pcm_state pk_audio_parse_status(const char *text, unsigned long *hw);

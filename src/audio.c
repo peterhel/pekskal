@@ -23,6 +23,7 @@ void pk_audio_init(struct pk_audio *a, const struct pk_audio_ops *ops, void *dat
 	a->data = data;
 	a->log = log;
 	a->ifd = -1;
+	snprintf(a->module, sizeof(a->module), "%s", PK_AUDIO_MODULE);
 }
 
 void pk_audio_finish(struct pk_audio *a)
@@ -166,8 +167,8 @@ static void spawn(struct pk_audio *a, enum pk_audio_step s, char *const argv[], 
 /* Gå till steget s (det förra är klart eller gav upp). */
 static void step(struct pk_audio *a, enum pk_audio_step s, uint64_t now_us)
 {
-	static char *const rmmod[] = { "modprobe", "-r", PK_AUDIO_MODULE, NULL };
-	static char *const modprobe[] = { "modprobe", PK_AUDIO_MODULE, NULL };
+	char *const rmmod[] = { "modprobe", "-r", a->module, NULL };
+	char *const modprobe[] = { "modprobe", a->module, NULL };
 	static char *const restore[] = { "alsactl", "restore", NULL };
 	a->step = s;
 	a->wake = now_us + PK_AUDIO_STEP_MS * MS;
@@ -310,6 +311,41 @@ void pk_audio_tick(struct pk_audio *a, uint64_t now_us)
 		step(a, a->step + 1, now_us);
 		return;
 	}
+}
+
+/* Modulnamnet för enheten dev (en sökväg i sysfs): dev/driver/module pekar på /sys/module/NAMN. */
+static int dev_module(const char *dev, char *out, size_t size)
+{
+	char path[PK_AUDIO_PATH_MAX * 2], *real;
+	snprintf(path, sizeof(path), "%s/driver/module", dev);
+	if (!(real = realpath(path, NULL)))
+		return -1;
+	const char *name = strrchr(real, '/');
+	name = name ? name + 1 : real;
+	int r = *name && strlen(name) < size ? 0 : -1;
+	if (!r)
+		snprintf(out, size, "%s", name);
+	free(real);
+	return r;
+}
+
+int pk_audio_find_module(const char *sys, char *out, size_t size)
+{
+	char path[PK_AUDIO_PATH_MAX], *dev;
+	snprintf(path, sizeof(path), "%s/device", sys);
+	if (!(dev = realpath(path, NULL)))
+		return -1;
+	char *slash = strrchr(dev, '/');
+	int r = -1;
+	if (slash && slash != dev) {
+		*slash = 0; /* föräldern: ljudprocessorn */
+		r = dev_module(dev, out, size);
+		*slash = '/';
+	}
+	if (r)
+		r = dev_module(dev, out, size);
+	free(dev);
+	return r;
 }
 
 /* Har processen dir (/proc/PID) en fd mot /dev/snd/pcm*? */

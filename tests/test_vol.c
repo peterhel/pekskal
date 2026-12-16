@@ -1258,6 +1258,78 @@ static void test_audio_restart(void)
 	fclose(log);
 }
 
+/* Modulen ur en falsk sysfs: kortets enhet (maskindrivrutinen) har ljudprocessorn som förälder. */
+static void test_audio_module(void)
+{
+	char root[] = "sys_XXXXXX", p[256], t[256];
+	CHECK(mkdtemp(root) != NULL);
+	const char *dirs[] = { "module", "module/snd_intel_sst_acpi", "module/snd_soc_sst_bytcr_rt5640",
+			       "drivers", "devices", "devices/80860F28:00", "devices/80860F28:00/bytcr_rt5640",
+			       "devices/lone", "class", "class/sound", "class/sound/card0", "class/sound/card1",
+			       "class/sound/card2", "class/sound/card3" };
+	for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		snprintf(p, sizeof(p), "%s/%s", root, dirs[i]);
+		CHECK_EQ(mkdir(p, 0700), 0);
+	}
+	/* Drivrutinerna: katalog med module -> ../../module/NAMN. */
+	const char *drv[][2] = { { "intel_sst_acpi", "snd_intel_sst_acpi" }, { "bytcr_rt5640", "snd_soc_sst_bytcr_rt5640" } };
+	for (int i = 0; i < 2; i++) {
+		snprintf(p, sizeof(p), "%s/drivers/%s", root, drv[i][0]);
+		mkdir(p, 0700);
+		snprintf(p, sizeof(p), "%s/drivers/%s/module", root, drv[i][0]);
+		snprintf(t, sizeof(t), "../../module/%s", drv[i][1]);
+		CHECK_EQ(symlink(t, p), 0);
+	}
+	snprintf(p, sizeof(p), "%s/devices/80860F28:00/driver", root);
+	CHECK_EQ(symlink("../../drivers/intel_sst_acpi", p), 0);
+	snprintf(p, sizeof(p), "%s/devices/80860F28:00/bytcr_rt5640/driver", root);
+	CHECK_EQ(symlink("../../../drivers/bytcr_rt5640", p), 0);
+	snprintf(p, sizeof(p), "%s/devices/lone/driver", root);
+	CHECK_EQ(symlink("../../drivers/bytcr_rt5640", p), 0);
+	/* card0: förälderns modul. card1: föräldern har ingen drivrutin, enhetens egen. card2: ingen
+	 * modul alls (inbyggd). card3: ingen enhet. */
+	snprintf(p, sizeof(p), "%s/class/sound/card0/device", root);
+	CHECK_EQ(symlink("../../../devices/80860F28:00/bytcr_rt5640", p), 0);
+	snprintf(p, sizeof(p), "%s/class/sound/card1/device", root);
+	CHECK_EQ(symlink("../../../devices/lone", p), 0);
+	snprintf(p, sizeof(p), "%s/class/sound/card2/device", root);
+	CHECK_EQ(symlink("../../../devices", p), 0);
+
+	char mod[PK_AUDIO_MODULE_MAX] = "";
+	snprintf(p, sizeof(p), "%s/class/sound/card0", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), 0);
+	CHECK(!strcmp(mod, "snd_intel_sst_acpi"));
+	snprintf(p, sizeof(p), "%s/class/sound/card1", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), 0);
+	CHECK(!strcmp(mod, "snd_soc_sst_bytcr_rt5640"));
+	snprintf(p, sizeof(p), "%s/class/sound/card2", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), -1);
+	snprintf(p, sizeof(p), "%s/class/sound/card3", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), -1);
+	snprintf(p, sizeof(p), "%s/class/sound/card0", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, 5), -1); /* får inte plats */
+
+	/* Omstarten laddar om den modul som står i a.module. */
+	memset(&F, 0, sizeof(F));
+	struct pk_audio a;
+	pk_audio_init(&a, &fake_ops, NULL, NULL);
+	CHECK(!strcmp(a.module, PK_AUDIO_MODULE));
+	snprintf(a.module, sizeof(a.module), "snd_intel_sst_acpi");
+	F.next_pid = 100;
+	F.ready = true;
+	CHECK_EQ(pk_audio_restart(&a, 1000 * MS), 0);
+	pk_audio_tick(&a, 1100 * MS);
+	CHECK(pk_audio_child(&a, 100, 0, 1200 * MS));
+	CHECK(pk_audio_child(&a, 101, 0, 1300 * MS));
+	CHECK(pk_audio_child(&a, 102, 0, 1400 * MS));
+	CHECK(!strcmp(F.calls, "mixer-close,release,modprobe -r snd_intel_sst_acpi,modprobe snd_intel_sst_acpi,"
+			       "alsactl restore,mixer-open"));
+
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
 static void fake_proc(const char *root, int pid, const char *comm, int sid, const char *fd_target)
 {
 	char path[256];
@@ -1351,6 +1423,7 @@ int main(void)
 	test_audio_detect();
 	test_audio_restart();
 	test_audio_holders();
+	test_audio_module();
 	test_audio_spawn();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
