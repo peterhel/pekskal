@@ -577,7 +577,28 @@ static void test_app(void)
 	CHECK_STR(ui.now_sub, "Låt - Artist");
 	mu_app_tap(&a, W / 2, cy(ui.seek)); /* radio: ingen tidslinje att trycka i */
 	CHECK_EQ(rec.seeks, 3);
+	/* mpv rapporterar en längd för radio som växer med bufferten: ingen tidslinje, ingen sökning,
+	 * och positionen skadar inget. Bara "Direkt" och låten ur strömmen. */
+	now = (struct mu_state){ .index = 1, .dur = 21, .pos = 14, .title = "P2", .src = "radio",
+				 .media_title = "Låt - Artist" };
+	mu_app_player(&a, &now);
+	CHECK(ui.active && ui.dur == 0);
+	CHECK_STR(ui.now_sub, "Låt - Artist");
+	mu_app_tap(&a, W / 2, cy(ui.seek));
+	CHECK_EQ(rec.seeks, 3);
+	mu_ui_render(&ui, &fb);
+	ui.damage = (struct pk_rect){ 0 };
+	mu_app_time(&a, 15);
+	now.dur = 22;
+	mu_app_player(&a, &now);
+	CHECK(pk_rect_empty(ui.damage));
 	dump(&ui, "musik_radio.ppm");
+	/* Vänstra fjärdedelen av raden (där tiden och stapeln annars börjar) är bara bakgrund. */
+	bool plain = true;
+	for (int y = ui.seek.y; y < ui.seek.y + ui.seek.h; y++)
+		for (int x = ui.seek.x; x < ui.seek.x + ui.seek.w / 4; x++)
+			plain &= px[y * W + x] == px[ui.seek.y * W + ui.seek.x];
+	CHECK(plain);
 	/* Slut på spellistan. */
 	now = (struct mu_state){ .index = -1 };
 	mu_app_player(&a, &now);

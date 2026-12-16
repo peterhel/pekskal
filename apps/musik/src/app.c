@@ -240,13 +240,15 @@ void mu_app_player(struct mu_app *a, const struct mu_state *s)
 		mu_ui_set_state(a->ui, false, false, 0);
 		return;
 	}
+	bool radio = s->src && !strcmp(s->src, "radio");
 	const char *sub = s->sub;
 	if (!sub || !sub[0])
-		sub = s->src && !strcmp(s->src, "radio") ? s->media_title : s->artist;
+		sub = radio ? s->media_title : s->artist;
 	if (sub && !strcmp(sub, s->title))
 		sub = NULL;
 	set_now(a, s->title, sub);
-	mu_ui_set_state(a->ui, true, s->paused, s->dur);
+	/* Radio är direktsändning: mpv:s längd är bara det buffrade och växer. */
+	mu_ui_set_state(a->ui, true, s->paused, radio ? 0 : s->dur);
 }
 
 void mu_app_lost(struct mu_app *a)
