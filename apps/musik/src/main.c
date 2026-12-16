@@ -91,9 +91,9 @@ static void op_fetch(void *data, unsigned gen, const char *url, const char *hdr)
 		mu_app_fetched(&mu->app, gen, NULL, 0, "kan inte starta hämtningen");
 }
 
-static void op_play(void *data, char *const *urls, int n, int start)
+static int op_play(void *data, char *const *urls, int n, int start)
 {
-	mu_player_play(((struct musik *)data)->player, urls, n, start);
+	return mu_player_play(((struct musik *)data)->player, urls, n, start);
 }
 
 static void op_toggle(void *data) { mu_player_toggle(((struct musik *)data)->player); }
@@ -431,7 +431,11 @@ static int run_headless(struct musik *mu, const char *dump, const char *play, in
 		char *urls[] = { (char *)play };
 		mu_list_clear(&mu->app.queue);
 		mu_list_add(&mu->app.queue, play, "", "");
-		mu_player_play(mu->player, urls, 1, 0);
+		if (mu_player_play(mu->player, urls, 1, 0)) {
+			fprintf(stderr, "pkmusik: kan inte spela %s\n", play);
+			free(px);
+			return 1;
+		}
 		wait_player(mu, seconds * 1000);
 		mu_ui_render(&mu->ui, &mu->fb);
 		printf("RSS under uppspelning (%d s, %s, %s): %ld kB\n", seconds,

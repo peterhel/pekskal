@@ -139,24 +139,27 @@ static int start(struct mu_player *p)
 	return 0;
 }
 
-static void cmd(struct mu_player *p, const char *a, const char *b, const char *c)
+static int cmd(struct mu_player *p, const char *a, const char *b, const char *c)
 {
 	if (!p->mpv)
-		return;
+		return -1;
 	const char *args[] = { a, b, c, NULL };
-	M.command(p->mpv, args);
+	return M.command(p->mpv, args) < 0 ? -1 : 0;
 }
 
-void mu_player_play(struct mu_player *p, char *const *urls, int n, int first)
+int mu_player_play(struct mu_player *p, char *const *urls, int n, int first)
 {
 	if (start(p))
-		return;
+		return -1;
 	cmd(p, "stop", NULL, NULL); /* tömmer också spellistan */
+	int ok = 0;
 	for (int i = 0; i < n; i++)
-		cmd(p, "loadfile", urls[i], "append");
+		ok += cmd(p, "loadfile", urls[i], "append") == 0;
 	int64_t pos = first;
-	M.set_property(p->mpv, "playlist-pos", MPV_FORMAT_INT64, &pos);
+	if (!ok || M.set_property(p->mpv, "playlist-pos", MPV_FORMAT_INT64, &pos) < 0)
+		return -1;
 	M.set_property_string(p->mpv, "pause", "no");
+	return 0;
 }
 
 void mu_player_toggle(struct mu_player *p)

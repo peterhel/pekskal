@@ -17,13 +17,16 @@ struct mu_ops {
 	void *data;
 	/* Hämta url med huvudet hdr; svaret till mu_app_fetched med samma gen. */
 	void (*fetch)(void *data, unsigned gen, const char *url, const char *hdr);
-	/* Ersätt spellistan med urls och börja spela urls[start]. */
-	void (*play)(void *data, char *const *urls, int n, int start);
+	/* Ersätt spellistan med urls och börja spela urls[start]. -1 om inget kan spelas. */
+	int (*play)(void *data, char *const *urls, int n, int start);
 	void (*toggle)(void *data);
 	void (*prev)(void *data);
 	void (*next)(void *data);
 	void (*seek)(void *data, double frac);
 };
+
+/* Spelarens rad när uppspelningen inte kunde starta. */
+#define MU_CANT_PLAY "Kan inte spela"
 
 enum mu_view { MU_V_SOURCES, MU_V_ALBUMS, MU_V_TRACKS };
 enum mu_src { MU_SRC_JELLYFIN, MU_SRC_LOCAL, MU_SRC_RADIO };

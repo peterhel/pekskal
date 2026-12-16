@@ -373,6 +373,7 @@ static struct {
 	char *urls[16];
 	int n, start;
 	double frac;
+	bool play_fails;
 } rec;
 
 static void f_fetch(void *d, unsigned gen, const char *url, const char *hdr)
@@ -384,7 +385,7 @@ static void f_fetch(void *d, unsigned gen, const char *url, const char *hdr)
 	snprintf(rec.hdr, sizeof(rec.hdr), "%s", hdr);
 }
 
-static void f_play(void *d, char *const *urls, int n, int start)
+static int f_play(void *d, char *const *urls, int n, int start)
 {
 	(void)d;
 	rec.plays++;
@@ -394,6 +395,7 @@ static void f_play(void *d, char *const *urls, int n, int start)
 	}
 	rec.n = n;
 	rec.start = start;
+	return rec.play_fails ? -1 : 0;
 }
 
 static void f_toggle(void *d) { (void)d; rec.toggles++; }
@@ -542,6 +544,22 @@ static void test_app(void)
 	mu_app_player(&a, &now);
 	CHECK(!ui.active);
 	CHECK_STR(ui.now_title, "");
+	/* libmpv saknas: spelaren förblir inaktiv och säger varför; knapparna gör inget. */
+	rec.play_fails = true;
+	int toggles = rec.toggles;
+	tap_row(&a, 0);
+	CHECK(!ui.active);
+	CHECK_STR(ui.now_title, MU_CANT_PLAY);
+	CHECK(strstr(ui.now_sub, "libmpv") != NULL);
+	CHECK_EQ(a.qpos, -1);
+	tap_zone(&a, MU_HIT_PLAY);
+	CHECK_EQ(rec.toggles, toggles);
+	/* Ett sent besked från mpv om en spellista visar inget gammalt. */
+	now = (struct mu_now){ .pos = 1, .dur = 10 };
+	mu_app_player(&a, &now);
+	CHECK(!ui.active);
+	dump(&ui, "musik_kan_inte_spela.ppm");
+	rec.play_fails = false;
 	tap_zone(&a, MU_HIT_BACK);
 	mu_app_finish(&a);
 	mu_conf_free(&c);

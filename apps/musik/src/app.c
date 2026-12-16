@@ -144,11 +144,18 @@ static void play(struct mu_app *a, int start)
 	}
 	if (ok) {
 		a->queue_radio = a->src == MU_SRC_RADIO;
-		a->qpos = start;
-		a->ops.play(a->ops.data, urls, l->n, start);
-		mu_ui_set_now(a->ui, a->queue.v[start].title, a->queue.v[start].sub);
-		mu_ui_set_state(a->ui, true, false, 0);
-		mu_ui_set_pos(a->ui, 0);
+		if (a->ops.play(a->ops.data, urls, l->n, start)) {
+			/* Ingen uppspelning: spelaren förblir inaktiv (och sekundtimern stilla). */
+			a->qpos = -1;
+			mu_list_clear(&a->queue);
+			mu_ui_set_state(a->ui, false, false, 0);
+			mu_ui_set_now(a->ui, MU_CANT_PLAY, "libmpv saknas eller startar inte");
+		} else {
+			a->qpos = start;
+			mu_ui_set_now(a->ui, a->queue.v[start].title, a->queue.v[start].sub);
+			mu_ui_set_state(a->ui, true, false, 0);
+			mu_ui_set_pos(a->ui, 0);
+		}
 	}
 	for (int i = 0; i < l->n; i++)
 		free(urls[i]);

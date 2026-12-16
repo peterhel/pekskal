@@ -18,7 +18,8 @@ void mu_player_free(struct mu_player *p);
 /* Läs i poll; -1 innan mpv startats. */
 int mu_player_fd(const struct mu_player *p);
 
-void mu_player_play(struct mu_player *p, char *const *urls, int n, int start);
+/* -1 om libmpv inte går att ladda eller starta, eller spellistan inte tas emot. */
+int mu_player_play(struct mu_player *p, char *const *urls, int n, int start);
 void mu_player_toggle(struct mu_player *p);
 void mu_player_prev(struct mu_player *p);
 void mu_player_next(struct mu_player *p);
