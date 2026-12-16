@@ -80,6 +80,9 @@ void pk_wl_dispatch(struct pk_wl *wl);
 void pk_wl_flush(struct pk_wl *wl);
 /* En flip landade: frame-callbacks för det som nu syns skickas. */
 void pk_wl_flip_done(struct pk_wl *wl, uint64_t t_us);
+/* Skärmen av (asleep) eller på: medan den är av får alla klienter sina frame-callbacks som
+ * dolda, högst en gång per sekund. */
+void pk_wl_set_asleep(struct pk_wl *wl, bool asleep);
 /* Appytan har bytt storlek (pk_surface_alloc): skicka en ny configure. */
 void pk_wl_configure(struct pk_wl *wl);
 
