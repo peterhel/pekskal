@@ -381,6 +381,21 @@ static void test_volkeys(void)
 	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t + 3000 * MS), PK_VOL_UP);
 	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t + 3100 * MS), PK_VOL_NONE);
 	CHECK_EQ(pk_volkeys_deadline(&k), t + 3400 * MS);
+
+	/* Sync: en knapp som fortfarande är nere behålls, en som släppts släpps, missade tryck matas inte. */
+	pk_volkeys_sync(&k, true, false, t + 3200 * MS);
+	CHECK(k.up);
+	CHECK_EQ(pk_volkeys_deadline(&k), t + 3400 * MS);
+	pk_volkeys_sync(&k, false, true, t + 3200 * MS);
+	CHECK(!k.up && !k.down);
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+	/* Båda nere, en släppt under SYN_DROPPED: fortfarande ingen upprepning. */
+	pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t);
+	pk_volkeys_key(&k, KEY_VOLUMEDOWN, 1, t);
+	pk_volkeys_sync(&k, true, false, t);
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+	pk_volkeys_sync(&k, false, false, t);
+	CHECK(!k.both);
 }
 
 /* ---- Listen, headless ---- */
@@ -795,6 +810,47 @@ static void test_volume(void)
 	sw = iev(EV_SW, SW_LID, 1);
 	pk_volume_input(&v, &sw, t);
 	CHECK_EQ(f.writes, w);
+
+	/* Falsk ström: ett tryck som hålls, sedan SYN_DROPPED där släppet försvann. Allt till nästa
+	 * SYN_REPORT slängs, och knapparna läses om; på en pipe går EVIOCGKEY inte, så de räknas som
+	 * släppta och upprepningen slutar. */
+	int p[2];
+	CHECK_EQ(pipe2(p, O_NONBLOCK | O_CLOEXEC), 0);
+	bool dropped = false;
+	t = 40000 * MS;
+	struct input_event st[] = {
+		iev(EV_KEY, KEY_VOLUMEUP, 1), iev(EV_SYN, SYN_REPORT, 0),
+		iev(EV_SYN, SYN_DROPPED, 0), iev(EV_KEY, KEY_VOLUMEDOWN, 1), iev(EV_SYN, SYN_REPORT, 0),
+	};
+	CHECK_EQ(write(p[1], st, 2 * sizeof(st[0])), (long long)(2 * sizeof(st[0])));
+	int before = v.pct;
+	CHECK_EQ(pk_volume_read(&v, p[0], &dropped, t), 0);
+	CHECK(!v.muted);
+	CHECK(v.pct > before);
+	CHECK_EQ(pk_volume_deadline(&v), t + 400 * MS); /* upprepning väntar */
+	/* SYN_DROPPED och ett tryck i samma läsning som det trasiga paketet, SYN_REPORT i nästa. */
+	CHECK_EQ(write(p[1], st + 2, 2 * sizeof(st[0])), (long long)(2 * sizeof(st[0])));
+	int pct = v.pct;
+	CHECK_EQ(pk_volume_read(&v, p[0], &dropped, t + 100 * MS), 0);
+	CHECK(dropped);
+	CHECK_EQ(v.pct, pct); /* ned-trycket i det trasiga paketet räknas inte */
+	CHECK_EQ(write(p[1], st + 4, sizeof(st[0])), (long long)sizeof(st[0]));
+	CHECK_EQ(pk_volume_read(&v, p[0], &dropped, t + 200 * MS), 0);
+	CHECK(!dropped);
+	CHECK(!v.keys.up && !v.keys.down);
+	CHECK_EQ(pk_volume_deadline(&v), t + 1500 * MS); /* bara listen kvar */
+	/* Efter resync fungerar knapparna som vanligt. */
+	CHECK_EQ(write(p[1], st, sizeof(st[0])), (long long)sizeof(st[0]));
+	CHECK_EQ(pk_volume_read(&v, p[0], &dropped, t + 300 * MS), 0);
+	CHECK_EQ(v.pct, pct + 6);
+	CHECK_EQ(pk_volume_deadline(&v), t + 700 * MS);
+	/* Enheten stängs med knappen nere: släppt, ingen upprepning för evigt. */
+	close(p[1]);
+	CHECK_EQ(pk_volume_read(&v, p[0], &dropped, t + 400 * MS), -1);
+	close(p[0]);
+	pk_volume_keys_lost(&v, t + 400 * MS);
+	CHECK(!v.keys.up);
+	CHECK_EQ(pk_volume_deadline(&v), t + 300 * MS + 1500 * MS);
 
 	fake_finish(&f, &v.mx);
 	rig_close(&r);

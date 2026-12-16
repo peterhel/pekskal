@@ -24,6 +24,9 @@ struct pk_volkeys {
 void pk_volkeys_init(struct pk_volkeys *k);
 /* En EV_KEY-händelse (value 1 ned, 0 upp; kärnans egen upprepning, 2, ignoreras). */
 enum pk_vol_action pk_volkeys_key(struct pk_volkeys *k, unsigned code, int value, uint64_t now_us);
+/* Släpp de knappar som är nere här men inte enligt up/down (efter SYN_DROPPED eller förlorad
+ * enhet). Tryck som missats matas inte: ett steg ska komma från ett tryck man ser. */
+void pk_volkeys_sync(struct pk_volkeys *k, bool up, bool down, uint64_t now_us);
 /* Klockan har gått: en upprepning om det är dags. */
 enum pk_vol_action pk_volkeys_tick(struct pk_volkeys *k, uint64_t now_us);
 /* När pk_volkeys_tick ska köras härnäst, 0 = aldrig. */

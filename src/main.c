@@ -46,6 +46,7 @@ struct shell {
 	int sfd;
 	struct pk_volume vol;
 	int keys_fd, jack_fd; /* volymknapparna och hörlursuttaget, -1 = inga */
+	bool keys_dropped, jack_dropped; /* SYN_DROPPED: vänta på SYN_REPORT */
 	int vfd;              /* volymens timer: knapparnas upprepning, listen göms */
 	uint64_t vol_armed;   /* vfd:s tid, 0 = inte armerad */
 };
@@ -165,14 +166,18 @@ static void on_input(void *data, int fd, short revents)
 static void on_vol_input(void *data, int fd, short revents)
 {
 	struct shell *s = data;
-	if (pk_volume_read(&s->vol, fd, pk_now_us()) < 0 || (revents & (POLLHUP | POLLERR))) {
-		fprintf(stderr, "pekskal: %s försvann\n", fd == s->keys_fd ? "volymknapparna" : "hörlursuttaget");
+	bool keys = fd == s->keys_fd;
+	bool *dropped = keys ? &s->keys_dropped : &s->jack_dropped;
+	if (pk_volume_read(&s->vol, fd, dropped, pk_now_us()) < 0 || (revents & (POLLHUP | POLLERR))) {
+		fprintf(stderr, "pekskal: %s försvann\n", keys ? "volymknapparna" : "hörlursuttaget");
 		pk_loop_remove(&s->loop, fd);
 		close(fd);
-		if (fd == s->keys_fd)
+		if (keys) {
 			s->keys_fd = -1;
-		else
+			pk_volume_keys_lost(&s->vol, pk_now_us());
+		} else {
 			s->jack_fd = -1;
+		}
 	}
 }
 

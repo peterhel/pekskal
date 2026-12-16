@@ -65,7 +65,13 @@ void pk_volume_tick(struct pk_volume *v, uint64_t now_us);
 int pk_volume_open_input(const char *path, unsigned type, unsigned code, FILE *log);
 /* Uttagets läge nu (EVIOCGSW): 1 inne, 0 ute, -1 okänt. */
 int pk_volume_jack_state(int fd);
-/* Läs allt på en evdev-fd (icke-blockerande) och mata pk_volume_input. -1 om enheten försvann. */
-int pk_volume_read(struct pk_volume *v, int fd, uint64_t now_us);
+/*
+ * Läs allt på en evdev-fd (icke-blockerande) och mata pk_volume_input. *dropped hör till fd:n:
+ * efter SYN_DROPPED slängs allt till nästa SYN_REPORT, sedan läses knapparna (EVIOCGKEY) och
+ * uttaget (EVIOCGSW) om; går knapparna inte att läsa räknas de som släppta. -1 om enheten försvann.
+ */
+int pk_volume_read(struct pk_volume *v, int fd, bool *dropped, uint64_t now_us);
+/* Knapparnas enhet är borta: släpp knapparna så att ingen upprepning hänger kvar. */
+void pk_volume_keys_lost(struct pk_volume *v, uint64_t now_us);
 
 #endif

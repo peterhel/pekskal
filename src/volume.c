@@ -223,7 +223,24 @@ int pk_volume_jack_state(int fd)
 	return has_bit(bits, SW_HEADPHONE_INSERT);
 }
 
-int pk_volume_read(struct pk_volume *v, int fd, uint64_t now_us)
+void pk_volume_keys_lost(struct pk_volume *v, uint64_t now_us)
+{
+	pk_volkeys_sync(&v->keys, false, false, now_us);
+}
+
+/* Efter SYN_DROPPED: släpp det som inte längre är nere, och läs uttaget om. */
+static void resync(struct pk_volume *v, int fd, uint64_t now_us)
+{
+	unsigned long bits[(KEY_MAX + 8 * sizeof(long)) / (8 * sizeof(long))];
+	memset(bits, 0, sizeof(bits));
+	bool ok = ioctl(fd, EVIOCGKEY(sizeof(bits)), bits) >= 0;
+	pk_volkeys_sync(&v->keys, ok && has_bit(bits, KEY_VOLUMEUP), ok && has_bit(bits, KEY_VOLUMEDOWN), now_us);
+	int in = pk_volume_jack_state(fd);
+	if (in >= 0)
+		pk_volume_jack(v, in);
+}
+
+int pk_volume_read(struct pk_volume *v, int fd, bool *dropped, uint64_t now_us)
 {
 	struct input_event ev[32];
 	for (;;) {
@@ -232,7 +249,17 @@ int pk_volume_read(struct pk_volume *v, int fd, uint64_t now_us)
 			return errno == EAGAIN ? 0 : -1;
 		if (n == 0)
 			return -1;
-		for (size_t i = 0; i < (size_t)n / sizeof(ev[0]); i++)
-			pk_volume_input(v, &ev[i], now_us);
+		for (size_t i = 0; i < (size_t)n / sizeof(ev[0]); i++) {
+			if (ev[i].type == EV_SYN && ev[i].code == SYN_DROPPED) {
+				*dropped = true;
+			} else if (*dropped) {
+				if (ev[i].type == EV_SYN && ev[i].code == SYN_REPORT) {
+					*dropped = false;
+					resync(v, fd, now_us);
+				}
+			} else {
+				pk_volume_input(v, &ev[i], now_us);
+			}
+		}
 	}
 }

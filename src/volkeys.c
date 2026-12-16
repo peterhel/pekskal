@@ -34,6 +34,14 @@ enum pk_vol_action pk_volkeys_key(struct pk_volkeys *k, unsigned code, int value
 	return code == KEY_VOLUMEUP ? PK_VOL_UP : PK_VOL_DOWN;
 }
 
+void pk_volkeys_sync(struct pk_volkeys *k, bool up, bool down, uint64_t now_us)
+{
+	if (k->up && !up)
+		pk_volkeys_key(k, KEY_VOLUMEUP, 0, now_us);
+	if (k->down && !down)
+		pk_volkeys_key(k, KEY_VOLUMEDOWN, 0, now_us);
+}
+
 enum pk_vol_action pk_volkeys_tick(struct pk_volkeys *k, uint64_t now_us)
 {
 	if (!k->next || now_us < k->next)
