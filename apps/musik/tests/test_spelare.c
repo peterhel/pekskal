@@ -315,6 +315,21 @@ int main(int argc, char **argv)
 	CHECK(ask_state(fd, &s) == 0 && !s.error); /* felet rapporteras en gång */
 	mu_state_clear(&s);
 
+	/* Radio är direktsändning: ingen längd, och seek gör inget. */
+	struct mu_playlist rl = { 0 };
+	mu_playlist_add(&rl, "P3", "", wav, "radio");
+	play = mu_cmd_play(&rl, 0);
+	CHECK(!strcmp(ask(fd, play), "ok"));
+	free(play);
+	mu_playlist_clear(&rl);
+	CHECK(wait_state(sub, &s, playing_1s, 5000) == 0);
+	CHECK(s.src && !strcmp(s.src, "radio") && s.dur == 0);
+	mu_state_clear(&s);
+	CHECK(!strcmp(ask(fd, "seek 30"), "ok"));
+	CHECK(wait_state(sub, &s, any, 1500) == 0);
+	CHECK(s.dur == 0 && s.pos < 10);
+	mu_state_clear(&s);
+
 	/* stop: tomt, och tillståndsfilen borta. */
 	CHECK(!strcmp(ask(fd, "stop"), "ok"));
 	CHECK(ask_state(fd, &s) == 0 && s.index == -1 && s.count == 0);

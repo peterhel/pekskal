@@ -137,7 +137,8 @@ static void build(struct spelare *s, struct mu_state *st, const struct mu_now *n
 		st->sub = e->sub;
 		st->src = e->src;
 		st->paused = s->started ? now->paused : true;
-		st->dur = s->started ? now->dur : 0;
+		/* Radio: mpv:s längd är det buffrade och växer; en direktsändning har ingen längd. */
+		st->dur = s->started && !radio(s) ? now->dur : 0;
 		st->pos = position(s);
 		if (s->started) {
 			/* Utan taggar är mpv:s titel filnamnet ur adressen, och där kan nyckeln stå. */
@@ -285,6 +286,8 @@ static void command(struct spelare *s, int i, const char *line)
 		}
 		break;
 	case MU_OP_SEEK:
+		if (radio(s))
+			break;
 		if (s->started)
 			mu_player_seek_to(s->player, c.num);
 		else if (have)
