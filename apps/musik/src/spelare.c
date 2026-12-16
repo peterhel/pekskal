@@ -10,6 +10,11 @@
  * Pausad håller pkspelare inte ljudkortet (andra program väntar annars i open på det): paus
  * stoppar mpv, så att ljudutgången stängs, och resume laddar spåret igen från positionen. Radio
  * börjar om strömmen, en direktsändning kan ändå inte fortsätta där den var.
+ *
+ * libmpv och ffmpeg (~54 MB) går inte att lämna tillbaka utan att processen slutar. Därför
+ * avslutar pkspelare sig (status 0, tillståndet sparat pausat) på 'release' (en annan app vill ha
+ * ljudet) och när mpv varit laddad utan att spela i --release-after s. Nästa anslutning startar en
+ * ny (systemd, eller pkmusik), som fortsätter pausad utan libmpv.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -33,6 +38,7 @@
 #define SAVE_EVERY_S 30 /* positionen sparas så här ofta medan något spelar */
 #define AO_RETRY_S 4     /* ljudutgången föll: försök igen efter så här många s … */
 #define AO_RETRIES 3     /* … högst så här många gånger, sedan först vid resume */
+#define RELEASE_AFTER_S 60 /* mpv laddad men inte spelat så här länge: avsluta (--release-after) */
 
 struct spelare {
 	struct mu_player *player;
@@ -54,7 +60,10 @@ struct spelare {
 	char stall[160];
 	int retries;
 
-	int lfd, tfd, sfd, rfd;
+	int release_after; /* s, 0 = aldrig */
+	bool idle_armed;
+
+	int lfd, tfd, sfd, rfd, ifd;
 	struct {
 		int fd; /* -1 = ledig */
 		bool sub;
@@ -216,6 +225,17 @@ static void retry_in(struct spelare *s, int sec)
 	timerfd_settime(s->rfd, 0, &it, NULL);
 }
 
+/* Tomgångstimern går medan mpv är laddad men inte spelar (pausad, stoppad, ljudet upptaget). */
+static void set_idle(struct spelare *s)
+{
+	bool on = s->release_after > 0 && !s->started && mu_player_loaded(s->player);
+	if (on == s->idle_armed)
+		return;
+	struct itimerspec it = { .it_value.tv_sec = on ? s->release_after : 0 };
+	timerfd_settime(s->ifd, 0, &it, NULL);
+	s->idle_armed = on;
+}
+
 static void clear_stall(struct spelare *s)
 {
 	s->stall[0] = 0;
@@ -245,6 +265,7 @@ static void ao_failed(struct spelare *s, const struct mu_now *now)
 		retry_in(s, AO_RETRY_S);
 	}
 	set_ticking(s);
+	set_idle(s);
 }
 
 /* now in i s->now, med egna kopior av strängarna: mpv:s gäller bara till nästa
@@ -285,6 +306,7 @@ static void player_events(struct spelare *s)
 	push(s, &now);
 	s->now.error = NULL; /* rapporteras en gång */
 	set_ticking(s);
+	set_idle(s);
 }
 
 static int start(struct spelare *s, int index, double at)
@@ -405,6 +427,14 @@ static void command(struct spelare *s, int i, const char *line)
 		s->now = (struct mu_now){ .pos = -1, .idle = true, .error_pos = -1 };
 		save(s);
 		break;
+	case MU_OP_RELEASE:
+		if (s->started)
+			park(s);
+		retry_in(s, 0);
+		fprintf(stderr, "pkspelare: en annan app vill ha ljudet: avslutar (fortsätter pausad nästa gång)\n");
+		s->quit = true;
+		changed = false;
+		break;
 	case MU_OP_VOLUME:
 		s->volume = (int)c.num;
 		mu_player_volume(s->player, s->volume);
@@ -430,6 +460,7 @@ static void command(struct spelare *s, int i, const char *line)
 		s->now.error = NULL;
 	}
 	set_ticking(s);
+	set_idle(s);
 }
 
 static void client_readable(struct spelare *s, int i)
@@ -472,7 +503,8 @@ static void add_client(struct spelare *s, int fd)
 {
 	struct ucred cr;
 	socklen_t len = sizeof(cr);
-	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) || cr.uid != getuid()) {
+	/* root också: skalet säger 'release' när en app med ljud startas. */
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) || (cr.uid != getuid() && cr.uid != 0)) {
 		close(fd);
 		return;
 	}
@@ -563,16 +595,19 @@ static void usage(void)
 {
 	fprintf(stderr, "användning: pkspelare [--socket SÖKVÄG ($XDG_RUNTIME_DIR/pkspelare, \"\" = ingen)]\n"
 			"                 [--state FIL (~/.local/state/pkspelare.json, \"\" = ingen)]\n"
-			"                 [--ao alsa|null] [--fd N (en redan ansluten klient) …]\n");
+			"                 [--ao alsa|null] [--fd N (en redan ansluten klient) …]\n"
+			"                 [--release-after SEK (%d, 0 = aldrig): mpv laddad utan att spela, avsluta]\n",
+		RELEASE_AFTER_S);
 }
 
 int main(int argc, char **argv)
 {
 	const char *sock = NULL, *state = NULL, *ao = "alsa";
-	int inherited[CLIENTS], ninh = 0;
+	int inherited[CLIENTS], ninh = 0, release_after = RELEASE_AFTER_S;
 	static const struct option opts[] = {
 		{ "socket", required_argument, NULL, 's' }, { "state", required_argument, NULL, 'S' },
 		{ "ao", required_argument, NULL, 'a' },     { "fd", required_argument, NULL, 'F' },
+		{ "release-after", required_argument, NULL, 'R' },
 		{ "help", no_argument, NULL, 'h' },         { 0 },
 	};
 	for (int c; (c = getopt_long(argc, argv, "", opts, NULL)) != -1;) {
@@ -580,6 +615,12 @@ int main(int argc, char **argv)
 		case 's': sock = optarg; break;
 		case 'S': state = optarg; break;
 		case 'a': ao = optarg; break;
+		case 'R':
+			if (sscanf(optarg, "%d", &release_after) != 1 || release_after < 0) {
+				usage();
+				return 2;
+			}
+			break;
 		case 'F':
 			if (ninh == CLIENTS || sscanf(optarg, "%d", &inherited[ninh]) != 1 || inherited[ninh] < 3) {
 				usage();
@@ -591,6 +632,7 @@ int main(int argc, char **argv)
 		}
 	}
 	static struct spelare s = { .index = -1, .volume = 100, .lfd = -1 };
+	s.release_after = release_after;
 	for (int i = 0; i < CLIENTS; i++)
 		s.cl[i].fd = -1;
 	s.now = (struct mu_now){ .pos = -1, .idle = true, .error_pos = -1 };
@@ -625,8 +667,9 @@ int main(int argc, char **argv)
 	s.sfd = signalfd(-1, &sigs, SFD_CLOEXEC | SFD_NONBLOCK);
 	s.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	s.rfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	s.ifd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	s.player = mu_player_new(ao);
-	if (s.sfd < 0 || s.tfd < 0 || s.rfd < 0 || !s.player) {
+	if (s.sfd < 0 || s.tfd < 0 || s.rfd < 0 || s.ifd < 0 || !s.player) {
 		fprintf(stderr, "pkspelare: kan inte starta\n");
 		return 1;
 	}
@@ -640,7 +683,7 @@ int main(int argc, char **argv)
 	}
 	restore(&s);
 
-	struct pollfd fds[5 + CLIENTS];
+	struct pollfd fds[6 + CLIENTS];
 	while (!s.quit) {
 		int n = 0;
 		fds[n++] = (struct pollfd){ .fd = s.lfd, .events = POLLIN };
@@ -648,6 +691,7 @@ int main(int argc, char **argv)
 		fds[n++] = (struct pollfd){ .fd = s.tfd, .events = POLLIN };
 		fds[n++] = (struct pollfd){ .fd = mu_player_fd(s.player), .events = POLLIN };
 		fds[n++] = (struct pollfd){ .fd = s.rfd, .events = POLLIN };
+		fds[n++] = (struct pollfd){ .fd = s.ifd, .events = POLLIN };
 		for (int i = 0; i < CLIENTS; i++)
 			fds[n++] = (struct pollfd){ .fd = s.cl[i].fd, .events = POLLIN };
 		if (poll(fds, n, -1) < 0) {
@@ -680,12 +724,21 @@ int main(int argc, char **argv)
 				push(&s, &s.now);
 				s.now.error = NULL;
 				set_ticking(&s);
+				set_idle(&s);
+			}
+		}
+		if (fds[5].revents & POLLIN) {
+			uint64_t t;
+			if (read(s.ifd, &t, sizeof(t)) > 0 && s.idle_armed && !s.started) {
+				fprintf(stderr, "pkspelare: har inte spelat på %d s: avslutar, så att libmpv släpps\n",
+					s.release_after);
+				s.quit = true;
 			}
 		}
 		for (int i = 0; i < CLIENTS; i++)
-			if (fds[5 + i].fd >= 0 && s.cl[i].fd == fds[5 + i].fd && (fds[5 + i].revents & (POLLIN | POLLHUP | POLLERR)))
+			if (fds[6 + i].fd >= 0 && s.cl[i].fd == fds[6 + i].fd && (fds[6 + i].revents & (POLLIN | POLLHUP | POLLERR)))
 				client_readable(&s, i);
-		if (fds[0].revents & POLLIN)
+		if (fds[0].revents & POLLIN && !s.quit)
 			accept_client(&s);
 	}
 	save(&s);

@@ -39,7 +39,7 @@ läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape][|icon=VÄRDE]
+    # Namn|kommando[|#rrggbb][|landscape][|ljud][|icon=VÄRDE]
     Terminal|foot|icon=foot
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
@@ -65,6 +65,12 @@ det skadade), så plattan ska hållas vriden moturs; pek vrids tillbaka till app
 Textraden med `< Hem` och `×` ligger kvar längs plattans (nu vänstra) kant. Läget väljs i listan,
 inte av appen: en Android-app med `screenOrientation="landscape"` eller `userLandscape` får raden
 när den läggs in (ATL behöver inget eget protokoll, den ritar bara i den storlek configure ger).
+
+`|ljud` är för appar som spelar ljud själva (Waydroid, ScummVM): när en sådan startas (inte när
+en som redan kör visas igen) skickar skalet `release` till pkspelare på `/run/pkspelare.sock`.
+pkspelare sparar spåret och positionen pausat och avslutar sig, så att ljudkortet och libmpv med
+ffmpeg (~54 MB) går tillbaka; se `apps/musik/README.md`. Skalet väntar inte på svar, och finns
+ingen pkspelare blir det en rad på stderr.
 
 Sätet har `wl_pointer` för toolkits som kräver den. En app utan `wl_touch` men med `wl_pointer`
 får ett finger i taget som vänster musknapp: enter, knapp ned, motion, knapp upp, leave.

@@ -70,6 +70,7 @@ static void write_wav(const char *path, int secs)
 }
 
 static bool real; /* socket(AF_UNIX) går: anslut via sökvägen */
+static const char *release_after; /* --release-after till nästa start_spelare, NULL = standard */
 
 static int dial(void)
 {
@@ -108,6 +109,10 @@ static pid_t start_spelare(int *conn, int n)
 			dup2(err, 2);
 		const char *args[16] = { bin, "--state", statef, "--ao", "null", "--socket", real ? sock : "" };
 		int a = 7;
+		if (release_after) {
+			args[a++] = "--release-after";
+			args[a++] = release_after;
+		}
 		for (int i = 0; i < n && !real; i++) {
 			fcntl(peer[i], F_SETFD, 0);
 			args[a++] = "--fd";
@@ -546,6 +551,111 @@ static void test_pause_releases_ao(const char *fakedir)
 	close(sub);
 }
 
+/* pkspelare avslutade (status 0) inom ms? Annars lever den: false. */
+static bool exits_within(pid_t pid, int ms, const char *what)
+{
+	int wst;
+	for (long end = now_ms() + ms; now_ms() < end; usleep(20000))
+		if (waitpid(pid, &wst, WNOHANG) == pid)
+			return exited_ok(wst, what);
+	return false;
+}
+
+/* 'release' (en annan app vill ha ljudet): pkspelare pausar, sparar och avslutar, så att libmpv
+ * släpps; en ny pkspelare fortsätter pausad på samma spår och position. Samma sak när mpv varit
+ * laddad utan att spela i --release-after s; utan laddad mpv (nystartad) avslutar den inte. */
+static void test_release(const char *fakedir)
+{
+	char dir[PATH_MAX], aof[300];
+	if (!realpath(fakedir, dir)) {
+		printf("test_spelare: ingen falsk libmpv i %s\n", fakedir);
+		failed++;
+		return;
+	}
+	snprintf(aof, sizeof(aof), "%s/ao", tmp);
+	unlink(aof);
+	setenv("LD_LIBRARY_PATH", dir, 1);
+	setenv("FAKE_MPV_AO", aof, 1);
+	int conn[2];
+	pid_t pid = start_spelare(conn, 2);
+	int fd = conn[0], sub = conn[1];
+	CHECK(fd >= 0 && sub >= 0);
+	if (fd < 0 || sub < 0)
+		return;
+	CHECK(!strncmp(ask(sub, "subscribe"), "{", 1));
+	struct mu_playlist l = { 0 };
+	mu_playlist_add(&l, "Ett", "", "/finns/inte/1.flac", "local");
+	mu_playlist_add(&l, "Två", "", "/finns/inte/2.flac", "local");
+	char *play = mu_cmd_play(&l, 1);
+	CHECK(!strcmp(ask(fd, play), "ok"));
+	free(play);
+	struct mu_state s = { 0 };
+	CHECK(wait_state(sub, &s, plays_1, 5000) == 0);
+	mu_state_clear(&s);
+
+	/* Spelar: release pausar och avslutar, ljudutgången stängd. */
+	CHECK(!strcmp(ask(fd, "release"), "ok"));
+	CHECK(exits_within(pid, 3000, "pkspelare efter release (spelade)"));
+	char buf[256];
+	CHECK(hear(sub, buf, sizeof(buf), 1000) < 0); /* förbindelsen stängd */
+	close(fd);
+	close(sub);
+	int opens, open;
+	ao_read(aof, &opens, &open);
+	CHECK(opens == 1 && open == 0);
+
+	/* En ny fortsätter pausad på samma spår och ungefär samma position, utan libmpv. */
+	pid = start_spelare(conn, 2);
+	fd = conn[0];
+	sub = conn[1];
+	CHECK(ask_state(fd, &s) == 0);
+	CHECK(s.index == 1 && s.paused && s.count == 2 && s.pos >= 2 && s.pos < 5);
+	CHECK(s.title && !strcmp(s.title, "Två"));
+	double at = s.pos;
+	mu_state_clear(&s);
+	/* Nystartad utan libmpv: release avslutar den också (inget att släppa, men samma svar). */
+	CHECK(!strcmp(ask(fd, "release"), "ok"));
+	CHECK(exits_within(pid, 3000, "pkspelare efter release (nystartad)"));
+	close(fd);
+	close(sub);
+
+	/* --release-after 1: spelar den går den inte; pausad avslutar den efter 1 s. */
+	release_after = "1";
+	pid = start_spelare(conn, 2);
+	fd = conn[0];
+	sub = conn[1];
+	CHECK(!exits_within(pid, 1500, "pkspelare utan libmpv, --release-after 1")); /* inget laddat */
+	CHECK(!strncmp(ask(sub, "subscribe"), "{", 1));
+	CHECK(!strcmp(ask(fd, "resume"), "ok"));
+	CHECK(wait_state(sub, &s, plays_1, 5000) == 0);
+	CHECK(s.pos >= at - 0.1);
+	mu_state_clear(&s);
+	CHECK(kill(pid, 0) == 0); /* spelat i över en sekund */
+	CHECK(!strcmp(ask(fd, "pause"), "ok"));
+	long t0 = now_ms();
+	CHECK(exits_within(pid, 3000, "pkspelare pausad, --release-after 1"));
+	long waited = now_ms() - t0;
+	printf("test_spelare: pausad, avslutade efter %ld ms (--release-after 1)\n", waited);
+	CHECK(waited >= 800);
+	close(fd);
+	close(sub);
+	release_after = NULL;
+	ao_read(aof, &opens, &open);
+	CHECK(open == 0);
+
+	pid = start_spelare(conn, 1);
+	CHECK(ask_state(conn[0], &s) == 0 && s.index == 1 && s.paused);
+	mu_state_clear(&s);
+	unsetenv("LD_LIBRARY_PATH");
+	unsetenv("FAKE_MPV_AO");
+	kill(pid, SIGTERM);
+	int wst;
+	waitpid(pid, &wst, 0);
+	CHECK(exited_ok(wst, "pkspelare efter release-testet"));
+	close(conn[0]);
+	mu_playlist_clear(&l);
+}
+
 /* Giltig UTF-8 (strikt: inga överlånga, surrogat eller över U+10FFFF). */
 static bool utf8_ok(const char *str)
 {
@@ -798,6 +908,7 @@ int main(int argc, char **argv)
 		test_ao_busy(argv[2]);
 		test_pause_releases_ao(argv[2]);
 		test_pause_keeps_title(argv[2]);
+		test_release(argv[2]);
 	}
 
 	int failed_before = failed;

@@ -47,11 +47,11 @@ pkmusik; `""` = starta inte), med `--ao`. Det är bara en reserv för när ingen
 pkspelare.socket installerad (`/etc/systemd/system/pkspelare.socket`) eller lyssnar
 `/run/pkspelare.sock`, eller står `spelare_start = nej` i konfigen, startar pkmusik aldrig
 någon egen (gäller när `--socket` inte är angiven). Den får en egen session och är varken pkmusiks eller
-skalets barn, så × på appen och ett nytt skal når den inte. Bryts förbindelsen står
-"Spelaren svarar inte" på spelarens rad, och pkmusik försöker igen (startar pkspelare högst var
-5:e sekund). `--headless` ritar källvyn i minnet och skriver RSS.
+skalets barn, så × på appen och ett nytt skal når den inte. Bryts förbindelsen ansluter
+pkmusik igen direkt (startar pkspelare högst var 5:e sekund); går det inte står "Spelaren svarar
+inte" på spelarens rad, och pkmusik fortsätter försöka. `--headless` ritar källvyn i minnet och skriver RSS.
 
-    pkspelare [--socket SÖKVÄG] [--state FIL] [--ao alsa|null] [--fd N …]
+    pkspelare [--socket SÖKVÄG] [--state FIL] [--ao alsa|null] [--fd N …] [--release-after SEK]
 
 Helst som tjänst, socketaktiverad: `pkspelare.socket` och `pkspelare.service` (system,
 `User=phablet`, lever utan inloggning; installation i filerna, `systemctl enable --now
@@ -71,8 +71,16 @@ Senaste spellistan och spåret sparas i `~/.local/state/pkspelare.json` (0600; J
 med nyckeln står där), positionen också utom för radio. En ny pkspelare läser in den pausad:
 "spela" fortsätter där den slutade, och libmpv laddas först då.
 
+libmpv och ffmpeg (~54 MB) går inte att lämna tillbaka utan att processen slutar, så pkspelare
+avslutar sig (status 0, pausad och sparad) när den får `release` och när mpv varit laddad utan att
+spela i `--release-after` s (standard 60, 0 = aldrig). Skalet skickar `release` när en app med
+`|ljud` i applistan startas (Waydroid, ScummVM: andra som vill ha ljudkortet); bara samma
+användare och root släpps in på socketen. Nästa anslutning startar en ny pkspelare (systemd via
+pkspelare.socket, annars pkmusik), utan libmpv och pausad på samma spår. pkmusik ansluter igen
+direkt och visar ingen felrad: "Spelaren svarar inte" står först när ett nytt försök inte går.
+
 Protokollet (en rad per kommando, ett svar per kommando) står i `src/proto.h`: `play LISTA INDEX`,
-`pause`, `resume`, `toggle`, `next`, `prev`, `seek SEK`, `stop`, `volume N`, `state` och
+`pause`, `resume`, `toggle`, `next`, `prev`, `seek SEK`, `stop`, `volume N`, `release`, `state` och
 `subscribe` (tillståndet som JSON vid varje ändring, positionen högst en gång i sekunden).
 Adresserna skickas till pkspelare men aldrig tillbaka, och loggas inte: fel loggas med spårets
 namn.

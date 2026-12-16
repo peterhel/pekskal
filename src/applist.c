@@ -45,6 +45,8 @@ static bool add(struct pk_applist *l, const struct pk_app_def *d)
 	return true;
 }
 
+#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, ljud eller icon=…"
+
 /* En rad (utan radslut). NULL = godtagen eller tyst överhoppad, annars orsaken. */
 static const char *parse_line(struct pk_applist *l, const char *s, const char *e, int *added)
 {
@@ -66,14 +68,16 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 		return "för långt kommando";
 	if (!d.cmd[0])
 		return "tomt kommando";
-	/* Resten: fält med '|' emellan, en färg, 'landscape' och 'icon=VÄRDE' i valfri ordning. */
+	/* Resten: fält med '|' emellan, en färg, 'landscape', 'ljud' och 'icon=VÄRDE' i valfri ordning. */
 	for (const char *f = bar2; f;) {
 		const char *next = memchr(f + 1, '|', e - f - 1);
 		char opt[PK_APP_ICON_MAX + 8];
 		if (!copy_trimmed(opt, sizeof(opt), f + 1, next ? next : e))
-			return "för långt fält efter kommandot";
+			return BAD_FIELD;
 		if (!strcmp(opt, "landscape")) {
 			d.landscape = true;
+		} else if (!strcmp(opt, "ljud")) {
+			d.audio = true;
 		} else if (!strncmp(opt, "icon=", 5)) {
 			if (!copy_trimmed(d.icon, sizeof(d.icon), opt + 5, opt + strlen(opt)))
 				return "för lång ikon";
@@ -82,7 +86,7 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 		} else if (parse_color(opt, &d.color)) {
 			d.has_color = true;
 		} else {
-			return "fälten efter kommandot ska vara #rrggbb, landscape eller icon=…";
+			return BAD_FIELD;
 		}
 		f = next;
 	}

@@ -1,9 +1,11 @@
 #include "wl_app.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -149,6 +151,22 @@ void pk_app_close(struct pk_app *a, int i)
 		wl_event_source_timer_update(e->close_timer, a->close_ms);
 }
 
+/* 'release' till pkspelare, utan att vänta: socketen är icke-blockerande och svaret läses inte. */
+static void release_audio(const char *path)
+{
+	struct sockaddr_un sa = { .sun_family = AF_UNIX };
+	if (strlen(path) >= sizeof(sa.sun_path))
+		return;
+	strcpy(sa.sun_path, path);
+	static const char msg[] = "release";
+	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof(sa)) ||
+	    send(fd, msg, strlen(msg), MSG_NOSIGNAL | MSG_DONTWAIT) != (ssize_t)strlen(msg))
+		fprintf(stderr, "pekskal: kan inte be pkspelare släppa ljudet (%s): %s\n", path, strerror(errno));
+	if (fd >= 0)
+		close(fd);
+}
+
 static void launch(struct pk_app_entry *e)
 {
 	struct pk_app *a = e->a;
@@ -166,6 +184,8 @@ static void launch(struct pk_app_entry *e)
 	}
 	e->client = c;
 	pk_wl_set_landscape(a->wl, c, e->landscape);
+	if (e->audio && a->audio_sock)
+		release_audio(a->audio_sock);
 	pid_t pid = pk_launch(e->cmd, &a->user, sv[1]);
 	close(sv[1]); /* barnet har sin kopia; dör det får servern HUP och släpper klienten */
 	if (pid < 0)
@@ -299,6 +319,7 @@ int pk_app_set_apps(struct pk_app *a, const struct pk_applist *l, const char *us
 		snprintf(e->cmd, sizeof(e->cmd), "%s", d->cmd);
 		e->color = d->has_color ? d->color : PK_HOME_TILE_COLOR;
 		e->landscape = d->landscape;
+		e->audio = d->audio;
 		pk_home_set_tile(h, i, e->name, e->color);
 		if (d->icon[0])
 			pk_home_set_tile_icon(h, i, d->icon, stderr);
@@ -370,7 +391,7 @@ static void on_commit(void *data, uint64_t t_us)
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log)
 {
 	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .pending = -1, .launch_ms = PK_APP_LAUNCH_MS,
-			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS };
+			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .audio_sock = PK_APP_AUDIO_SOCK };
 	for (int i = 0; i < PK_APP_MAX; i++)
 		a->e[i].a = a;
 	struct pk_rect r = pk_ui_app_area(ui);

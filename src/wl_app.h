@@ -11,7 +11,10 @@
  * - tryck som går till klienten loggas: input → klientens nästa commit → flip;
  * - rutan för en app som kör har en liten markering;
  * - en app med '|landscape' visas liggande från textraden till skärmens nederkant (bilden vriden
- *   medurs: plattan hålls vriden moturs) och tangentbordet döljs medan den syns.
+ *   medurs: plattan hålls vriden moturs) och tangentbordet döljs medan den syns;
+ * - när en app med '|ljud' startas (inte när en som redan kör visas) får pkspelare 'release' på
+ *   audio_sock: den släpper ljudkortet och avslutar sig, så att libmpv och ffmpeg (~54 MB) går
+ *   tillbaka. Skalet väntar inte på svaret; ett fel (ingen pkspelare) blir en rad på stderr.
  */
 #ifndef PK_WL_APP_H
 #define PK_WL_APP_H
@@ -29,6 +32,7 @@
 #define PK_APP_TERM_MS 2000
 #define PK_APP_MAX PK_HOME_TILES_MAX
 #define PK_APP_UNKNOWN_NAME "okänd"
+#define PK_APP_AUDIO_SOCK "/run/pkspelare.sock" /* pkspelare.socket (apps/musik) */
 
 struct pk_app;
 
@@ -40,6 +44,7 @@ struct pk_app_entry {
 	char cmd[PK_APP_CMD_MAX];
 	uint32_t color;
 	bool landscape;           /* '|landscape' i applistan */
+	bool audio;               /* '|ljud' i applistan */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */
 	bool launching;           /* startad men har inte visat något än */
@@ -59,6 +64,7 @@ struct pk_app {
 	struct pk_app_entry *adding; /* under launch: klienten som ansluter är den här appens */
 	struct pk_launch_user user;
 	int launch_ms, close_ms, term_ms; /* PK_APP_*_MS; tester kortar dem */
+	const char *audio_sock; /* PK_APP_AUDIO_SOCK; NULL = skicka inget */
 };
 
 /* Allokera app-ytan, skicka configure och sätt callbacks i ui och wl. -1 vid fel. */

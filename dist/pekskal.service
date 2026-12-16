@@ -20,6 +20,8 @@ StandardOutput=append:/var/log/pekskal.out
 StandardError=append:/var/log/pekskal.out
 Restart=always
 RestartSec=2
+# Utan direct triggas OnFailure (LightDM) vid varje enskilt fel, och LightDM tar då skärmen.
+RestartMode=direct
 
 [Install]
 WantedBy=graphical.target

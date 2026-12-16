@@ -14,6 +14,8 @@ After=pkspelare.socket sound.target
 User=phablet
 SupplementaryGroups=audio
 ExecStart=/usr/local/bin/pkspelare
+# 'release' och --release-after avslutar med status 0: ingen omstart härifrån, socketen startar
+# en ny vid nästa anslutning (som fortsätter pausad, utan libmpv).
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=yes
