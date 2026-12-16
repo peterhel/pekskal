@@ -29,6 +29,7 @@ struct tc_state {
 	int configures;
 	int cfg_w, cfg_h;
 	bool activated; /* senaste toplevel-configure hade ACTIVATED */
+	bool fullscreen, maximized; /* … FULLSCREEN, MAXIMIZED */
 	int closes;     /* xdg_toplevel.close */
 	int frames_done;
 	int releases;
@@ -98,6 +99,8 @@ void tc_make_toplevel(struct tc *c);
 void tc_draw(struct tc *c, int w, int h, uint32_t argb, int x, int y, int dw, int dh);
 /* Samma buffert som senaste tc_draw igen (den får inte ha släppts), commit. */
 void tc_recommit(struct tc *c);
+/* xdg_toplevel.set_fullscreen (på klientens wl_output) eller unset_fullscreen. */
+void tc_fullscreen(struct tc *c, bool on);
 /* frame-callback och commit utan ny buffert. */
 void tc_frame_commit(struct tc *c);
 /* frame-callback utan commit. */

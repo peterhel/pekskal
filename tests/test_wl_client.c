@@ -278,11 +278,16 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
 	struct tc *c = d;
 	c->st->cfg_w = w;
 	c->st->cfg_h = h;
-	c->st->activated = false;
+	c->st->activated = c->st->fullscreen = c->st->maximized = false;
 	uint32_t *st;
-	wl_array_for_each(st, states)
+	wl_array_for_each(st, states) {
 		if (*st == XDG_TOPLEVEL_STATE_ACTIVATED)
 			c->st->activated = true;
+		if (*st == XDG_TOPLEVEL_STATE_FULLSCREEN)
+			c->st->fullscreen = true;
+		if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED)
+			c->st->maximized = true;
+	}
 }
 
 static void top_close(void *d, struct xdg_toplevel *t)
@@ -471,6 +476,14 @@ void tc_make_toplevel(struct tc *c)
 	if (c->cur)
 		xdg_toplevel_set_parent(top, c->win[0].top);
 	wl_surface_commit(surf);
+}
+
+void tc_fullscreen(struct tc *c, bool on)
+{
+	if (on)
+		xdg_toplevel_set_fullscreen(c->win[c->cur].top, c->out);
+	else
+		xdg_toplevel_unset_fullscreen(c->win[c->cur].top);
 }
 
 void tc_frame_request(struct tc *c)

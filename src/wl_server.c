@@ -66,6 +66,7 @@ struct surf {
 	struct wl_list frames;   /* wl_callback */
 	/* Aktuellt. */
 	bool configured;
+	bool fullscreen; /* xdg_toplevel.set_fullscreen (och inte unset_fullscreen sedan) */
 	bool has_content; /* har en bild (en buffert har committats och inte tagits bort med NULL) */
 	struct pk_fb px;  /* ytans bild, XRGB; px.px NULL = ingen (alltid för en dold klient) */
 	struct wl_resource *held; /* dold klient: senaste bufferten, inte släppt */
@@ -479,13 +480,14 @@ static void send_configure(struct pk_wl *wl, struct surf *s)
 	cl_size(wl, s->cl, &w, &h);
 	if (wl_resource_get_version(s->top) >= XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION)
 		xdg_toplevel_send_configure_bounds(s->top, w, h);
-	/* Maximerad: klienten ska ta exakt den här storleken och strunta i skuggor. */
+	/* Maximerad (eller helskärm, om klienten bett om det): klienten ska ta exakt den här
+	 * storleken och strunta i skuggor. */
 	struct wl_array states;
 	wl_array_init(&states);
 	bool active = s->cl == wl->shown;
 	uint32_t *st = wl_array_add(&states, (active ? 2 : 1) * sizeof(*st));
 	if (st) {
-		st[0] = XDG_TOPLEVEL_STATE_MAXIMIZED;
+		st[0] = s->fullscreen ? XDG_TOPLEVEL_STATE_FULLSCREEN : XDG_TOPLEVEL_STATE_MAXIMIZED;
 		if (active)
 			st[1] = XDG_TOPLEVEL_STATE_ACTIVATED;
 	}
@@ -1238,6 +1240,22 @@ static void bind_seat(struct wl_client *c, void *data, uint32_t version, uint32_
 
 /* ---- xdg_shell ---- */
 
+/* Toplevelns önskemål ignoreras (storleken är appytans), utom helskärm: den blir ett tillstånd i
+ * configure i stället för MAXIMIZED (SDL slår annars av helskärmen igen). */
+static int toplevel_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
+			     union wl_argument *args)
+{
+	struct surf *s = wl_resource_get_user_data(target);
+	bool set = !strcmp(msg->name, "set_fullscreen");
+	if (!s || (!set && strcmp(msg->name, "unset_fullscreen")))
+		return inert_dispatch(impl, target, opcode, msg, args);
+	/* Svaret är en configure även utan ändring: klienten väntar på den. */
+	s->fullscreen = set;
+	if (s->configured)
+		send_configure(s->wl, s);
+	return 0;
+}
+
 static void toplevel_destroyed(struct wl_resource *r)
 {
 	struct surf *s = wl_resource_get_user_data(r);
@@ -1255,13 +1273,17 @@ static void xdg_surface_get_toplevel(struct wl_client *c, struct wl_resource *r,
 		wl_resource_post_error(r, XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED, "har redan en roll");
 		return;
 	}
-	/* Alla önskemål (titel, storlek, fullskärm …) ignoreras: storleken är appytans. */
-	struct wl_resource *t = create_inert(c, &xdg_toplevel_interface, wl_resource_get_version(r), id,
-					     toplevel_destroyed, s);
-	if (!t || !s)
+	struct wl_resource *t = wl_resource_create(c, &xdg_toplevel_interface, wl_resource_get_version(r), id);
+	if (!t) {
+		wl_client_post_no_memory(c);
+		return;
+	}
+	wl_resource_set_dispatcher(t, toplevel_dispatch, NULL, s, toplevel_destroyed);
+	if (!s)
 		return;
 	s->top = t;
 	s->configured = false;
+	s->fullscreen = false;
 	s->has_content = false;
 	wl_list_insert(&s->cl->toplevels, &s->link);
 	if (wl_resource_get_version(t) >= XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION) {

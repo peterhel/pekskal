@@ -979,6 +979,42 @@ static void test_pointer(void)
 	close_window(c);
 }
 
+/* set_fullscreen: configure med FULLSCREEN i stället för MAXIMIZED och appytans storlek (SDL slår
+ * annars av helskärmen igen); tillståndet står kvar när klienten döljs och visas; unset tillbaka. */
+static void test_fullscreen(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	struct wl_client *wc = last_client;
+	CHECK(st.maximized && !st.fullscreen);
+	int n = st.configures;
+	tc_fullscreen(c, true);
+	pump(c, NULL);
+	CHECK_EQ(st.configures, n + 1);
+	CHECK(st.fullscreen && !st.maximized && st.activated);
+	CHECK_EQ(st.cfg_w, app_rect.w);
+	CHECK_EQ(st.cfg_h, app_rect.h);
+	/* Igen: en configure till, fortfarande helskärm. */
+	tc_fullscreen(c, true);
+	pump(c, NULL);
+	CHECK_EQ(st.configures, n + 2);
+	CHECK(st.fullscreen);
+	pk_wl_show(S.wl, NULL);
+	pump(c, NULL);
+	CHECK(st.fullscreen && !st.activated);
+	pk_wl_show(S.wl, wc);
+	pump(c, NULL);
+	CHECK(st.fullscreen && st.activated);
+	tc_fullscreen(c, false);
+	pump(c, NULL);
+	CHECK(st.maximized && !st.fullscreen && st.activated);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
 /* Liggande klient: configure med bredd > höjd, bilden vriden medurs i den liggande appytan, pek
  * vridet tillbaka; en stående klient bredvid får sin egen storlek. */
 static void test_landscape(void)
@@ -2754,6 +2790,7 @@ int main(void)
 	test_frames_on_destroyed_surface();
 	test_no_touch();
 	test_pointer();
+	test_fullscreen();
 	test_landscape();
 	test_subsurface();
 	test_subsurface_review();
