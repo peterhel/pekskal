@@ -59,6 +59,12 @@ Textraden med `< Hem` och `×` ligger kvar längs plattans (nu vänstra) kant. L
 inte av appen: en Android-app med `screenOrientation="landscape"` eller `userLandscape` får raden
 när den läggs in (ATL behöver inget eget protokoll, den ritar bara i den storlek configure ger).
 
+`|ljud` är för appar som spelar ljud själva (Waydroid, ScummVM): när en sådan startas (inte när
+en som redan kör visas igen) skickar skalet `release` till pkspelare på `/run/pkspelare.sock`.
+pkspelare sparar spåret och positionen pausat och avslutar sig, så att ljudkortet och libmpv med
+ffmpeg (~54 MB) går tillbaka; se `apps/musik/README.md`. Skalet väntar inte på svar, och finns
+ingen pkspelare blir det en rad på stderr.
+
 Sätet har `wl_pointer` för toolkits som kräver den. En app utan `wl_touch` men med `wl_pointer`
 får ett finger i taget som vänster musknapp: enter, knapp ned, motion, knapp upp, leave.
 
