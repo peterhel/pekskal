@@ -1338,7 +1338,10 @@ static void tap_tile(int i)
  * flyttar tangentbordet (leave/enter), × stänger: en som lyder close avslutar, en som struntar i
  * close får SIGTERM, en som också struntar i SIGTERM får SIGKILL. Inga zombier efteråt.
  */
-static void test_apps(void)
+/* Hela skalet utan loggning, med SIGCHLD blockerad som i main. -1 om servern inte startade. */
+static sigset_t rig_oldmask;
+
+static int app_rig_open(void)
 {
 	memset(&S, 0, sizeof(S));
 	struct pk_metrics m = { SCREEN_W, SCREEN_H, 107, 172 };
@@ -1349,15 +1352,32 @@ static void test_apps(void)
 	S.wl = pk_wl_create(&S.comp, S.disp, m.w_mm, m.h_mm);
 	CHECK(S.wl != NULL);
 	if (!S.wl)
-		return;
+		return -1;
 	CHECK_EQ(pk_app_init(&S.app, &S.ui, S.wl, NULL), 0);
 	pk_loop_init(&S.loop);
 	pk_loop_set_prepare(&S.loop, srv_prepare, NULL);
 	pk_loop_add(&S.loop, pk_wl_fd(S.wl), srv_wl, NULL);
-	sigset_t chld, old;
+	sigset_t chld;
 	sigemptyset(&chld);
 	sigaddset(&chld, SIGCHLD);
-	sigprocmask(SIG_BLOCK, &chld, &old);
+	sigprocmask(SIG_BLOCK, &chld, &rig_oldmask);
+	return 0;
+}
+
+static void app_rig_close(void)
+{
+	pk_app_finish(&S.app);
+	pk_wl_destroy(S.wl);
+	pk_ui_finish(&S.ui);
+	pk_comp_finish(&S.comp);
+	pk_display_close(S.disp);
+	sigprocmask(SIG_SETMASK, &rig_oldmask, NULL);
+}
+
+static void test_apps(void)
+{
+	if (app_rig_open())
+		return;
 
 	char cwd[256], rep[3][128], conf[2048] = "";
 	const char *names[3] = { "Röd", "Grön", "Blå" }, *flags[3] = { "-c ff0000", "-c 00ff00 -i", "-c 0000ff -i -t" };
@@ -1481,14 +1501,41 @@ static void test_apps(void)
 	/* Inga zombier: alla barn är skördade. */
 	CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
 
-	pk_app_finish(&S.app);
-	pk_wl_destroy(S.wl);
-	pk_ui_finish(&S.ui);
-	pk_comp_finish(&S.comp);
-	pk_display_close(S.disp);
-	sigprocmask(SIG_SETMASK, &old, NULL);
+	app_rig_close();
 	for (int i = 0; i < 3; i++)
 		unlink(rep[i]);
+}
+
+/* Okända klienter får bara rutor som finns; när alla är tagna kopplas nästa bort med ett fel. */
+static void test_unknown_full(void)
+{
+	if (app_rig_open())
+		return;
+	struct pk_applist l = { .n = 0 };
+	for (int i = 0; i < S.ui.home.ntiles - 1; i++) {
+		char line[32];
+		snprintf(line, sizeof(line), "App%d|true", i);
+		pk_applist_parse(&l, line, "test", stderr);
+	}
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	int last = S.ui.home.ntiles - 1;
+	struct tc_state s1, s2;
+	struct tc *c1 = connect_client(&s1);
+	pump(c1, NULL);
+	CHECK(S.app.e[last].used && S.app.e[last].unknown);
+	CHECK(S.ui.home.tile[last].used);
+	CHECK_EQ(tc_error(c1), 0);
+	struct tc *c2 = connect_client(&s2);
+	pump(c1, c2);
+	CHECK(tc_error(c2) != 0);
+	CHECK_EQ(tc_error(c1), 0);
+	for (int i = last + 1; i < PK_APP_MAX; i++)
+		CHECK(!S.app.e[i].used);
+	tc_disconnect(c2);
+	tc_disconnect(c1);
+	pump(NULL, NULL);
+	CHECK(!S.app.e[last].used);
+	app_rig_close();
 }
 
 int main(void)
@@ -1524,6 +1571,7 @@ int main(void)
 	test_integration();
 	test_launch();
 	test_apps();
+	test_unknown_full();
 	test_listen_default();
 	rmdir(rundir);
 

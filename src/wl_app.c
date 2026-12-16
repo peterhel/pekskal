@@ -227,12 +227,14 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 		return;
 	}
 	if (connected) {
+		/* Bara poster med en ruta: utan ruta vore appen onåbar efter Hem. */
 		struct pk_app_entry *e = NULL;
-		for (int i = 0; i < PK_APP_MAX && !e; i++)
+		for (int i = 0; i < a->ui->home.ntiles && !e; i++)
 			if (!a->e[i].used)
 				e = &a->e[i];
 		if (!e) {
-			fprintf(stderr, "pekskal: ingen plats för en app till; klienten får ingen ruta\n");
+			fprintf(stderr, "pekskal: ingen ledig ruta för en app till; klienten kopplas bort\n");
+			wl_client_post_implementation_error(c, "pekskal: ingen ledig ruta på hemmet");
 			return;
 		}
 		e->used = e->unknown = true;
