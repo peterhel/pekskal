@@ -68,6 +68,8 @@ static void child(const char *cmd, const struct pk_launch_user *u, int fd)
 	static const int sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGCHLD, SIGPIPE };
 	for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++)
 		signal(sigs[i], SIG_DFL);
+	/* Egen session och processgrupp: × når hela appen med kill(-pid, …), även det sh startar. */
+	setsid();
 
 	/* Socketen blir fd 3 (dup2 tar bort CLOEXEC); allt annat över 2 stängs, även det som
 	 * skulle ha glömt CLOEXEC. */

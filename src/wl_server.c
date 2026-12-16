@@ -79,7 +79,6 @@ struct pk_wl {
 	struct wl_listener client_created;
 	struct wl_list clients; /* struct cl.link */
 	struct cl *shown;       /* den som ritas i appytan, NULL = ingen */
-	bool adding;            /* pk_wl_add_client_fd: skalets egen klient, ingen client_cb */
 	struct wl_list keyboards, touches; /* alla klienters */
 	/* Frame-callbacks: next skickas vid nästa flip, later vid flippen därefter. */
 	struct wl_list frames_next, frames_later;
@@ -217,9 +216,25 @@ static void hold(struct surf *s, struct wl_resource *b)
 	wl_resource_add_destroy_listener(b, &s->held_destroy);
 }
 
+/*
+ * Ytbilder med egen mmap: free() skulle låta glibc höja mmap-tröskeln efter första frigjorda
+ * bilden, och nästa bild hamnar i heapen och lämnas inte tillbaka när appen döljs.
+ */
+static size_t px_bytes(int w, int h)
+{
+	return (size_t)w * h * sizeof(uint32_t);
+}
+
+static uint32_t *px_alloc(int w, int h)
+{
+	void *p = mmap(NULL, px_bytes(w, h), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	return p == MAP_FAILED ? NULL : p;
+}
+
 static void free_px(struct surf *s)
 {
-	free(s->px.px);
+	if (s->px.px)
+		munmap(s->px.px, px_bytes(s->px.w, s->px.h));
 	s->px = (struct pk_fb){ 0 };
 }
 
@@ -342,12 +357,12 @@ static bool take_buffer(struct surf *s, struct wl_resource *buffer, struct pk_da
 	struct pk_rect all = { 0, 0, bw, bh };
 	*d = s->damage;
 	if (!s->px.px || s->px.w != bw || s->px.h != bh) {
-		uint32_t *px = malloc((size_t)bw * bh * sizeof(*px));
+		uint32_t *px = bw > 0 && bh > 0 ? px_alloc(bw, bh) : NULL;
 		if (!px) {
 			wl_client_post_no_memory(wl_resource_get_client(buffer));
 			return false;
 		}
-		free(s->px.px);
+		free_px(s);
 		s->px = (struct pk_fb){ px, bw, bh, bw };
 		d->n = 0;
 	} else if (!s->has_content) {
@@ -769,7 +784,7 @@ static void surface_destroyed(struct wl_resource *r)
 			wl_resource_destroy(cb);
 		}
 	}
-	free(s->px.px);
+	free_px(s);
 	free(s);
 }
 
@@ -1313,7 +1328,7 @@ static void on_client_created(struct wl_listener *l, void *data)
 	wl_client_set_user_data(c, cl, free_cl);
 	cl->destroy.notify = on_client_destroy;
 	wl_client_add_destroy_listener(c, &cl->destroy);
-	if (!wl->adding && wl->client_cb)
+	if (wl->client_cb)
 		wl->client_cb(wl->client_data, c, true);
 }
 
@@ -1421,9 +1436,7 @@ int pk_wl_listen_default(struct pk_wl *wl, const char *socket)
 
 struct wl_client *pk_wl_add_client_fd(struct pk_wl *wl, int fd)
 {
-	wl->adding = true;
 	struct wl_client *c = wl_client_create(wl->dpy, fd);
-	wl->adding = false;
 	if (!c)
 		close(fd);
 	return c;

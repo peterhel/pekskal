@@ -1,50 +1,81 @@
 /*
- * Kopplingen mellan gränssnittet (hem, tangentbord) och Wayland-klienten:
- * - app-ytan ligger i pk_ui_app_area, mellan textraden och tangentbordet, så tangentbordet syns
- *   alltid under appen;
- * - appen visas när klienten mappar och när app-rutan trycks (om en klient är mappad); medan den
- *   visas är textraden en Hem-zon som döljer den;
- * - tangenttryck går till klienten när appen visas, annars till hemmets textrad;
+ * Kopplingen mellan gränssnittet (hem, tangentbord) och Wayland-klienterna, en per app:
+ * - apparna kommer från applistan (pk_app_set_apps), en ruta var på hemmet; en klient som
+ *   skalet inte startat (via socketen) blir en egen app ('okänd') med en ruta om det finns plats;
+ * - tryck på en ruta: kör appen visas den, annars startas den (rutan markerad tills den visar
+ *   något, högst launch_ms) och visas när den mappar;
+ * - en app åt gången visas, i pk_ui_app_area mellan textraden och tangentbordet; textraden är
+ *   då '< Hem   namn   ×'. Hem döljer appen, × stänger den: xdg_toplevel.close, SIGTERM till
+ *   processgruppen efter close_ms om klienten inte gått, SIGKILL efter ytterligare term_ms;
+ * - tangenttryck och pek går bara till den visade appen, annars till hemmets textrad;
  * - tryck som går till klienten loggas: input → klientens nästa commit → flip;
- * - finns ingen klient startar app-rutan kommandot (pk_app_set_command) och är markerad tills
- *   appen visar något, högst PK_APP_LAUNCH_MS.
+ * - rutan för en app som kör har en liten markering.
  */
 #ifndef PK_WL_APP_H
 #define PK_WL_APP_H
 
 #include <stdbool.h>
 
+#include "applist.h"
 #include "timelog.h"
 #include "ui_shell.h"
 #include "wl_launch.h"
 #include "wl_server.h"
 
 #define PK_APP_LAUNCH_MS 5000
+#define PK_APP_CLOSE_MS 3000
+#define PK_APP_TERM_MS 2000
+#define PK_APP_MAX PK_HOME_TILES_MAX
+#define PK_APP_UNKNOWN_NAME "okänd"
+
+struct pk_app;
+
+struct pk_app_entry {
+	struct pk_app *a;
+	bool used;
+	bool unknown; /* klient som skalet inte startat: inget kommando, ingen process */
+	char name[PK_APP_NAME_MAX];
+	char cmd[PK_APP_CMD_MAX];
+	uint32_t color;
+	struct wl_client *client; /* ansluten klient, NULL = ingen */
+	pid_t pid;                /* startad process som lever, 0 = ingen */
+	bool launching;           /* startad men har inte visat något än */
+	int closing;              /* 0 = nej, 1 = close skickad, 2 = SIGTERM skickad */
+	struct wl_event_source *launch_timer, *close_timer;
+};
 
 struct pk_app {
 	struct pk_ui *ui;
 	struct pk_wl *wl;
 	struct pk_timelog *log; /* NULL = ingen loggning */
-	bool shown;
+	struct pk_app_entry e[PK_APP_MAX]; /* index = rutans index */
+	int cur;       /* visad app, -1 = hemmet */
 	bool key_sent; /* tangenten i det pågående trycket gick till klienten */
-	const char *cmd; /* NULL = app-rutan startar inget */
+	bool can_launch;
+	struct pk_app_entry *adding; /* under launch: klienten som ansluter är den här appens */
 	struct pk_launch_user user;
-	pid_t pid;      /* startad app som lever, 0 = ingen */
-	bool launching; /* startad men har inte visat något än */
-	int launch_ms;  /* så länge app-rutan är markerad (PK_APP_LAUNCH_MS) */
-	struct wl_event_source *launch_timer;
+	int launch_ms, close_ms, term_ms; /* PK_APP_*_MS; tester kortar dem */
 };
 
 /* Allokera app-ytan, skicka configure och sätt callbacks i ui och wl. -1 vid fel. */
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log);
-/* Vad app-rutan startar och som vem (se pk_launch_user). -1 om användaren inte går att använda. */
+/*
+ * Apparna på hemmet (före start, inga appar kör): så många som ryms får en ruta, resten loggas.
+ * user: som vem de startas (pk_launch_user). -1 om användaren inte går att använda; rutorna
+ * finns då men startar inget.
+ */
+int pk_app_set_apps(struct pk_app *a, const struct pk_applist *l, const char *user);
+/* Genväg: en app med kommandot cmd (NULL eller "" = inga appar). */
 int pk_app_set_command(struct pk_app *a, const char *cmd, const char *user);
-/* Släpp timern (före pk_wl_destroy). En startad app får leva vidare; den tappar sin server. */
+/* Släpp timrarna och callbacks (före pk_wl_destroy). Startade appar får leva vidare; de tappar
+ * sin server. */
 void pk_app_finish(struct pk_app *a);
 /* Skörda döda barn (SIGCHLD; anropas också före varje poll). */
 void pk_app_reap(struct pk_app *a);
-/* Visa eller dölj appen (med Hem-zonen i textraden). */
-void pk_app_show(struct pk_app *a, bool show);
+/* Visa app i (en ansluten klient), eller hemmet (-1). */
+void pk_app_show(struct pk_app *a, int i);
+/* Stäng app i: hemmet visas, close till klienten, sedan SIGTERM och SIGKILL om den dröjer. */
+void pk_app_close(struct pk_app *a, int i);
 /* En pekhändelse från skärmen: klienten först, annars gränssnittet. */
 void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev);
 

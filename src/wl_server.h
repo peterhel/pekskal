@@ -26,7 +26,8 @@ struct wl_client;
 
 /* mapped: klientens toplevel har fått (true) eller tappat (false) sitt innehåll. */
 typedef void (*pk_wl_map_cb)(void *data, struct wl_client *c, bool mapped);
-/* En klient anslöt via socketen (connected) eller gick (alla klienter, även add_client_fd:s). */
+/* En klient anslöt (connected; via socketen eller pk_wl_add_client_fd, innan den returnerar)
+ * eller gick. */
 typedef void (*pk_wl_client_cb)(void *data, struct wl_client *c, bool connected);
 /* Klientens fönster fick en ny bild i appytan (t_us = CLOCK_MONOTONIC). */
 typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us);
@@ -49,7 +50,7 @@ int pk_wl_listen_default(struct pk_wl *wl, const char *socket);
 /* Socketnamnet (värdet för WAYLAND_DISPLAY), "" innan pk_wl_listen. */
 const char *pk_wl_socket(const struct pk_wl *wl);
 /* Ta in en klient på en redan ansluten fd (socketpair, WAYLAND_SOCKET). Servern äger fd:n.
- * NULL vid fel. Ingen client_cb för den: anroparen vet redan. Den visas inte förrän pk_wl_show. */
+ * NULL vid fel. Den visas inte förrän pk_wl_show. */
 struct wl_client *pk_wl_add_client_fd(struct pk_wl *wl, int fd);
 void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data);
 /* Bara för den visade klienten. */

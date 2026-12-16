@@ -17,6 +17,7 @@
 
 #include <wayland-server-core.h>
 
+#include "applist.h"
 #include "display_priv.h"
 #include "loop.h"
 #include "repaint.h"
@@ -117,17 +118,24 @@ static void srv_map(void *data, struct wl_client *c, bool mapped)
 	pk_surface_set_visible(&S.comp, PK_SURF_APP, pk_wl_mapped(S.wl));
 }
 
-static long rss_kb(void)
+/* Ett fält ur /proc/self/status i kB (VmRSS, RssAnon, RssShmem …). */
+static long status_kb(const char *field)
 {
 	FILE *f = fopen("/proc/self/status", "r");
 	char line[128];
 	long kb = -1;
+	size_t n = strlen(field);
 	while (f && fgets(line, sizeof(line), f))
-		if (sscanf(line, "VmRSS: %ld kB", &kb) == 1)
+		if (!strncmp(line, field, n) && line[n] == ':' && sscanf(line + n + 1, "%ld", &kb) == 1)
 			break;
 	if (f)
 		fclose(f);
 	return kb;
+}
+
+static long rss_kb(void)
+{
+	return status_kb("VmRSS");
 }
 
 static char rundir[64];
@@ -1039,7 +1047,7 @@ static void test_integration(void)
 	CHECK_EQ(st.cfg_h, area.h);
 	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, area.w, area.h);
 	pump(c, NULL);
-	CHECK(S.app.shown);
+	CHECK(S.app.cur >= 0);
 	CHECK(S.ui.home.app_shown);
 	CHECK_EQ(screen_px(10, area.y + 10), 0x336699);
 	CHECK(S.comp.surf[PK_SURF_KBD].visible); /* tangentbordet syns under appen */
@@ -1082,9 +1090,12 @@ static void test_integration(void)
 	CHECK(line.h >= pk_mm_to_px_y(&m, 8));
 	tap_at(line.x + line.w / 2, line.y + line.h / 2);
 	pump(c, NULL);
-	CHECK(!S.app.shown);
+	CHECK(S.app.cur < 0);
 	CHECK(!S.comp.surf[PK_SURF_APP].visible);
-	CHECK(pk_wl_mapped(S.wl));
+	CHECK(!pk_wl_mapped(S.wl)); /* ingen visad */
+	CHECK(pk_wl_client_mapped(S.wl, last_client));
+	CHECK(!st.activated);
+	CHECK_EQ(st.leaves, 1);
 	CHECK_EQ(st.ntouch, 4);
 	tap_key("ä");
 	pump(c, NULL);
@@ -1092,11 +1103,19 @@ static void test_integration(void)
 	CHECK_EQ(st.nkey, 2);
 
 	/* App-rutan visar den igen. */
-	pk_home_set_tile(&S.ui.home, 0, "App", PK_HOME_TILE_COLOR);
 	struct pk_rect t = S.ui.home.tile[0].r;
+	int cfg = st.configures;
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
 	pump(c, NULL);
-	CHECK(S.app.shown);
+	CHECK(S.app.cur >= 0);
+	CHECK(S.ui.home.app_shown);
+	CHECK(!strcmp(S.ui.home.app_name, PK_APP_UNKNOWN_NAME));
+	CHECK(st.activated && st.configures > cfg);
+	CHECK_EQ(st.enters, 2);
+	/* Bilden sparades inte medan den var dold: klienten ritar efter configure, och hela
+	 * bufferten kopieras fast bara ett hörn är skadat. */
+	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, 2, 2);
+	pump(c, NULL);
 	CHECK_EQ(screen_px(10, area.y + 20), 0x336699);
 
 	/* Repaint-fönster: ett tryck på en tangent (skalet ritar markeringen) och klientens commit
@@ -1148,9 +1167,9 @@ static void test_integration(void)
 	/* Klienten går: appen döljs, app-rutan gör inget. */
 	tc_disconnect(c);
 	pump(NULL, NULL);
-	CHECK(!S.app.shown);
+	CHECK(S.app.cur < 0);
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
-	CHECK(!S.app.shown);
+	CHECK(S.app.cur < 0);
 
 	pk_wl_destroy(S.wl);
 	pk_ui_finish(&S.ui);
@@ -1222,12 +1241,12 @@ static void test_launch(void)
 
 	struct pk_rect t = S.ui.home.tile[0].r, area = pk_ui_app_area(&S.ui);
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
-	pid_t pid = S.app.pid;
+	pid_t pid = S.app.e[0].pid;
 	CHECK(pid > 0);
 	CHECK(S.ui.home.tile[0].busy); /* rutan markerad tills appen visar något */
 	RUN_UNTIL(pk_wl_mapped(S.wl), 3000);
 	CHECK(pk_wl_mapped(S.wl));
-	CHECK(S.app.shown);
+	CHECK(S.app.cur >= 0);
 	CHECK(!S.ui.home.tile[0].busy);
 	pump(NULL, NULL);
 	CHECK_EQ(screen_px(10, area.y + 10), 0x2468ac);
@@ -1244,40 +1263,40 @@ static void test_launch(void)
 
 	/* Ett andra tryck på rutan startar inget nytt, det visar appen. */
 	tap_at(area.x + 10, S.ui.home.line.y + 5); /* Hem */
-	CHECK(!S.app.shown);
+	CHECK(S.app.cur < 0);
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
-	CHECK(S.app.shown);
-	CHECK_EQ(S.app.pid, pid);
+	CHECK(S.app.cur >= 0);
+	CHECK_EQ(S.app.e[0].pid, pid);
 
 	/* Appen avslutas (tangent): skördas, ingen zombie, appen döljs. */
 	CHECK_EQ(pk_wl_send_utf8(S.wl, "q"), 0);
-	RUN_UNTIL(!S.app.pid, 3000);
-	CHECK_EQ(S.app.pid, 0);
+	RUN_UNTIL(!S.app.e[0].pid, 3000);
+	CHECK_EQ(S.app.e[0].pid, 0);
 	CHECK(waitpid(pid, NULL, WNOHANG) == -1 && errno == ECHILD);
 	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
 	CHECK(!pk_wl_mapped(S.wl));
-	CHECK(!S.app.shown);
+	CHECK(S.app.cur < 0);
 
 	/* En app som dör direkt: rutan släpps när den skördas. */
 	pk_app_set_command(&S.app, "exit 3", "phablet");
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
 	CHECK(S.ui.home.tile[0].busy);
-	RUN_UNTIL(!S.app.pid, 2000);
-	CHECK_EQ(S.app.pid, 0);
+	RUN_UNTIL(!S.app.e[0].pid, 2000);
+	CHECK_EQ(S.app.e[0].pid, 0);
 	CHECK(!S.ui.home.tile[0].busy);
 
 	/* En app som aldrig visar något: rutan släpps efter launch_ms (här kort). */
 	S.app.launch_ms = 100;
 	pk_app_set_command(&S.app, "exec sleep 5", "phablet");
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
-	pid = S.app.pid;
+	pid = S.app.e[0].pid;
 	CHECK(pid > 0 && S.ui.home.tile[0].busy);
 	RUN_UNTIL(!S.ui.home.tile[0].busy, 1000);
 	CHECK(!S.ui.home.tile[0].busy);
 	if (pid > 0)
 		kill(pid, SIGTERM);
-	RUN_UNTIL(!S.app.pid, 1000);
-	CHECK_EQ(S.app.pid, 0);
+	RUN_UNTIL(!S.app.e[0].pid, 1000);
+	CHECK_EQ(S.app.e[0].pid, 0);
 
 	pk_app_finish(&S.app);
 	pk_wl_destroy(S.wl);
@@ -1286,6 +1305,173 @@ static void test_launch(void)
 	pk_display_close(S.disp);
 	sigprocmask(SIG_SETMASK, &old, NULL);
 	unlink(out);
+}
+
+/* Antal rader som är exakt word i filen. */
+static int count_lines(const char *path, const char *word)
+{
+	FILE *f = fopen(path, "r");
+	char line[128];
+	int n = 0;
+	while (f && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\n")] = 0;
+		n += !strcmp(line, word);
+	}
+	if (f)
+		fclose(f);
+	return n;
+}
+
+static void tap_tile(int i)
+{
+	struct pk_rect t = S.ui.home.tile[i].r;
+	tap_at(t.x + t.w / 2, t.y + t.h / 2);
+}
+
+/*
+ * Tre appar ur en applista, samtidigt: rutorna startar dem, byte mellan dem visar rätt bild och
+ * flyttar tangentbordet (leave/enter), × stänger: en som lyder close avslutar, en som struntar i
+ * close får SIGTERM, en som också struntar i SIGTERM får SIGKILL. Inga zombier efteråt.
+ */
+static void test_apps(void)
+{
+	memset(&S, 0, sizeof(S));
+	struct pk_metrics m = { SCREEN_W, SCREEN_H, 107, 172 };
+	S.disp = pk_display_open_headless(SCREEN_W, SCREEN_H);
+	pk_display_set_flip_cb(S.disp, srv_flip, NULL);
+	pk_comp_init(&S.comp, SCREEN_W, SCREEN_H);
+	CHECK_EQ(pk_ui_init(&S.ui, &S.comp, &m, FONT), 0);
+	S.wl = pk_wl_create(&S.comp, S.disp, m.w_mm, m.h_mm);
+	CHECK(S.wl != NULL);
+	if (!S.wl)
+		return;
+	CHECK_EQ(pk_app_init(&S.app, &S.ui, S.wl, NULL), 0);
+	pk_loop_init(&S.loop);
+	pk_loop_set_prepare(&S.loop, srv_prepare, NULL);
+	pk_loop_add(&S.loop, pk_wl_fd(S.wl), srv_wl, NULL);
+	sigset_t chld, old;
+	sigemptyset(&chld);
+	sigaddset(&chld, SIGCHLD);
+	sigprocmask(SIG_BLOCK, &chld, &old);
+
+	char cwd[256], rep[3][128], conf[2048] = "";
+	const char *names[3] = { "Röd", "Grön", "Blå" }, *flags[3] = { "-c ff0000", "-c 00ff00 -i", "-c 0000ff -i -t" };
+	const uint32_t colors[3] = { 0xff0000, 0x00ff00, 0x0000ff };
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	for (int i = 0; i < 3; i++) {
+		snprintf(rep[i], sizeof(rep[i]), "%s/app%d.txt", rundir, i);
+		snprintf(conf + strlen(conf), sizeof(conf) - strlen(conf), "%s|exec %s/launch_client %s %s\n", names[i],
+			 cwd, flags[i], rep[i]);
+	}
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 3);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	CHECK(S.ui.home.tile[2].used && !S.ui.home.tile[3].used);
+	pump(NULL, NULL);
+	struct pk_rect area = pk_ui_app_area(&S.ui);
+	long rss0 = rss_kb(), anon0 = status_kb("RssAnon"), shm0 = status_kb("RssShmem");
+
+	/* Starta alla tre via sina rutor, med Hem emellan; varje app visas när den mappar. */
+	pid_t pid[3];
+	for (int i = 0; i < 3; i++) {
+		tap_tile(i);
+		pid[i] = S.app.e[i].pid;
+		CHECK(pid[i] > 0);
+		CHECK(S.ui.home.tile[i].busy);
+		RUN_UNTIL(S.app.cur == i, 3000);
+		CHECK_EQ(S.app.cur, i);
+		CHECK(!S.ui.home.tile[i].busy && S.ui.home.tile[i].running);
+		CHECK(!strcmp(S.ui.home.app_name, names[i]));
+		pump(NULL, NULL);
+		CHECK_EQ(screen_px(10, area.y + 10), colors[i]);
+		tap_at(area.x + 10, S.ui.home.line.y + 5); /* Hem */
+		CHECK_EQ(S.app.cur, -1);
+		CHECK(!S.comp.surf[PK_SURF_APP].visible);
+	}
+	pump(NULL, NULL);
+	/* Shmem är klienternas wl_shm-buffertar som servern läst (delat minne, mappat i båda);
+	 * anon är skalets eget. */
+	printf("rss: 3 samtidiga testklienter (alla dolda) +%ld kB (anon +%ld, shmem +%ld)\n", rss_kb() - rss0,
+	       status_kb("RssAnon") - anon0, status_kb("RssShmem") - shm0);
+
+	/* Byt: Grön visas igen utan ny start, med sin bild; Röd och Blå är dolda. */
+	tap_tile(1);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK_EQ(S.app.e[1].pid, pid[1]);
+	RUN_UNTIL(screen_px(10, area.y + 10) == colors[1], 1000);
+	CHECK_EQ(screen_px(10, area.y + 10), colors[1]);
+	printf("rss: 3 samtidiga testklienter, en visad +%ld kB (anon +%ld, shmem +%ld)\n", rss_kb() - rss0,
+	       status_kb("RssAnon") - anon0, status_kb("RssShmem") - shm0);
+	/* Tangenten går bara till den visade. */
+	CHECK_EQ(pk_wl_send_utf8(S.wl, "x"), 0);
+	RUN_UNTIL(count_lines(rep[1], "key") == 1, 1000);
+	CHECK_EQ(count_lines(rep[1], "key"), 1);
+	CHECK_EQ(count_lines(rep[0], "key"), 0);
+	CHECK_EQ(count_lines(rep[2], "key"), 0);
+	/* Röd direkt från Grön via Hem: Grön får leave, Röd enter. */
+	tap_at(area.x + 10, S.ui.home.line.y + 5);
+	tap_tile(0);
+	CHECK_EQ(S.app.cur, 0);
+	RUN_UNTIL(screen_px(10, area.y + 10) == colors[0] && count_lines(rep[0], "enter") == 2, 1000);
+	CHECK_EQ(screen_px(10, area.y + 10), colors[0]);
+	CHECK_EQ(count_lines(rep[0], "enter"), 2);
+	CHECK_EQ(count_lines(rep[0], "leave"), 1);
+	CHECK_EQ(count_lines(rep[1], "enter"), 2);
+	CHECK_EQ(count_lines(rep[1], "leave"), 2);
+	CHECK_EQ(count_lines(rep[2], "enter"), 1);
+	CHECK_EQ(count_lines(rep[2], "leave"), 1);
+
+	/* × på Röd (lyder close): hemmet visas, appen avslutar själv, ingen signal behövs. */
+	S.app.close_ms = 5000;
+	struct pk_rect x = S.ui.home.close;
+	CHECK(S.ui.home.app_shown);
+	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(!S.ui.home.app_shown);
+	RUN_UNTIL(!S.app.e[0].pid, 2000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	CHECK_EQ(count_lines(rep[0], "close"), 1);
+	RUN_UNTIL(!S.app.e[0].client, 1000);
+	CHECK(!S.ui.home.tile[0].running);
+	CHECK(S.ui.home.tile[0].used); /* rutan finns kvar och startar appen igen */
+
+	/* × på Grön (struntar i close): SIGTERM efter close_ms. */
+	S.app.close_ms = 200;
+	S.app.term_ms = 200;
+	tap_tile(1);
+	CHECK_EQ(S.app.cur, 1);
+	uint64_t t0 = pk_now_us();
+	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+	RUN_UNTIL(!S.app.e[1].pid, 2000);
+	CHECK_EQ(S.app.e[1].pid, 0);
+	CHECK(pk_now_us() - t0 >= 200000);
+	CHECK_EQ(count_lines(rep[1], "close"), 1);
+
+	/* × på Blå (struntar i close och SIGTERM): SIGKILL efter ytterligare term_ms. */
+	tap_tile(2);
+	CHECK_EQ(S.app.cur, 2);
+	t0 = pk_now_us();
+	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+	RUN_UNTIL(!S.app.e[2].pid, 3000);
+	CHECK_EQ(S.app.e[2].pid, 0);
+	CHECK(pk_now_us() - t0 >= 400000);
+	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
+	CHECK(!pk_wl_has_client(S.wl));
+	for (int i = 0; i < 3; i++)
+		CHECK(!S.ui.home.tile[i].running);
+
+	/* Inga zombier: alla barn är skördade. */
+	CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+
+	pk_app_finish(&S.app);
+	pk_wl_destroy(S.wl);
+	pk_ui_finish(&S.ui);
+	pk_comp_finish(&S.comp);
+	pk_display_close(S.disp);
+	sigprocmask(SIG_SETMASK, &old, NULL);
+	for (int i = 0; i < 3; i++)
+		unlink(rep[i]);
 }
 
 int main(void)
@@ -1320,6 +1506,7 @@ int main(void)
 	srv_stop();
 	test_integration();
 	test_launch();
+	test_apps();
 	test_listen_default();
 	rmdir(rundir);
 
