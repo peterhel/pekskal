@@ -21,6 +21,7 @@
 #include <xf86drm.h>
 
 #include "applist.h"
+#include "audio.h"
 #include "appwatch.h"
 #include "ctl.h"
 #include "display.h"
@@ -77,6 +78,8 @@ struct shell {
 	int exit_status;     /* Starta om skalet: PK_POWER_RESTART_STATUS, annars 0 */
 	struct pk_appwatch aw; /* applistornas filer; fd -1 = läses bara vid start */
 	const char *apps, *app_cmd, *app_user; /* --apps, --app, --app-user: som vid start */
+	struct pk_audio audio; /* ljudvakten: hängd DSP, Starta om ljudet */
+	const char *card_id, *keys, *jack; /* --card-id, --keys, --jack: mixern öppnas igen efter omstart */
 };
 
 #define LOOP_STATS 100
@@ -162,6 +165,7 @@ static void on_vol_timer(void *data, int fd, short revents)
 		pk_volume_tick(&s->vol, pk_now_us());
 		pk_power_tick(&s->power, pk_now_us());
 		pk_app_tick(&s->app, pk_now_us());
+		pk_audio_tick(&s->audio, pk_now_us());
 	}
 }
 
@@ -170,11 +174,12 @@ static uint64_t earliest(uint64_t a, uint64_t b)
 	return !a ? b : !b || a < b ? a : b;
 }
 
-/* Volymens, strömknappens och radens nästa tid på vfd; inget som väntar = ingen timer, så skalet sover. */
+/* Volymens, strömknappens, radens och ljudvaktens nästa tid på vfd; inget som väntar = ingen timer,
+ * så skalet sover. */
 static void arm_vol_timer(struct shell *s)
 {
 	uint64_t d = earliest(earliest(pk_volume_deadline(&s->vol), pk_power_deadline(&s->power)),
-			      pk_app_deadline(&s->app));
+			      earliest(pk_app_deadline(&s->app), pk_audio_deadline(&s->audio)));
 	if (s->vfd < 0 || d == s->vol_armed)
 		return;
 	struct itimerspec it = { .it_value = { d / 1000000, d % 1000000 * 1000 } };
@@ -377,21 +382,25 @@ static void enable_dmabuf(struct shell *s)
 	free(node);
 }
 
-static void open_volume(struct shell *s, const char *card_id, const char *keys, const char *jack,
-			bool verbose)
+/* Mixern, knapparna och uttaget som inte redan är öppna (också efter Starta om ljudet: uttaget hör
+ * till ljudkortets drivrutin och kan ha försvunnit med den). */
+static void open_volume(struct shell *s, bool verbose)
 {
-	if (pk_mixer_open(&s->vol.mx, card_id, verbose, stderr))
+	if (pk_mixer_open(&s->vol.mx, s->card_id, verbose, stderr))
 		return;
 	pk_volume_start(&s->vol);
-	s->keys_fd = pk_volume_open_input(keys, EV_KEY, KEY_VOLUMEUP, stderr);
+	if (s->keys_fd < 0)
+		s->keys_fd = pk_volume_open_input(s->keys, EV_KEY, KEY_VOLUMEUP, stderr);
 	if (s->keys_fd < 0)
 		fprintf(stderr, "pekskal: inga volymknappar\n");
-	s->jack_fd = pk_volume_open_input(jack, EV_SW, SW_HEADPHONE_INSERT, stderr);
+	if (s->jack_fd < 0)
+		s->jack_fd = pk_volume_open_input(s->jack, EV_SW, SW_HEADPHONE_INSERT, stderr);
 	if (s->jack_fd < 0) {
 		fprintf(stderr, "pekskal: inget hörlursuttag, högtalare och hörlurar som de är\n");
 		return;
 	}
 	int in = pk_volume_jack_state(s->jack_fd);
+	s->vol.jack = -1; /* switcharna sätts igen: mixern kan vara ny */
 	if (in >= 0)
 		pk_volume_jack(&s->vol, in);
 	/* Samma enhet som knapparna: läs den en gång, annars blir varje knapptryck två steg. */
@@ -400,6 +409,93 @@ static void open_volume(struct shell *s, const char *card_id, const char *keys, 
 		close(s->jack_fd);
 		s->jack_fd = -1;
 	}
+}
+
+/* ---- Ljudvakten: omstartens steg mot skalets mixer, appar och barn ---- */
+
+static void audio_mixer_close(void *data)
+{
+	struct shell *s = data;
+	if (s->vol.mx.fd >= 0)
+		pk_loop_remove(&s->loop, s->vol.mx.fd);
+	pk_volume_finish(&s->vol);
+}
+
+static void audio_mixer_open(void *data)
+{
+	struct shell *s = data;
+	int keys = s->keys_fd, jack = s->jack_fd;
+	open_volume(s, s->verbose);
+	if (!pk_volume_active(&s->vol))
+		return;
+	pk_loop_add(&s->loop, s->vol.mx.fd, on_mixer, s);
+	if (s->keys_fd >= 0 && s->keys_fd != keys)
+		pk_loop_add(&s->loop, s->keys_fd, on_vol_input, s);
+	if (s->jack_fd >= 0 && s->jack_fd != jack)
+		pk_loop_add(&s->loop, s->jack_fd, on_vol_input, s);
+	char dir[32];
+	snprintf(dir, sizeof(dir), "/proc/asound/card%d", s->vol.mx.card);
+	pk_audio_set_card(&s->audio, dir, pk_now_us());
+}
+
+static void audio_release(void *data)
+{
+	struct shell *s = data;
+	if (s->app.audio_sock)
+		pk_app_release_audio(s->app.audio_sock);
+}
+
+/* Skalets appar (deras sessioner) och pkspelare som håller ljudkortet; sig till dem (en app: hela
+ * gruppen). */
+static int audio_holders(void *data, int sig)
+{
+	struct shell *s = data;
+	pid_t apps[PK_APP_MAX];
+	struct pk_audio_holder h[16];
+	for (int i = 0; i < PK_APP_MAX; i++)
+		apps[i] = s->app.e[i].used ? s->app.e[i].pid : 0;
+	int n = pk_audio_holders("/proc", getpid(), apps, PK_APP_MAX, h, 16, sig ? stderr : NULL);
+	for (int i = 0; sig && i < n && i < 16; i++) {
+		fprintf(stderr, "pekskal: ljudet: signal %d till pid %d%s\n", sig, (int)h[i].pid, h[i].group ? " (appens grupp)" : "");
+		kill(h[i].group ? -h[i].group : h[i].pid, sig);
+	}
+	return n;
+}
+
+static pid_t audio_spawn(void *data, char *const argv[])
+{
+	(void)data;
+	return pk_audio_spawn(argv, stderr);
+}
+
+static bool audio_card_ready(void *data)
+{
+	struct shell *s = data;
+	return pk_mixer_find(s->card_id, false, NULL) >= 0;
+}
+
+static void audio_hung(void *data, uint64_t now_us)
+{
+	struct shell *s = data;
+	if (pk_power_restart_audio(&s->power, now_us, true))
+		fprintf(stderr, "pekskal: ljudet hängde sig, men ett val i strömmenyn pågår\n");
+}
+
+static const struct pk_audio_ops audio_ops = { audio_mixer_close, audio_mixer_open, audio_release, audio_holders,
+					      audio_spawn, audio_card_ready, audio_hung };
+
+static void on_reap(void *data, pid_t pid, int status)
+{
+	struct shell *s = data;
+	pk_audio_child(&s->audio, pid, status, pk_now_us());
+}
+
+static void on_audio_inotify(void *data, int fd, short revents)
+{
+	(void)fd;
+	(void)revents;
+	struct shell *s = data;
+	pk_audio_inotify(&s->audio, pk_now_us());
 }
 
 static void on_signal(void *data, int fd, short revents)
@@ -699,11 +795,25 @@ int main(int argc, char **argv)
 	s.vfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	if (s.vfd < 0)
 		fprintf(stderr, "pekskal: timerfd för knapparna: %s\n", strerror(errno));
-	open_volume(&s, card_id, keys, jack, verbose);
+	s.card_id = card_id;
+	s.keys = keys;
+	s.jack = jack;
+	open_volume(&s, verbose);
+	pk_audio_init(&s.audio, &audio_ops, &s, stderr);
+	if (s.vol.mx.card >= 0) {
+		char dir[32];
+		snprintf(dir, sizeof(dir), "/proc/asound/card%d", s.vol.mx.card);
+		pk_audio_set_card(&s.audio, dir, pk_now_us());
+	} else {
+		fprintf(stderr, "pekskal: inget ljudkort: ingen ljudvakt\n");
+	}
 	if (pk_power_init(&s.power, &s.ui, s.disp, s.wl, &s.app, stderr))
 		goto out;
 	s.power.quit = on_power_quit;
 	s.power.quit_data = &s;
+	s.power.audio = &s.audio;
+	s.app.reap_cb = on_reap;
+	s.app.reap_data = &s;
 	/* Strömknappen tas ifrån logind; inte pekskärmen eller volymknapparna om de också har KEY_POWER. */
 	if (!power || *power) {
 		int skip[] = { s.touch.fd, s.keys_fd };
@@ -744,6 +854,8 @@ int main(int argc, char **argv)
 		pk_loop_add(&s.loop, s.power_fd, on_power_input, &s);
 	if (s.meta_fd >= 0)
 		pk_loop_add(&s.loop, s.meta_fd, on_meta_input, &s);
+	if (pk_audio_watch(&s.audio, PK_AUDIO_SND_DIR) >= 0)
+		pk_loop_add(&s.loop, s.audio.ifd, on_audio_inotify, &s);
 	watch_apps(&s);
 	/* Utan kontrollsocket går skalet som vanligt. */
 	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {
@@ -758,6 +870,7 @@ int main(int argc, char **argv)
 out:
 	pk_ctl_finish(&s.ctl);
 	pk_appwatch_finish(&s.aw);
+	pk_audio_finish(&s.audio);
 	pk_volume_finish(&s.vol);
 	if (s.keys_fd >= 0)
 		close(s.keys_fd);
