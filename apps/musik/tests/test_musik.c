@@ -367,7 +367,7 @@ static void test_layout(void)
 /* ---- vyerna ---- */
 
 static struct {
-	int fetches, plays, toggles, prevs, nexts, seeks;
+	int fetches, cancels, plays, toggles, prevs, nexts, seeks;
 	unsigned gen;
 	char url[1024], hdr[256];
 	char *urls[16];
@@ -384,6 +384,8 @@ static void f_fetch(void *d, unsigned gen, const char *url, const char *hdr)
 	snprintf(rec.url, sizeof(rec.url), "%s", url);
 	snprintf(rec.hdr, sizeof(rec.hdr), "%s", hdr);
 }
+
+static void f_cancel(void *d) { (void)d; rec.cancels++; }
 
 static int f_play(void *d, char *const *urls, int n, int start)
 {
@@ -403,7 +405,7 @@ static void f_prev(void *d) { (void)d; rec.prevs++; }
 static void f_next(void *d) { (void)d; rec.nexts++; }
 static void f_seek(void *d, double f) { (void)d; rec.seeks++; rec.frac = f; }
 
-static const struct mu_ops fake = { NULL, f_fetch, f_play, f_toggle, f_prev, f_next, f_seek };
+static const struct mu_ops fake = { NULL, f_fetch, f_cancel, f_play, f_toggle, f_prev, f_next, f_seek };
 
 static int cx(struct pk_rect r) { return r.x + r.w / 2; }
 static int cy(struct pk_rect r) { return r.y + r.h / 2; }
@@ -590,16 +592,28 @@ static void test_app(void)
 	CHECK_STR(ui.title, "Abbey Road");
 	/* Tillbaka innan svaret kom: det sena svaret får inte skriva över albumen. */
 	unsigned tracks_gen = rec.gen;
+	int cancels = rec.cancels;
 	tap_zone(&a, MU_HIT_BACK);
+	CHECK_EQ(rec.cancels, cancels + 1); /* den övergivna hämtningen avbryts */
 	js = slurp("jf_tracks.json", &len);
 	mu_app_fetched(&a, tracks_gen, js, len, NULL);
 	CHECK_EQ(a.view, MU_V_ALBUMS);
 	CHECK_EQ(ui.items->n, 3);
+	/* Snabba byten: varje ny hämtning avbryter den förra, ingen staplas. */
+	cancels = rec.cancels;
+	tap_row(&a, 1);
+	tap_zone(&a, MU_HIT_BACK);
+	tap_row(&a, 2);
+	tap_zone(&a, MU_HIT_BACK);
+	CHECK_EQ(rec.cancels, cancels + 2);
 	tap_row(&a, 0);
 	mu_app_fetched(&a, rec.gen, js, len, NULL);
 	free(js);
+	/* Ingen hämtning pågår: Tillbaka har inget att avbryta. */
+	cancels = rec.cancels;
 	CHECK_EQ(ui.items->n, 3);
 	CHECK_STR(ui.items->v[1].title, "2. Something");
+	CHECK_EQ(rec.cancels, cancels);
 	tap_row(&a, 2);
 	CHECK_EQ(rec.start, 2);
 	CHECK(!strncmp(rec.urls[0], "http://jf/Audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1/universal?", 59));

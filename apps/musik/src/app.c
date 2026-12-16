@@ -9,11 +9,19 @@
 
 #define NOT_CONFIGURED "Jellyfin är inte konfigurerad\nse ~/.config/pekskal/musik.conf"
 
+/* Det som hämtas nu behövs inte längre: avbryt det, och svar som ändå kommer är inaktuella. */
+static void abandon(struct mu_app *a)
+{
+	if (a->loading)
+		a->ops.cancel(a->ops.data);
+	a->loading = false;
+	a->gen++;
+}
+
 static void show_sources(struct mu_app *a)
 {
 	a->view = MU_V_SOURCES;
-	a->gen++;
-	a->loading = false;
+	abandon(a);
 	mu_ui_set_list(a->ui, "Musik", false, &a->sources, "", 0);
 }
 
@@ -65,7 +73,7 @@ void mu_app_show(struct mu_app *a)
 static void fetch(struct mu_app *a, char *url)
 {
 	char *hdr = mu_jf_auth_header(a->conf);
-	a->gen++;
+	abandon(a);
 	a->loading = url && hdr;
 	if (a->loading)
 		a->ops.fetch(a->ops.data, a->gen, url, hdr);
@@ -76,7 +84,7 @@ static void fetch(struct mu_app *a, char *url)
 static void open_source(struct mu_app *a, int i)
 {
 	mu_list_clear(&a->albums);
-	a->gen++;
+	abandon(a);
 	if (i == 0) {
 		a->src = MU_SRC_JELLYFIN;
 		a->view = MU_V_ALBUMS;
@@ -113,7 +121,7 @@ static void open_album(struct mu_app *a, int i)
 		fetch(a, mu_jf_tracks_url(a->conf, al->id));
 		show_tracks(a, a->loading ? "Laddar …" : "Slut på minne");
 	} else {
-		a->gen++;
+		abandon(a);
 		show_tracks(a, mu_local_tracks(al->id, &a->tracks) ? "Kan inte läsa mappen" : "Inga ljudfiler här");
 	}
 }
@@ -121,8 +129,7 @@ static void open_album(struct mu_app *a, int i)
 static void back(struct mu_app *a)
 {
 	if (a->view == MU_V_TRACKS && a->src != MU_SRC_RADIO) {
-		a->gen++;
-		a->loading = false;
+		abandon(a);
 		a->view = MU_V_ALBUMS;
 		show_albums(a, "", a->album_scroll);
 	} else {

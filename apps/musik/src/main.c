@@ -91,6 +91,13 @@ static void op_fetch(void *data, unsigned gen, const char *url, const char *hdr)
 		mu_app_fetched(&mu->app, gen, NULL, 0, "kan inte starta hämtningen");
 }
 
+static void op_cancel(void *data)
+{
+	struct musik *mu = data;
+	if (mu->http)
+		mu_http_cancel_all(mu->http);
+}
+
 static int op_play(void *data, char *const *urls, int n, int start)
 {
 	return mu_player_play(((struct musik *)data)->player, urls, n, start);
@@ -496,7 +503,7 @@ int main(int argc, char **argv)
 	mu.player = mu_player_new(ao);
 	if (!headless)
 		mu.http = mu_http_new(on_fetched, &mu);
-	struct mu_ops ops = { &mu, op_fetch, op_play, op_toggle, op_prev, op_next, op_seek };
+	struct mu_ops ops = { &mu, op_fetch, op_cancel, op_play, op_toggle, op_prev, op_next, op_seek };
 	if (mu.timer < 0 || !mu.player || (!headless && !mu.http) ||
 	    mu_app_init(&mu.app, &mu.conf, &mu.ui, ops)) {
 		fprintf(stderr, "pkmusik: kan inte starta\n");

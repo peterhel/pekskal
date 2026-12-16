@@ -51,6 +51,12 @@ $(B)/http.o $(B)/player.o: $(B)/%.o: src/%.c src/*.h | $(B)
 $(B)/%.o: src/%.c src/*.h third_party/jsmn/jsmn.h | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+$(B)/test_http: $(B)/http.o $(B)/test_http.o
+	$(CC) $(CFLAGS) -o $@ $^ $(shell pkg-config --libs libcurl)
+
+$(B)/test_http.o: tests/test_http.c src/http.h | $(B)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
 $(B)/test_musik.o: tests/test_musik.c src/*.h | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
@@ -66,8 +72,8 @@ $(B)/%-protocol.o: $(B)/%-protocol.c
 $(B):
 	mkdir -p $@
 
-test: $(B)/test_musik $(B)/test_wl_musik pkmusik
-	cd $(B) && ./test_musik ../tests && ./test_wl_musik ../pkmusik
+test: $(B)/test_musik $(B)/test_http $(B)/test_wl_musik pkmusik
+	cd $(B) && ./test_musik ../tests && ./test_http && ./test_wl_musik ../pkmusik
 
 clean:
 	rm -rf $(B) pkmusik

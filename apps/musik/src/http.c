@@ -63,15 +63,32 @@ static void finish(struct mu_http *h, CURL *e, CURLcode res)
 	free(x);
 }
 
-void mu_http_free(struct mu_http *h)
+void mu_http_cancel_all(struct mu_http *h)
 {
-	if (!h)
-		return;
+	mu_http_done done = h->done;
 	h->done = NULL;
 	CURL **all = curl_multi_get_handles(h->multi);
 	for (int i = 0; all && all[i]; i++)
 		finish(h, all[i], CURLE_ABORTED_BY_CALLBACK);
 	curl_free(all);
+	h->done = done;
+}
+
+int mu_http_pending(struct mu_http *h)
+{
+	CURL **all = curl_multi_get_handles(h->multi);
+	int n = 0;
+	while (all && all[n])
+		n++;
+	curl_free(all);
+	return n;
+}
+
+void mu_http_free(struct mu_http *h)
+{
+	if (!h)
+		return;
+	mu_http_cancel_all(h);
 	curl_multi_cleanup(h->multi);
 	free(h);
 	curl_global_cleanup();

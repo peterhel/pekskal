@@ -17,6 +17,8 @@ struct mu_ops {
 	void *data;
 	/* Hämta url med huvudet hdr; svaret till mu_app_fetched med samma gen. */
 	void (*fetch)(void *data, unsigned gen, const char *url, const char *hdr);
+	/* Avbryt pågående hämtningar; deras svar kommer aldrig. */
+	void (*cancel)(void *data);
 	/* Ersätt spellistan med urls och börja spela urls[start]. -1 om inget kan spelas. */
 	int (*play)(void *data, char *const *urls, int n, int start);
 	void (*toggle)(void *data);
