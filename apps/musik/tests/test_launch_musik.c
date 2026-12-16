@@ -139,7 +139,16 @@ int main(int argc, char **argv)
 	sigaddset(&chld, SIGCHLD);
 	sigprocmask(SIG_BLOCK, &chld, &old);
 
-	snprintf(line, sizeof(line), "Musik|WAYLAND_DEBUG=$MUSIK_TRACE exec %s --conf %s --font %s --ao null\n", bin, conf, FONT);
+	/* Ingen pkspelare här (se test_overlev): en socket som inte finns, och ingen start. Sökvägarna
+	 * via miljön (sh -c i appen ser den): raden får inte bli för lång. */
+	char nosock[300];
+	snprintf(nosock, sizeof(nosock), "%s/pkspelare", tmp);
+	setenv("MUSIK_BIN", bin, 1);
+	setenv("MUSIK_CONF", conf, 1);
+	setenv("MUSIK_SOCK", nosock, 1);
+	snprintf(line, sizeof(line),
+		 "Musik|WAYLAND_DEBUG=$MUSIK_TRACE exec \"$MUSIK_BIN\" --conf \"$MUSIK_CONF\" --font %s "
+		 "--socket \"$MUSIK_SOCK\" --spelare ''\n", FONT);
 	struct pk_applist l = { .n = 0 };
 	CHECK(pk_applist_parse(&l, line, "test", stderr) == 1);
 	CHECK(pk_app_set_apps(&S.app, &l, "phablet") == 0);

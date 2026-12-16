@@ -402,7 +402,7 @@ static struct {
 	int fetches, cancels, plays, toggles, prevs, nexts, seeks;
 	unsigned gen;
 	char url[1024], hdr[256];
-	char *urls[16];
+	char *urls[16], *srcs[16];
 	int n, start;
 	double frac;
 	bool play_fails;
@@ -419,15 +419,17 @@ static void f_fetch(void *d, unsigned gen, const char *url, const char *hdr)
 
 static void f_cancel(void *d) { (void)d; rec.cancels++; }
 
-static int f_play(void *d, char *const *urls, int n, int start)
+static int f_play(void *d, const struct mu_playlist *l, int start)
 {
 	(void)d;
 	rec.plays++;
 	for (int i = 0; i < 16; i++) {
 		free(rec.urls[i]);
-		rec.urls[i] = i < n ? strdup(urls[i]) : NULL;
+		free(rec.srcs[i]);
+		rec.urls[i] = i < l->n ? strdup(l->v[i].url) : NULL;
+		rec.srcs[i] = i < l->n ? strdup(l->v[i].src) : NULL;
 	}
-	rec.n = n;
+	rec.n = l->n;
 	rec.start = start;
 	return rec.play_fails ? -1 : 0;
 }
@@ -516,10 +518,12 @@ static void test_app(void)
 	CHECK_EQ(rec.n, 3);
 	CHECK_EQ(rec.start, 1);
 	CHECK(rec.urls[1] && strstr(rec.urls[1], "/A-album/02 Två.flac"));
+	CHECK_STR(rec.srcs[1], "local");
 	CHECK(ui.active);
 	CHECK_STR(ui.now_title, "02 Två");
-	/* mpv: spelar spår 2 med artist i taggarna; tidslinjen och knapparna. */
-	struct mu_now now = { .pos = 1, .dur = 200, .artist = "Artisten" };
+	/* pkspelare: spelar spår 2 med artist i taggarna; tidslinjen och knapparna. */
+	struct mu_state now = { .index = 1, .dur = 200, .title = "02 Två", .sub = "", .src = "local",
+				.artist = "Artisten" };
 	mu_app_player(&a, &now);
 	CHECK_STR(ui.now_sub, "Artisten");
 	mu_app_time(&a, 50);
@@ -566,7 +570,8 @@ static void test_app(void)
 	CHECK_EQ(rec.n, 2);
 	CHECK_EQ(rec.start, 1);
 	CHECK_STR(rec.urls[1], "https://r/p2");
-	now = (struct mu_now){ .pos = 1, .dur = 0, .media_title = "Låt - Artist" };
+	CHECK_STR(rec.srcs[1], "radio");
+	now = (struct mu_state){ .index = 1, .dur = 0, .title = "P2", .src = "radio", .media_title = "Låt - Artist" };
 	mu_app_player(&a, &now);
 	CHECK_STR(ui.now_title, "P2");
 	CHECK_STR(ui.now_sub, "Låt - Artist");
@@ -574,26 +579,32 @@ static void test_app(void)
 	CHECK_EQ(rec.seeks, 3);
 	dump(&ui, "musik_radio.ppm");
 	/* Slut på spellistan. */
-	now = (struct mu_now){ .pos = -1, .idle = true };
+	now = (struct mu_state){ .index = -1 };
 	mu_app_player(&a, &now);
 	CHECK(!ui.active);
 	CHECK_STR(ui.now_title, "");
-	/* libmpv saknas: spelaren förblir inaktiv och säger varför; knapparna gör inget. */
+	/* pkspelare nås inte: spelaren förblir inaktiv och säger varför; knapparna gör inget. */
 	rec.play_fails = true;
 	int toggles = rec.toggles;
 	tap_row(&a, 0);
 	CHECK(!ui.active);
 	CHECK_STR(ui.now_title, MU_CANT_PLAY);
-	CHECK(strstr(ui.now_sub, "libmpv") != NULL);
-	CHECK_EQ(a.qpos, -1);
+	CHECK(strstr(ui.now_sub, "svarar inte") != NULL);
 	tap_zone(&a, MU_HIT_PLAY);
 	CHECK_EQ(rec.toggles, toggles);
-	/* Ett sent besked från mpv om en spellista visar inget gammalt. */
-	now = (struct mu_now){ .pos = 1, .dur = 10 };
-	mu_app_player(&a, &now);
-	CHECK(!ui.active);
 	dump(&ui, "musik_kan_inte_spela.ppm");
 	rec.play_fails = false;
+	/* Förbindelsen bryts medan något spelar: raden säger det, spelaren blir inaktiv. */
+	now = (struct mu_state){ .index = 0, .dur = 10, .title = "P1", .src = "radio" };
+	mu_app_player(&a, &now);
+	CHECK(ui.active);
+	mu_app_lost(&a);
+	CHECK(!ui.active);
+	CHECK_STR(ui.now_title, MU_NO_PLAYER);
+	/* Och tillbaka: det pkspelare säger gäller igen. */
+	mu_app_player(&a, &now);
+	CHECK(ui.active);
+	CHECK_STR(ui.now_title, "P1");
 	tap_zone(&a, MU_HIT_BACK);
 	mu_app_finish(&a);
 	mu_conf_free(&c);
@@ -649,8 +660,9 @@ static void test_app(void)
 	tap_row(&a, 2);
 	CHECK_EQ(rec.start, 2);
 	CHECK(!strncmp(rec.urls[0], "http://jf/Audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1/universal?", 59));
-	now = (struct mu_now){ .pos = 2, .dur = 125 };
+	now = (struct mu_state){ .index = 2, .dur = 125, .title = "3. Maxwell", .src = "jellyfin" };
 	mu_app_player(&a, &now);
+	CHECK_STR(rec.srcs[0], "jellyfin");
 	mu_app_time(&a, 61);
 	dump(&ui, "musik_jellyfin_spar.ppm");
 	/* Nätfel visas i listan. */
@@ -664,7 +676,8 @@ static void test_app(void)
 	mu_conf_free(&c);
 	for (int i = 0; i < 16; i++) {
 		free(rec.urls[i]);
-		rec.urls[i] = NULL;
+		free(rec.srcs[i]);
+		rec.urls[i] = rec.srcs[i] = NULL;
 	}
 	free(px);
 }
@@ -699,11 +712,12 @@ static void test_play_error(void)
 	tap_row(&a, 1);
 	tap_row(&a, 1);
 	tap_row(&a, 0);
-	struct mu_now now = { .pos = 0, .dur = 100 };
+	struct mu_state now = { .index = 0, .dur = 100, .title = "01 Ett", .src = "local" };
 	mu_app_player(&a, &now);
 	CHECK_STR(ui.now_title, "01 Ett");
 	CHECK(!mu_app_error_shown(&a));
-	now = (struct mu_now){ .pos = 2, .dur = 100, .error = "loading failed", .error_pos = 1 };
+	now = (struct mu_state){ .index = 2, .dur = 100, .title = "10 Tio", .src = "local", .error = "loading failed",
+				 .error_title = "02 Två" };
 	mu_app_player(&a, &now);
 	CHECK(mu_app_error_shown(&a));
 	CHECK_STR(ui.now_title, MU_ERROR_PREFIX "loading failed");
@@ -724,7 +738,7 @@ static void test_play_error(void)
 	/* Radio: strömmen går inte att öppna och mpv blir stilla. Felet står kvar, spelaren inaktiv. */
 	tap_row(&a, 2);
 	tap_row(&a, 0);
-	now = (struct mu_now){ .pos = -1, .idle = true, .error = "audio output initialization failed", .error_pos = 0 };
+	now = (struct mu_state){ .index = -1, .error = "audio output initialization failed", .error_title = "P1" };
 	mu_app_player(&a, &now);
 	CHECK(!ui.active);
 	CHECK_STR(ui.now_title, MU_ERROR_PREFIX "audio output initialization failed");
@@ -753,7 +767,8 @@ static void test_play_error(void)
 	mu_conf_free(&c);
 	for (int i = 0; i < 16; i++) {
 		free(rec.urls[i]);
-		rec.urls[i] = NULL;
+		free(rec.srcs[i]);
+		rec.urls[i] = rec.srcs[i] = NULL;
 	}
 	free(px);
 }

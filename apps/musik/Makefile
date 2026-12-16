@@ -4,7 +4,7 @@ TOP := ../..
 override CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Isrc -I$(TOP)/src -Ithird_party/jsmn \
 	$(shell pkg-config --cflags freetype2)
 APP_CFLAGS := $(shell pkg-config --cflags wayland-client mpv libcurl)
-# libmpv laddas med dlopen (player.c); bara dess headers behövs här.
+# libmpv laddas med dlopen (player.c, bara i pkspelare); bara dess headers behövs här.
 APP_LIBS := $(shell pkg-config --libs wayland-client libcurl)
 LDLIBS += $(shell pkg-config --libs freetype2) -lm
 WAYLAND_SCANNER ?= wayland-scanner
@@ -16,7 +16,7 @@ PK := fb font mm zones
 CORE := list conf json proto jf localdir gesture ui app
 PK_O := $(PK:%=$(B)/pk_%.o)
 CORE_O := $(CORE:%=$(B)/%.o)
-APP_O := $(B)/http.o $(B)/player.o $(B)/main.o $(B)/xdg-shell-protocol.o
+APP_O := $(B)/http.o $(B)/pclient.o $(B)/main.o $(B)/xdg-shell-protocol.o
 
 all: pkmusik pkspelare
 

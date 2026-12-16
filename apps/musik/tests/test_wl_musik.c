@@ -3,9 +3,11 @@
  * egen process via WAYLAND_SOCKET (socketpair, ingen socket i filsystemet). Kollar att fönstret
  * syns, att tryck byter vy, att drag inte är tryck, att appen inte ritar eller drar CPU i vila,
  * och skriver appens RSS. Skärmen dumpas som PPM i build/.
- * argv[1] = pkmusik. Med MUSIK_MP3=fil spelas den också (mpv, ao=null): tidslinjen ska då
- * uppdateras en gång i sekunden och inte oftare. Med MUSIK_JF_URL=http://... (en server som
- * svarar med ett album-svar) hämtas Jellyfin-albumen via curl.
+ * pkspelare är falsk: testet själv i andra änden av en socketpair (PKSPELARE_SOCKET). Den svarar
+ * på subscribe, tar emot play/toggle/seek och skickar tillstånd: pkmusik ska rita det, och bara
+ * när något kommer. Bryts förbindelsen ska spelarens rad säga det.
+ * argv[1] = pkmusik. Med MUSIK_JF_URL=http://... (en server som svarar med ett album-svar)
+ * hämtas Jellyfin-albumen via curl.
  */
 #include <fcntl.h>
 #include <signal.h>
@@ -91,6 +93,41 @@ static void show(struct wl_client *c)
 {
 	pk_wl_show(S.wl, c);
 	pk_surface_set_visible(&S.comp, PK_SURF_APP, c != NULL);
+}
+
+/* ---- falsk pkspelare ---- */
+
+static int fake = -1;
+static char fake_last[65536]; /* senaste kommandot */
+static int fake_cmds;
+
+#define IDLE_STATE "{\"index\":-1,\"count\":0,\"paused\":false,\"duration\":0,\"position\":0,\"volume\":100}"
+
+static void fake_send(const char *msg)
+{
+	send(fake, msg, strlen(msg), MSG_NOSIGNAL);
+}
+
+static void on_fake(void *data, int fd, short revents)
+{
+	(void)data, (void)revents;
+	ssize_t n = recv(fd, fake_last, sizeof(fake_last) - 1, MSG_DONTWAIT);
+	if (n <= 0)
+		return;
+	fake_last[n] = 0;
+	fake_cmds++;
+	fake_send(!strcmp(fake_last, "subscribe") || !strcmp(fake_last, "state") ? IDLE_STATE : "ok");
+}
+
+/* Ett tillstånd: spår 0 "01 Ton" ur Album 0, 100 s långt. */
+static void fake_playing(double pos, bool paused)
+{
+	char msg[512];
+	snprintf(msg, sizeof(msg),
+		 "{\"index\":0,\"count\":1,\"paused\":%s,\"duration\":100,\"position\":%.3f,\"volume\":100,"
+		 "\"title\":\"01 Ton\",\"sub\":\"\",\"src\":\"local\",\"media_title\":null,\"artist\":\"Artisten\"}",
+		 paused ? "true" : "false", pos);
+	fake_send(msg);
 }
 
 static long now_ms(void)
@@ -189,11 +226,10 @@ int main(int argc, char **argv)
 		snprintf(p, sizeof(p), "%s/Album %d", musik, i);
 		mkdir(p, 0755);
 	}
-	if (getenv("MUSIK_MP3") && *getenv("MUSIK_MP3")) {
-		snprintf(p, sizeof(p), "%s/Album 0/01 Ton.mp3", musik);
-		if (symlink(getenv("MUSIK_MP3"), p))
-			return 2;
-	}
+	snprintf(p, sizeof(p), "%s/Album 0/01 Ton.mp3", musik); /* den falska spelaren läser den inte */
+	FILE *mp3 = fopen(p, "w");
+	if (mp3)
+		fclose(mp3);
 	snprintf(conf, sizeof(conf), "%s/musik.conf", tmp);
 	FILE *f = fopen(conf, "w");
 	fchmod(fileno(f), 0600);
@@ -225,22 +261,36 @@ int main(int argc, char **argv)
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) || !(wc = pk_wl_add_client_fd(S.wl, sv[0])))
 		return 2;
 	pk_wl_show(S.wl, wc); /* som skalet när appen startas: den visas i appytan */
+	int pv[2];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pv))
+		return 2;
+	fake = pv[0];
+	pk_loop_add(&S.loop, fake, on_fake, NULL);
+	char nosock[300];
+	snprintf(nosock, sizeof(nosock), "%s/ingen-pkspelare", tmp);
 	pid_t pid = fork();
 	if (pid == 0) {
-		char fd[16];
+		char fd[16], pfd[16];
 		snprintf(fd, sizeof(fd), "%d", sv[1]);
+		snprintf(pfd, sizeof(pfd), "%d", pv[1]);
 		fcntl(sv[1], F_SETFD, 0);
+		fcntl(pv[1], F_SETFD, 0);
 		setenv("WAYLAND_SOCKET", fd, 1);
+		setenv("PKSPELARE_SOCKET", pfd, 1);
 		int err = open(errlog, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
 		if (err >= 0)
 			dup2(err, 2);
-		execl(bin, bin, "--conf", conf, "--font", FONT, "--ao", "null", (char *)NULL);
+		/* Ingen riktig pkspelare: startas inte, och socketen finns inte. */
+		execl(bin, bin, "--conf", conf, "--font", FONT, "--socket", nosock, "--spelare", "", (char *)NULL);
 		_exit(127);
 	}
 	close(sv[1]);
+	close(pv[1]);
 
 	PUMP_UNTIL(pk_wl_mapped(S.wl), 5000);
 	CHECK(pk_wl_mapped(S.wl));
+	PUMP_UNTIL(fake_cmds > 0, 2000);
+	CHECK(!strcmp(fake_last, "subscribe")); /* det första pkmusik säger */
 	pump(200);
 	int head = mm_y(11), row = mm_y(11);
 	/* Rubrikrad, lista, spelare i sina färger. */
@@ -320,51 +370,71 @@ int main(int argc, char **argv)
 		pump(300);
 	}
 
-	const char *mp3 = getenv("MUSIK_MP3");
-	if (mp3 && *mp3) {
-		/* Album 0 → spåret → spela. Sedan en bild per sekund (tidslinjen), inte fler. */
-		tap(200, head + row / 2);
-		pump(300);
-		c0 = S.commits;
-		tap(200, head + row / 2);
-		PUMP_UNTIL(px(app.w / 2, app.y + app.h - mm_y(MU_CTRL_MM) / 2) == 0x4fc3f7, 3000);
-		pump(500);
-		c0 = S.commits;
-		pump(3000);
-		int n = S.commits - c0;
-		printf("pkmusik under uppspelning: %d bilder på 3 s, RSS %ld kB\n", n, rss_kb(pid));
-		CHECK(n >= 2 && n <= 4);
-		pk_fb_write_ppm(pk_display_front(S.disp), "wl_spelar.ppm");
-		/* Dold medan den spelar: tidslinjens bilder hålls av servern (bufferten upptagen).
-		 * Tillbaka: hela fönstret ritas när bufferten släpps, inom 2 flippar. */
-		show(NULL);
-		pump(2500);
-		show(wc);
-		int f1 = S.flips;
-		PUMP_UNTIL(S.flips >= f1 + 2, 2000);
-		CHECK(px(app.w / 2 - mm_x(1.2), app.y + app.h - mm_y(MU_CTRL_MM) / 2) == 0x4fc3f7); /* paus: vänstra strecket */
-		CHECK(px(SCREEN_W - 5, app.y + 5) == 0x262626);
-		pk_fb_write_ppm(pk_display_front(S.disp), "wl_spelar_tillbaka.ppm");
-		/* Paus: timern stannar. */
-		tap(app.w / 2, app.h - mm_y(MU_CTRL_MM) / 2);
-		pump(500);
-		c0 = S.commits;
-		pump(1500);
-		CHECK(S.commits == c0);
-		tap(mm_x(8), mm_y(5));
-		pump(300);
+	/* Album 0 → spåret: play med hela albumet till pkspelare. Raden visar spåret direkt. */
+	tap(200, head + row / 2);
+	pump(300);
+	tap(200, head + row / 2);
+	PUMP_UNTIL(!strncmp(fake_last, "play [", 6), 2000);
+	CHECK(!strncmp(fake_last, "play [", 6));
+	CHECK(strstr(fake_last, "/Album 0/01 Ton.mp3\",\"src\":\"local\"}] 0") != NULL);
+	/* Positionen kommer från pkspelare: en bild per tillstånd, inga egna. */
+	fake_playing(0, false);
+	PUMP_UNTIL(px(app.w / 2, app.y + app.h - mm_y(MU_CTRL_MM) / 2) == 0x4fc3f7, 3000);
+	pump(300);
+	c0 = S.commits;
+	for (int sec = 1; sec <= 3; sec++) {
+		fake_playing(sec, false);
+		pump(1000);
 	}
+	int n = S.commits - c0;
+	printf("pkmusik under uppspelning: %d bilder på 3 tillstånd, RSS %ld kB\n", n, rss_kb(pid));
+	CHECK(n == 3);
+	pk_fb_write_ppm(pk_display_front(S.disp), "wl_spelar.ppm");
+	c0 = S.commits;
+	pump(1500);
+	CHECK(S.commits == c0); /* inget nytt tillstånd: ingen ny bild */
+	/* Dold medan den spelar; tillbaka: hela fönstret ritas, inom 2 flippar. */
+	show(NULL);
+	fake_playing(4, false);
+	pump(1000);
+	show(wc);
+	int f1 = S.flips;
+	PUMP_UNTIL(S.flips >= f1 + 2, 2000);
+	CHECK(px(app.w / 2 - mm_x(1.2), app.y + app.h - mm_y(MU_CTRL_MM) / 2) == 0x4fc3f7); /* paus: vänstra strecket */
+	CHECK(px(SCREEN_W - 5, app.y + 5) == 0x262626);
+	pk_fb_write_ppm(pk_display_front(S.disp), "wl_spelar_tillbaka.ppm");
+	/* Spela/paus och tidslinjen blir kommandon; tidslinjen i sekunder ur längden. */
+	tap(app.w / 2, app.h - mm_y(MU_CTRL_MM) / 2);
+	PUMP_UNTIL(!strcmp(fake_last, "toggle"), 1000);
+	CHECK(!strcmp(fake_last, "toggle"));
+	tap(app.w / 2, app.h - mm_y(MU_CTRL_MM) - mm_y(10) - mm_y(3));
+	PUMP_UNTIL(!strncmp(fake_last, "seek ", 5), 1000);
+	double sec = -1;
+	CHECK(sscanf(fake_last, "seek %lf", &sec) == 1 && sec > 45 && sec < 55);
+	fake_playing(4, true);
+	pump(300);
+	c0 = S.commits;
+	pump(1500);
+	CHECK(S.commits == c0);
+	tap(mm_x(8), mm_y(5));
+	pump(300);
 
 	/* Tillbaka: samma bild som från början. */
 	tap(mm_x(8), mm_y(5));
 	pump(300);
 	CHECK(sum(0, head + 3 * row) == sources);
 
-	/* Radio mot en port som vägrar (riktig mpv, ao=null): felet syns på spelarens rad, står
-	 * där i MU_ERROR_HOLD_S och loggas utan adress. */
+	/* Radio, och kanalen går inte att öppna: pkspelare rapporterar felet med kanalens namn.
+	 * Felet syns på spelarens rad, står där i MU_ERROR_HOLD_S och loggas utan adress. */
+	fake_send(IDLE_STATE);
+	pump(300);
 	tap(200, head + 2 * row + row / 2);
 	pump(300);
 	tap(200, head + row / 2);
+	PUMP_UNTIL(!strncmp(fake_last, "play [", 6), 2000);
+	CHECK(strstr(fake_last, "\"url\":\"http://127.0.0.1:9/p1\",\"src\":\"radio\"") != NULL);
+	fake_send("{\"index\":-1,\"count\":1,\"paused\":false,\"duration\":0,\"position\":0,\"volume\":100,"
+		  "\"error\":\"loading failed\",\"error_title\":\"P1\"}");
 	char log[4096] = "";
 	for (long end = now_ms() + 5000; !strstr(log, "kunde inte spela") && now_ms() < end;) {
 		pump(100);
@@ -387,6 +457,14 @@ int main(int argc, char **argv)
 	tap(mm_x(8), mm_y(5));
 	pump(300);
 	CHECK(sum(0, head + 3 * row) == sources);
+
+	/* pkspelare försvinner: raden säger att spelaren inte svarar, appen lever vidare. */
+	pk_loop_remove(&S.loop, fake);
+	close(fake);
+	PUMP_UNTIL(sum(info_y, info_h) != idle_info, 2000);
+	CHECK(sum(info_y, info_h) != idle_info);
+	pk_fb_write_ppm(pk_display_front(S.disp), "wl_ingen_spelare.ppm");
+	pump(2500); /* omförsök (socketen finns inte): ingen krasch */
 
 	kill(pid, SIGTERM);
 	int st;

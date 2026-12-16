@@ -50,7 +50,7 @@ static void show_tracks(struct mu_app *a, const char *status)
 
 int mu_app_init(struct mu_app *a, const struct mu_conf *conf, struct mu_ui *ui, struct mu_ops ops)
 {
-	*a = (struct mu_app){ .conf = conf, .ui = ui, .ops = ops, .qpos = -1 };
+	*a = (struct mu_app){ .conf = conf, .ui = ui, .ops = ops };
 	char radio[64];
 	snprintf(radio, sizeof(radio), "%d kanaler", conf->radio.n);
 	if (mu_list_add(&a->sources, "Jellyfin",
@@ -66,7 +66,6 @@ void mu_app_finish(struct mu_app *a)
 	mu_list_clear(&a->sources);
 	mu_list_clear(&a->albums);
 	mu_list_clear(&a->tracks);
-	mu_list_clear(&a->queue);
 }
 
 void mu_app_show(struct mu_app *a)
@@ -146,37 +145,32 @@ static void back(struct mu_app *a)
 	}
 }
 
+static const char *const src_names[] = { [MU_SRC_JELLYFIN] = "jellyfin", [MU_SRC_LOCAL] = "local", [MU_SRC_RADIO] = "radio" };
+
 static void play(struct mu_app *a, int start)
 {
 	const struct mu_list *l = a->src == MU_SRC_RADIO ? &a->conf->radio : &a->tracks;
-	char **urls = calloc(l->n, sizeof(*urls));
-	if (!urls)
-		return;
-	mu_list_clear(&a->queue);
+	struct mu_playlist pl = { 0 };
 	int ok = 1;
 	for (int i = 0; i < l->n && ok; i++) {
-		urls[i] = a->src == MU_SRC_JELLYFIN ? mu_jf_stream_url(a->conf, l->v[i].id) : strdup(l->v[i].id);
-		ok = urls[i] && !mu_list_add(&a->queue, l->v[i].title, l->v[i].sub, "");
+		char *url = a->src == MU_SRC_JELLYFIN ? mu_jf_stream_url(a->conf, l->v[i].id) : strdup(l->v[i].id);
+		ok = url && !mu_playlist_add(&pl, l->v[i].title, l->v[i].sub, url, src_names[a->src]);
+		free(url);
 	}
 	if (ok) {
-		a->queue_radio = a->src == MU_SRC_RADIO;
 		a->error_shown = false;
-		if (a->ops.play(a->ops.data, urls, l->n, start)) {
-			/* Ingen uppspelning: spelaren förblir inaktiv (och sekundtimern stilla). */
-			a->qpos = -1;
-			mu_list_clear(&a->queue);
+		if (a->ops.play(a->ops.data, &pl, start)) {
+			/* Ingen uppspelning: spelaren förblir inaktiv. */
 			mu_ui_set_state(a->ui, false, false, 0);
-			set_now(a, MU_CANT_PLAY, "libmpv saknas eller startar inte");
+			set_now(a, MU_CANT_PLAY, "spelaren svarar inte");
 		} else {
-			a->qpos = start;
-			set_now(a, a->queue.v[start].title, a->queue.v[start].sub);
+			/* Det pkspelare rapporterar kommer strax; tills dess raden ur listan. */
+			set_now(a, l->v[start].title, l->v[start].sub);
 			mu_ui_set_state(a->ui, true, false, 0);
 			mu_ui_set_pos(a->ui, 0);
 		}
 	}
-	for (int i = 0; i < l->n; i++)
-		free(urls[i]);
-	free(urls);
+	mu_playlist_clear(&pl);
 }
 
 void mu_app_tap(struct mu_app *a, int x, int y)
@@ -226,36 +220,40 @@ void mu_app_fetched(struct mu_app *a, unsigned gen, const char *body, size_t len
 		show_tracks(a, st);
 }
 
-static void show_error(struct mu_app *a, const struct mu_now *now)
+static void show_error(struct mu_app *a, const struct mu_state *s)
 {
-	const char *what = now->error_pos >= 0 && now->error_pos < a->queue.n ? a->queue.v[now->error_pos].title : "";
+	const char *what = s->error_title ? s->error_title : "";
 	/* Bara namnet ur listan på stderr, aldrig adressen: Jellyfins innehåller nyckeln. */
-	fprintf(stderr, "pkmusik: kunde inte spela \"%s\": %s\n", what, now->error);
+	fprintf(stderr, "pkmusik: kunde inte spela \"%s\": %s\n", what, s->error);
 	char title[256];
-	snprintf(title, sizeof(title), MU_ERROR_PREFIX "%s", now->error);
+	snprintf(title, sizeof(title), MU_ERROR_PREFIX "%s", s->error);
 	a->error_shown = true;
 	mu_ui_set_now(a->ui, title, what);
 }
 
-void mu_app_player(struct mu_app *a, const struct mu_now *now)
+void mu_app_player(struct mu_app *a, const struct mu_state *s)
 {
-	if (now->error)
-		show_error(a, now);
-	if (now->idle || now->pos < 0 || now->pos >= a->queue.n) {
-		a->qpos = -1;
+	if (s->error)
+		show_error(a, s);
+	if (s->index < 0 || !s->title) {
 		set_now(a, "", "");
 		mu_ui_set_state(a->ui, false, false, 0);
 		return;
 	}
-	a->qpos = now->pos;
-	const struct mu_item *it = &a->queue.v[now->pos];
-	const char *sub = it->sub;
-	if (!sub[0])
-		sub = a->queue_radio ? now->media_title : now->artist;
-	if (sub && !strcmp(sub, it->title))
+	const char *sub = s->sub;
+	if (!sub || !sub[0])
+		sub = s->src && !strcmp(s->src, "radio") ? s->media_title : s->artist;
+	if (sub && !strcmp(sub, s->title))
 		sub = NULL;
-	set_now(a, it->title, sub);
-	mu_ui_set_state(a->ui, true, now->paused, now->dur);
+	set_now(a, s->title, sub);
+	mu_ui_set_state(a->ui, true, s->paused, s->dur);
+}
+
+void mu_app_lost(struct mu_app *a)
+{
+	a->error_shown = false;
+	set_now(a, MU_NO_PLAYER, "");
+	mu_ui_set_state(a->ui, false, false, 0);
 }
 
 bool mu_app_error_shown(const struct mu_app *a)

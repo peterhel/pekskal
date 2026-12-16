@@ -8,7 +8,18 @@
 
 #include <stdbool.h>
 
-#include "app.h"
+/* Det mpv rapporterar. */
+struct mu_now {
+	int pos; /* index i spellistan, -1 = inget */
+	bool idle, paused;
+	double dur;
+	const char *media_title; /* NULL om okänd; för radio är det låtens namn ur strömmen */
+	const char *artist;
+	/* Ett spår kunde inte spelas (mpv:s END_FILE med fel): felet som text och spårets index.
+	 * Bara i den rapport där det hände, annars NULL. */
+	const char *error;
+	int error_pos;
+};
 
 struct mu_player;
 
