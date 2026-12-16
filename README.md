@@ -135,7 +135,7 @@ pkspelare är en egen tjänst och spelar vidare.
 
 ### Ljudet hänger sig
 
-Plattans ljudprocessor (SOF-DSP:n, `snd_sof_acpi_intel_byt`) kan hänga sig mitt i uppspelning:
+Plattans ljudprocessor (SOF-DSP:n) kan hänga sig mitt i uppspelning:
 pcm:en står som `RUNNING` i `/proc/asound/cardN/pcm0p/sub0/status`, men `hw_ptr` rör sig inte, en
 ton loopar och volymen verkar inte. Skalet läser status-filerna var sekund medan någon pcm för
 uppspelning är öppen (att en öppnas syns med inotify på `/dev/snd`; i vila läses inget). Står en
@@ -147,7 +147,11 @@ Startar om ljudet …', bara om skärmen är på) och ljudet startas om. Starta 
 2. de som fortfarande håller `/dev/snd/pcm*` och som skalet får röra (appar det startat, hela
    deras grupp, och pkspelare; aldrig skalet själv, andra loggas) får SIGTERM efter 0,5 s och
    SIGKILL efter ytterligare 1 s;
-3. `modprobe -r snd_sof_acpi_intel_byt`, `modprobe snd_sof_acpi_intel_byt`;
+3. `modprobe -r MODUL`, `modprobe MODUL`. MODUL är ljudprocessorns drivrutin: `--audio-module
+   NAMN`, annars härledd ur sysfs (kortets enhet `/sys/class/sound/cardN/device` är
+   maskindrivrutinens, och dess förälder är ljudprocessorn: förälderns `driver/module`, t.ex.
+   `snd_sof_acpi_intel_byt` eller det äldre SST-lagrets `snd_intel_sst_acpi`), annars
+   `snd_sof_acpi_intel_byt`. Vilken det blev loggas vid start;
 4. skalet väntar på kortet (högst 10 s), kör `alsactl restore` och öppnar mixern, volymknapparna
    och hörlursuttaget igen.
 
