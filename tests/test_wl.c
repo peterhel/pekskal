@@ -1863,6 +1863,24 @@ static void tap_tile(int i)
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
 }
 
+/* Mitten av zonen r i raden över den liggande appen, på skärmen. */
+static void tap_bar(struct pk_rect r)
+{
+	const struct pk_surface *s = &S.comp.surf[PK_SURF_BAR];
+	tap_at(s->rect.x + s->rect.w - 1 - (r.y + r.h / 2), s->rect.y + r.x + r.w / 2);
+}
+
+/* Hem: textraden, eller för en liggande app Windows-knappen och '< Hem' i raden. */
+static void tap_home(void)
+{
+	if (S.app.cur >= 0 && S.comp.surf[PK_SURF_APP].rot) {
+		CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+		tap_bar(S.app.bar.home);
+		return;
+	}
+	tap_at(pk_ui_app_area(&S.ui).x + 10, S.ui.home.line.y + 5);
+}
+
 /*
  * Tre appar ur en applista, samtidigt: rutorna startar dem, byte mellan dem visar rätt bild och
  * flyttar tangentbordet (leave/enter), × stänger: en som lyder close avslutar, en som struntar i
@@ -2036,38 +2054,53 @@ static void test_apps(void)
 		unlink(rep[i]);
 }
 
-/* En app med '|landscape' i listan: liggande från textraden till nederkanten, utan tangentbord;
- * Hem ger tangentbordet och den stående appytan tillbaka. */
+/*
+ * En app med '|landscape' i listan: liggande över hela skärmen (configure 1280x800), utan textrad
+ * och tangentbord. Windows-knappen visar raden i 4 s (falsk klocka via pk_app_tick); Esc och Meny
+ * i raden blir Esc och Ctrl+F5 i appen, pek på raden går inte till appen, ett andra tryck medan
+ * raden syns = Hem. En stående app: Windows-knappen = Hem direkt; på hemmet: inget. Själva
+ * tangenten når aldrig appen.
+ */
 static void test_apps_landscape(void)
 {
 	if (app_rig_open())
 		return;
-	char cwd[256], rep[128], conf[512];
+	char cwd[256], rep[128], rep2[128], conf[1024];
 	if (!getcwd(cwd, sizeof(cwd)))
 		strcpy(cwd, ".");
 	snprintf(rep, sizeof(rep), "%s/app-land.txt", rundir);
-	snprintf(conf, sizeof(conf), "Spel|exec %s/launch_client -c 00ff00 %s|landscape\n", cwd, rep);
+	snprintf(rep2, sizeof(rep2), "%s/app-stand.txt", rundir);
+	snprintf(conf, sizeof(conf), "Spel|exec %s/launch_client -i -c 00ff00 %s|landscape\nStå|exec %s/launch_client -i -c 0000ff %s\n",
+		 cwd, rep, cwd, rep2);
 	struct pk_applist l = { .n = 0 };
-	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
 	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
-	CHECK(S.app.e[0].landscape);
+	CHECK(S.app.e[0].landscape && !S.app.e[1].landscape);
 	pump(NULL, NULL);
 	struct pk_rect area = pk_ui_app_area(&S.ui), kbd = S.ui.kbd.rect;
-	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP], *bar = &S.comp.surf[PK_SURF_BAR];
+
+	/* På hemmet gör Windows-knappen inget. */
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_NONE);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(!bar->visible);
 
 	tap_tile(0);
 	RUN_UNTIL(S.app.cur == 0, 3000);
 	CHECK_EQ(S.app.cur, 0);
-	RUN_UNTIL(screen_px(10, SCREEN_H - 1) == 0x00ff00, 1000);
+	RUN_UNTIL(screen_px(10, SCREEN_H - 1) == 0x00ff00 && screen_px(10, 1) == 0x00ff00, 1000);
 	CHECK(app->rot && app->visible);
-	CHECK_EQ(app->rect.y, area.y);
-	CHECK_EQ(app->rect.y + app->rect.h, SCREEN_H);
-	CHECK_EQ(app->fb.w, SCREEN_H - area.y);
+	CHECK(app->rect.x == 0 && app->rect.y == 0 && app->rect.w == SCREEN_W && app->rect.h == SCREEN_H);
+	CHECK_EQ(app->fb.w, SCREEN_H);
 	CHECK_EQ(app->fb.h, SCREEN_W);
+	RUN_UNTIL(count_lines(rep, "configure 1280 800") > 0, 1000);
+	CHECK(count_lines(rep, "configure 1280 800") > 0);
 	CHECK(!S.comp.surf[PK_SURF_KBD].visible);
-	/* Där tangentbordet låg syns appen, och ett tryck där går till appen, inte till en tangent. */
+	CHECK(!bar->visible);
+	/* Där textraden och tangentbordet låg syns appen, och tryck där går till appen. */
 	CHECK_EQ(screen_px(10, SCREEN_H - 1), 0x00ff00);
-	CHECK_EQ(screen_px(SCREEN_W - 10, area.y + 10), 0x00ff00);
+	CHECK_EQ(screen_px(10, S.ui.home.line.y + 5), 0x00ff00);
+	CHECK_EQ(screen_px(SCREEN_W - 10, S.ui.home.line.y + 5), 0x00ff00);
 	char text0[sizeof(S.ui.home.text)];
 	memcpy(text0, S.ui.home.text, sizeof(text0));
 	int k = pk_kbd_find(&S.ui.kbd, "a");
@@ -2078,32 +2111,118 @@ static void test_apps_landscape(void)
 		tap_at(z.x + z.w / 2, z.y + z.h / 2);
 	}
 	CHECK(!memcmp(text0, S.ui.home.text, sizeof(text0)));
+	char want[64];
+	snprintf(want, sizeof(want), "touch %d %d", S.ui.home.line.y + 5, SCREEN_W - 1 - 10);
+	tap_at(10, S.ui.home.line.y + 5); /* där '< Hem' låg: appens */
+	RUN_UNTIL(count_lines(rep, want) == 1, 1000);
+	CHECK_EQ(count_lines(rep, want), 1);
+	CHECK_EQ(S.app.cur, 0);
 	CHECK_EQ(count_lines(rep, "key"), 0);
 
-	/* Hem: tangentbordet tillbaka, appytan stående och dold. */
-	tap_at(area.x + 10, S.ui.home.line.y + 5);
+	/* Windows-knappen: raden syns överst (högra långsidan), appen visas fortfarande. */
+	uint64_t t0 = pk_now_us();
+	CHECK_EQ(pk_app_meta(&S.app, t0), PK_APP_META_BAR);
+	CHECK(bar->visible && bar->rot);
+	CHECK_EQ(bar->rect.x + bar->rect.w, SCREEN_W);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(pk_app_deadline(&S.app), t0 + PK_BAR_SHOW_US);
+	pump(NULL, NULL);
+	CHECK_EQ(screen_px(SCREEN_W - 2, SCREEN_H / 2), 0xf4f4f0);
+	CHECK_EQ(screen_px(SCREEN_W - bar->rect.w - 2, SCREEN_H / 2), 0x00ff00);
+	/* Tiden går ut: gömd, appen syns där raden låg. */
+	pk_app_tick(&S.app, t0 + PK_BAR_SHOW_US - 1);
+	CHECK(bar->visible);
+	pk_app_tick(&S.app, t0 + PK_BAR_SHOW_US);
+	CHECK(!bar->visible);
+	CHECK_EQ(pk_app_deadline(&S.app), 0);
+	CHECK_EQ(S.app.cur, 0);
+	RUN_UNTIL(screen_px(SCREEN_W - 2, SCREEN_H / 2) == 0x00ff00, 1000);
+	CHECK_EQ(screen_px(SCREEN_W - 2, SCREEN_H / 2), 0x00ff00);
+
+	/* Raden igen: Esc och Meny blir tangenter i appen, raden står kvar; pek på raden (namnet)
+	 * går inte till appen. */
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	tap_bar(S.app.bar.esc);
+	RUN_UNTIL(count_lines(rep, "keycode 1 mods 0") == 1, 1000);
+	CHECK_EQ(count_lines(rep, "keycode 1 mods 0"), 1); /* KEY_ESC */
+	tap_bar(S.app.bar.menu);
+	snprintf(want, sizeof(want), "keycode %d mods %u", KEY_F5, PK_MOD_CTRL);
+	RUN_UNTIL(count_lines(rep, want) == 1, 1000);
+	CHECK_EQ(count_lines(rep, want), 1);
+	CHECK(bar->visible);
+	CHECK_EQ(S.app.cur, 0);
+	int before = count_lines(rep, "key");
+	FILE *f = fopen(rep, "r");
+	long size0 = 0;
+	if (f) {
+		fseek(f, 0, SEEK_END);
+		size0 = ftell(f);
+		fclose(f);
+	}
+	tap_bar(S.app.bar.name);
+	pump(NULL, NULL);
+	pump(NULL, NULL);
+	f = fopen(rep, "r");
+	long size1 = -1;
+	if (f) {
+		fseek(f, 0, SEEK_END);
+		size1 = ftell(f);
+		fclose(f);
+	}
+	CHECK_EQ(size1, size0); /* inget nytt i appen */
+	CHECK_EQ(count_lines(rep, "key"), before);
+	CHECK(bar->visible);
+
+	/* Andra trycket medan raden syns: Hem. */
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_HOME);
 	CHECK_EQ(S.app.cur, -1);
+	CHECK(!bar->visible);
 	CHECK(S.comp.surf[PK_SURF_KBD].visible);
 	CHECK(!app->rot && !app->visible);
 	CHECK(pk_rect_contains(app->rect, area) && pk_rect_contains(area, app->rect));
 	pump(NULL, NULL);
 	CHECK(screen_px(10, SCREEN_H - 1) != 0x00ff00);
 
-	/* Rutan visar den liggande igen. */
+	/* Rutan visar den liggande igen, utan rad; '< Hem' i raden går också Hem. */
 	tap_tile(0);
 	CHECK_EQ(S.app.cur, 0);
-	CHECK(app->rot && !S.comp.surf[PK_SURF_KBD].visible);
+	CHECK(app->rot && !S.comp.surf[PK_SURF_KBD].visible && !bar->visible);
 	RUN_UNTIL(screen_px(10, SCREEN_H - 1) == 0x00ff00, 1000);
 	CHECK_EQ(screen_px(10, SCREEN_H - 1), 0x00ff00);
+	tap_home();
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(!bar->visible);
 
+	/* En stående app: Windows-knappen = Hem direkt, ingen rad. */
+	tap_tile(1);
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(!app->rot);
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_HOME);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(!bar->visible);
+	CHECK_EQ(count_lines(rep2, "key"), 0);
+
+	/* × i raden stänger den liggande. */
 	S.app.close_ms = 200;
 	S.app.term_ms = 200;
-	pk_app_close(&S.app, 0);
-	RUN_UNTIL(!S.app.e[0].pid, 2000);
-	CHECK_EQ(S.app.e[0].pid, 0);
+	tap_tile(0);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	tap_bar(S.app.bar.close);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(!bar->visible);
+	RUN_UNTIL(count_lines(rep, "close") == 1, 1000);
+	CHECK_EQ(count_lines(rep, "close"), 1);
+	/* Själva Windows-tangenten kom aldrig till appen: bara Esc och Ctrl+F5. */
+	CHECK_EQ(count_lines(rep, "key"), 2);
+	pk_app_close(&S.app, 1);
+	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[1].pid, 2000);
+	CHECK(!S.app.e[0].pid && !S.app.e[1].pid);
 	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
 	app_rig_close();
 	unlink(rep);
+	unlink(rep2);
 }
 
 /* En app med '|ljud' får pkspelare att släppa ljudet när den startas: 'release' på audio_sock (här en
@@ -2209,20 +2328,20 @@ static void show_app(int i)
 }
 
 /*
- * App i visas, helt: cur, textraden, läget (liggande: vriden appyta till nederkanten, inget
+ * App i visas, helt: cur, textraden, läget (liggande: vriden appyta över hela skärmen, inget
  * tangentbord), bilden (det vita hörnet uppe till vänster i appens bild) och pek (vridet tillbaka
  * till appens koordinater).
  */
 static void check_shown(int i, const char *name, bool land, uint32_t color, const char *rep)
 {
 	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
-	struct pk_rect area = pk_ui_app_area(&S.ui);
+	struct pk_rect area = land ? (struct pk_rect){ 0, 0, SCREEN_W, SCREEN_H } : pk_ui_app_area(&S.ui);
 	CHECK_EQ(S.app.cur, i);
 	CHECK(S.ui.home.app_shown && !strcmp(S.ui.home.app_name, name));
 	CHECK(app->visible);
 	CHECK_EQ(app->rot, land);
 	CHECK_EQ(S.comp.surf[PK_SURF_KBD].visible, !land);
-	CHECK_EQ(app->rect.y + app->rect.h, land ? SCREEN_H : area.y + area.h);
+	CHECK(pk_rect_contains(app->rect, area) && pk_rect_contains(area, app->rect));
 	/* Hörnet: uppe till vänster stående, uppe till höger liggande (vriden medurs). */
 	int mx = land ? area.x + area.w - 2 : area.x + 1, my = area.y + 1;
 	RUN_UNTIL(screen_px(mx, my) == 0xffffff && screen_px(area.x + 20, area.y + 20) == color, 1000);
@@ -2311,12 +2430,11 @@ static void test_apps_switch(void)
 	show_app(1);
 	SHOWN(1);
 	/* Hem → liggande och Hem → stående via rutorna. */
-	struct pk_rect area = pk_ui_app_area(&S.ui);
-	tap_at(area.x + 10, S.ui.home.line.y + 5);
+	tap_home();
 	check_home();
 	tap_tile(2);
 	SHOWN(2);
-	tap_at(area.x + 10, S.ui.home.line.y + 5);
+	tap_home();
 	check_home();
 	tap_tile(0);
 	SHOWN(0);

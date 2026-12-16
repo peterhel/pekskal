@@ -2,7 +2,8 @@
  * Appen som test_wl startar via app-rutorna. Skriver det den ärvde till RAPPORT (uid, öppna
  * fd:er, signalmask, WAYLAND_SOCKET, XDG_RUNTIME_DIR, nice, ioprio), ansluter via WAYLAND_SOCKET och visar ett
  * enfärgat fönster i den storlek configure säger; ritar om vid varje configure. Lägger sedan
- * till en rad i RAPPORT per händelse: enter, leave, key, close, 'touch X Y' (wl_touch down).
+ * till en rad i RAPPORT per händelse: enter, leave, key (och 'keycode K mods M'), close,
+ * 'touch X Y' (wl_touch down), 'configure B H'.
  *
  *   launch_client [-c RRGGBB] [-m] [-i] [-t] [-e] [RAPPORT]
  *   -c  färgen (2468ac)
@@ -35,6 +36,7 @@ static struct wl_buffer *buf;
 static struct xdg_surface *xs;
 static struct wl_display *dpy;
 static int cfg_w, cfg_h, configured, quit, ignore, fail, mark;
+static uint32_t mods; /* wl_keyboard.modifiers: depressed */
 static uint32_t color = 0xff2468ac;
 static FILE *rep;
 
@@ -78,10 +80,13 @@ static void report(void)
 
 static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t key, uint32_t state)
 {
-	(void)d, (void)k, (void)serial, (void)time, (void)key;
+	(void)d, (void)k, (void)serial, (void)time;
 	if (state != WL_KEYBOARD_KEY_STATE_PRESSED)
 		return;
 	event("key");
+	char line[64];
+	snprintf(line, sizeof(line), "keycode %u mods %u", key, mods);
+	event(line);
 	if (fail) {
 		/* Som en GL-app vars buffert servern inte tar: bortkopplad, men processen lever. */
 		xdg_surface_destroy(xs);
@@ -111,8 +116,15 @@ static void leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_sur
 	event("leave");
 }
 
+static void modifiers(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t dep, uint32_t lat, uint32_t lock,
+		      uint32_t group)
+{
+	(void)d, (void)k, (void)serial, (void)lat, (void)lock, (void)group;
+	mods = dep;
+}
+
 static const struct wl_keyboard_listener kbd_l = {
-	.keymap = keymap, .enter = enter, .leave = leave, .key = key, .modifiers = nop, .repeat_info = nop,
+	.keymap = keymap, .enter = enter, .leave = leave, .key = key, .modifiers = modifiers, .repeat_info = nop,
 };
 
 static void touch_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, struct wl_surface *s, int32_t id,
@@ -171,6 +183,9 @@ static void top_cfg(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struc
 	(void)d, (void)t, (void)st;
 	cfg_w = w;
 	cfg_h = h;
+	char line[64];
+	snprintf(line, sizeof(line), "configure %d %d", w, h);
+	event(line);
 }
 
 static void top_close(void *d, struct xdg_toplevel *t)
