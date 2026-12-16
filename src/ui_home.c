@@ -28,6 +28,8 @@ static void draw_line(struct pk_home *h)
 		w -= pk_font_advance(h->font, h->text_px, pk_utf8_next(&s));
 		start = s;
 	}
+	if (h->app_shown)
+		start = "< Hem";
 	int asc, desc;
 	pk_font_vmetrics(h->font, h->text_px, &asc, &desc);
 	int y = h->line.y + (h->line.h - (asc + desc)) / 2 + asc;
@@ -69,6 +71,14 @@ void pk_home_set_on_app(struct pk_home *h, pk_home_on_app cb, void *data)
 	h->app_data = data;
 }
 
+void pk_home_set_app_shown(struct pk_home *h, bool shown)
+{
+	if (h->app_shown == shown)
+		return;
+	h->app_shown = shown;
+	draw_line(h);
+}
+
 void pk_home_type(void *home, const char *utf8, uint32_t keysym)
 {
 	struct pk_home *h = home;
@@ -92,6 +102,11 @@ bool pk_home_touch(struct pk_home *h, const struct pk_touch_event *ev)
 {
 	if (ev->type != PK_TOUCH_DOWN)
 		return false;
+	if (h->app_shown && pk_rect_contains(h->line, (struct pk_rect){ ev->x, ev->y, 1, 1 })) {
+		if (h->on_app)
+			h->on_app(h->app_data, PK_HOME_HOME);
+		return true;
+	}
 	const struct pk_zone *z = pk_zones_hit(&h->zones, ev->x, ev->y);
 	if (!z)
 		return false;
