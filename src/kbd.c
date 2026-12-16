@@ -1,5 +1,6 @@
 #include "kbd.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "font.h"
@@ -108,6 +109,13 @@ int pk_kbd_init(struct pk_kbd *k, struct pk_comp *comp, struct pk_font *font,
 	for (int s = 0; s < PK_TOUCH_SLOTS; s++)
 		k->pressed[s] = -1;
 	double top = m->h_mm - PK_KBD_H_MM, unit = (double)m->w_mm / PK_KBD_COLS;
+	if (unit < PK_ZONE_MIN_MM || top < 0) {
+		fprintf(stderr,
+			"pekskal: panelen %dx%d mm är för liten för tangentbordet (minst %.0f mm bred, "
+			"%.0f mm hög); ange rätt storlek med --mm BREDDxHÖJD\n",
+			m->w_mm, m->h_mm, PK_KBD_COLS * PK_ZONE_MIN_MM, PK_KBD_H_MM);
+		return -1;
+	}
 	k->rect = pk_mm_rect(m, 0, top, m->w_mm, PK_KBD_H_MM);
 	k->label_px = pk_mm_to_px_y(m, LABEL_MM);
 	for (int r = 0; r < PK_KBD_ROWS; r++) {

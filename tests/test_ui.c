@@ -171,10 +171,25 @@ static void check_layout(int w_mm, int h_mm)
 	pk_comp_finish(&c);
 }
 
+static void check_too_small(int w_mm, int h_mm)
+{
+	struct pk_metrics m = { 800, 1280, w_mm, h_mm };
+	struct pk_comp c;
+	pk_comp_init(&c, m.w_px, m.h_px);
+	struct pk_ui ui;
+	CHECK_EQ(pk_ui_init(&ui, &c, &m, FONT), -1); /* och ett meddelande om --mm på stderr */
+	pk_ui_finish(&ui);
+	pk_comp_finish(&c);
+}
+
 static void test_layout(void)
 {
 	check_layout(107, 172); /* plattan */
 	check_layout(94, 151);  /* standard */
+	check_layout(88, 78);   /* precis tillräckligt */
+	check_too_small(87, 151);
+	check_too_small(94, 39);
+	check_too_small(94, 70);
 }
 
 /* Mottagare som ersätter hemmet (så som steg 3 gör). */

@@ -1,5 +1,6 @@
 #include "ui_home.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "font.h"
@@ -46,7 +47,7 @@ int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 	for (int i = 0; i < PK_HOME_APPS; i++) {
 		double x = MARGIN_MM + i * (TILE_MM + MARGIN_MM), y = LINE_H_MM + MARGIN_MM;
 		if (pk_zones_add(&h->zones, m, i, x, y, TILE_MM, TILE_MM))
-			return -1;
+			return -1; /* går bara fel om listan är full */
 		h->tile[i] = h->zones.z[i].px;
 	}
 	if (pk_surface_alloc(comp, PK_SURF_BG, 0, 0, m->w_px, m->h_px))

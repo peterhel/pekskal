@@ -1,5 +1,6 @@
 #include "ui_shell.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "font.h"
@@ -15,6 +16,11 @@ int pk_ui_init(struct pk_ui *ui, struct pk_comp *comp, const struct pk_metrics *
 	if (pk_home_init(&ui->home, comp, ui->font, m) || pk_kbd_init(&ui->kbd, comp, ui->font, m))
 		return -1;
 	pk_kbd_set_on_key(&ui->kbd, pk_home_type, &ui->home);
+	if (!pk_rect_contains(pk_ui_app_area(ui), ui->home.tile[0])) {
+		fprintf(stderr, "pekskal: panelen %dx%d mm är för låg för hem och tangentbord; ange "
+				"rätt storlek med --mm BREDDxHÖJD\n", m->w_mm, m->h_mm);
+		return -1;
+	}
 	return 0;
 }
 
