@@ -1,0 +1,855 @@
+/*
+ * Värdtester för Wayland-servern: headless-skärm, servern och en testklient i samma process och
+ * tråd, pumpade i tur och ordning. Socketen ligger i en egen tillfällig XDG_RUNTIME_DIR.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <linux/input-event-codes.h>
+
+#include <wayland-server-core.h>
+
+#include "display_priv.h"
+#include "loop.h"
+#include "surface.h"
+#include "timelog.h"
+#include "wl_client.h"
+#include "wl_keymap.h"
+#include "ui_shell.h"
+#include "wl_app.h"
+#include "wl_server.h"
+
+static int failed, checks;
+
+#define CHECK(c)                                                                     \
+	do {                                                                         \
+		checks++;                                                            \
+		if (!(c)) {                                                          \
+			failed++;                                                    \
+			fprintf(stderr, "%s:%d: FEL: %s\n", __FILE__, __LINE__, #c); \
+		}                                                                    \
+	} while (0)
+
+#define CHECK_EQ(a, b)                                                                     \
+	do {                                                                               \
+		long long _a = (a), _b = (b);                                              \
+		checks++;                                                                  \
+		if (_a != _b) {                                                            \
+			failed++;                                                          \
+			fprintf(stderr, "%s:%d: FEL: %s = %lld, väntade %lld\n", __FILE__, \
+				__LINE__, #a, _a, _b);                                     \
+		}                                                                          \
+	} while (0)
+
+#define SCREEN_W 800
+#define SCREEN_H 1280
+/* Appen under en statusrad, tangentbordet över appens nedre del. */
+static const struct pk_rect app_rect = { 0, 40, 800, 840 };
+static const struct pk_rect kbd_rect = { 0, 600, 800, 280 };
+
+/* Skalet i miniatyr, som main kopplar det. */
+static struct srv {
+	struct pk_display *disp;
+	struct pk_comp comp;
+	struct pk_loop loop;
+	struct pk_wl *wl;
+	int flips, maps, unmaps;
+	/* Bara i test_integration: */
+	struct pk_ui ui;
+	struct pk_app app;
+	struct pk_timelog log;
+} S;
+
+#define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+static void srv_prepare(void *data)
+{
+	(void)data;
+	if (pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp)) {
+		pk_comp_paint(&S.comp, pk_display_back(S.disp));
+		pk_timelog_drawn(&S.log, pk_now_us());
+		pk_display_flip(S.disp);
+	}
+	pk_wl_flush(S.wl);
+}
+
+static void srv_flip(void *data, uint64_t t_us)
+{
+	(void)data;
+	S.flips++;
+	if (S.log.out)
+		pk_timelog_flip(&S.log, t_us);
+	pk_wl_flip_done(S.wl, t_us);
+}
+
+static void srv_wl(void *data, int fd, short revents)
+{
+	(void)data, (void)fd, (void)revents;
+	pk_wl_dispatch(S.wl);
+}
+
+static void srv_map(void *data, bool mapped)
+{
+	(void)data;
+	if (mapped)
+		S.maps++;
+	else
+		S.unmaps++;
+	pk_surface_set_visible(&S.comp, PK_SURF_APP, mapped);
+}
+
+static long rss_kb(void)
+{
+	FILE *f = fopen("/proc/self/status", "r");
+	char line[128];
+	long kb = -1;
+	while (f && fgets(line, sizeof(line), f))
+		if (sscanf(line, "VmRSS: %ld kB", &kb) == 1)
+			break;
+	if (f)
+		fclose(f);
+	return kb;
+}
+
+static char rundir[64];
+
+static void srv_start(void)
+{
+	S.disp = pk_display_open_headless(SCREEN_W, SCREEN_H);
+	pk_display_set_flip_cb(S.disp, srv_flip, NULL);
+	pk_comp_init(&S.comp, SCREEN_W, SCREEN_H);
+	pk_surface_alloc(&S.comp, PK_SURF_BG, 0, 0, SCREEN_W, SCREEN_H);
+	pk_surface_set_visible(&S.comp, PK_SURF_BG, true);
+	pk_surface_alloc(&S.comp, PK_SURF_APP, app_rect.x, app_rect.y, app_rect.w, app_rect.h);
+	pk_surface_alloc(&S.comp, PK_SURF_KBD, kbd_rect.x, kbd_rect.y, kbd_rect.w, kbd_rect.h);
+	long before = rss_kb();
+	S.wl = pk_wl_create(&S.comp, S.disp, 107, 172);
+	printf("rss: pk_wl_create +%ld kB\n", rss_kb() - before);
+	if (!S.wl)
+		return;
+	pk_wl_set_map_cb(S.wl, srv_map, NULL);
+	pk_loop_init(&S.loop);
+	pk_loop_set_prepare(&S.loop, srv_prepare, NULL);
+	pk_loop_add(&S.loop, pk_wl_fd(S.wl), srv_wl, NULL);
+}
+
+static void srv_stop(void)
+{
+	pk_wl_destroy(S.wl);
+	pk_comp_finish(&S.comp);
+	pk_display_close(S.disp);
+}
+
+/* Några varv klient → server → klient. Inget väntar: allt är icke-blockerande. */
+static void pump(struct tc *a, struct tc *b)
+{
+	for (int i = 0; i < 6; i++) {
+		if (a)
+			tc_flush(a);
+		if (b)
+			tc_flush(b);
+		pk_loop_once(&S.loop, 0);
+		if (a)
+			tc_read(a);
+		if (b)
+			tc_read(b);
+	}
+}
+
+/* Klient över socketpair: fungerar även i en sandlåda där socket i filsystemet är förbjudet. */
+static struct wl_client *last_client;
+
+static struct tc *connect_client_flags(struct tc_state *st, int flags)
+{
+	int sv[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv)) {
+		perror("socketpair");
+		return NULL;
+	}
+	if (!(last_client = pk_wl_add_client_fd(S.wl, sv[0]))) {
+		close(sv[1]);
+		return NULL;
+	}
+	return tc_connect_fd_flags(sv[1], st, flags);
+}
+
+static struct tc *connect_client(struct tc_state *st)
+{
+	return connect_client_flags(st, 0);
+}
+
+static uint32_t screen_px(int x, int y)
+{
+	return *pk_fb_at(pk_display_front(S.disp), x, y) & 0xffffff;
+}
+
+static void test_keymap_lookup(void)
+{
+	uint32_t code = 0, mods = 9;
+	CHECK(pk_keymap_lookup(pk_keysym_from_cp(0xe5), &code, &mods)); /* å */
+	CHECK_EQ(code, KEY_LEFTBRACE);
+	CHECK_EQ(mods, 0);
+	CHECK(pk_keymap_lookup(pk_keysym_from_cp(0xc4), &code, &mods)); /* Ä */
+	CHECK_EQ(code, KEY_APOSTROPHE);
+	CHECK_EQ(mods, PK_MOD_SHIFT);
+	CHECK(pk_keymap_lookup(pk_keysym_from_cp(0xf6), &code, &mods)); /* ö */
+	CHECK_EQ(code, KEY_SEMICOLON);
+	CHECK(pk_keymap_lookup(pk_keysym_from_cp('@'), &code, &mods));
+	CHECK_EQ(code, KEY_2);
+	CHECK_EQ(mods, PK_MOD_ALTGR);
+	CHECK(pk_keymap_lookup(pk_keysym_from_cp('\n'), &code, &mods));
+	CHECK_EQ(code, KEY_ENTER);
+	CHECK(pk_keymap_lookup(PK_KEYSYM_BACKSPACE, &code, &mods));
+	CHECK_EQ(code, KEY_BACKSPACE);
+	CHECK(!pk_keymap_lookup(pk_keysym_from_cp(0x263a), &code, &mods)); /* ☺ finns inte */
+
+	const char *s = "aå€☺";
+	CHECK_EQ(pk_utf8_next(&s), 'a');
+	CHECK_EQ(pk_utf8_next(&s), 0xe5);
+	CHECK_EQ(pk_utf8_next(&s), 0x20ac);
+	CHECK_EQ(pk_utf8_next(&s), 0x263a);
+	CHECK_EQ(pk_utf8_next(&s), 0);
+	const char *bad = "\xc3";
+	CHECK_EQ(pk_utf8_next(&bad), 0xfffd);
+
+	size_t len;
+	char *km = pk_keymap_string(&len);
+	CHECK(km && strlen(km) + 1 == len);
+	CHECK(km && strstr(km, "<AD11> = 34;"));
+	CHECK(km && strstr(km, "key <AD11> { type = \"TWO_LEVEL\", [ aring, Aring ] };"));
+	free(km);
+}
+
+static void test_client(void)
+{
+	struct tc_state st, st2;
+	pump(NULL, NULL); /* skalets första bild, så att RSS nedan bara är wayland */
+	long before = rss_kb();
+	struct tc *c = connect_client(&st);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	pump(c, NULL);
+	CHECK(st.globals);
+	CHECK_EQ(st.out_w_mm, 107);
+	CHECK_EQ(st.out_h_mm, 172);
+	CHECK_EQ(st.mode_w, SCREEN_W);
+	CHECK_EQ(st.mode_h, SCREEN_H);
+	CHECK(st.keymap_ok);
+	CHECK(st.keymap_size > 0);
+
+	/* Klient nummer två kopplas bort med ett fel; den första lever vidare. */
+	struct tc *c2 = connect_client(&st2);
+	CHECK(c2 != NULL);
+	if (c2) {
+		pump(c, c2);
+		CHECK(tc_error(c2) != 0);
+		CHECK(!st2.globals);
+		tc_disconnect(c2);
+	}
+	CHECK_EQ(tc_error(c), 0);
+
+	/* configure med appytans storlek. */
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	CHECK_EQ(st.configures, 1);
+	CHECK_EQ(st.cfg_w, app_rect.w);
+	CHECK_EQ(st.cfg_h, app_rect.h);
+	CHECK_EQ(st.enters, 1);
+	printf("rss: klient ansluten med toplevel, ingen buffert +%ld kB (server och klient)\n",
+	       rss_kb() - before);
+	before = rss_kb();
+
+	/* En fylld färg hamnar i appytan och på skärmen; frame-callback efter flippen. */
+	int flips = S.flips;
+	tc_draw(c, app_rect.w, app_rect.h, 0xff336699, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(S.maps, 1);
+	CHECK(pk_wl_mapped(S.wl));
+	CHECK_EQ(*pk_fb_at(pk_surface_fb(&S.comp, PK_SURF_APP), 5, 5) & 0xffffff, 0x336699);
+	CHECK_EQ(S.flips, flips + 1);
+	CHECK_EQ(screen_px(10, app_rect.y + 10), 0x336699);
+	CHECK_EQ(screen_px(799, app_rect.y + app_rect.h - 1), 0x336699);
+	CHECK_EQ(screen_px(10, app_rect.y - 1), 0); /* bakgrunden ovanför */
+	CHECK_EQ(st.frames_done, 1);
+	CHECK_EQ(st.releases, 1);
+	printf("rss: första bilden +%ld kB (appytans buffert rörs för första gången, "
+	       "klientens shm räknas också)\n",
+	       rss_kb() - before);
+
+	/* Bara det skadade kopieras. */
+	tc_draw(c, app_rect.w, app_rect.h, 0xffff0000, 100, 100, 20, 10);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(100, app_rect.y + 100), 0xff0000);
+	CHECK_EQ(screen_px(119, app_rect.y + 109), 0xff0000);
+	CHECK_EQ(screen_px(120, app_rect.y + 100), 0x336699);
+	CHECK_EQ(screen_px(5, app_rect.y + 5), 0x336699);
+	CHECK_EQ(st.frames_done, 2);
+
+	/* Med appytan dold skadas inget och ingen flip kommer; frame-callbacken kommer ändå,
+	 * men först efter en bildtid. */
+	pk_surface_set_visible(&S.comp, PK_SURF_APP, false);
+	pump(c, NULL);
+	flips = S.flips;
+	tc_draw(c, app_rect.w, app_rect.h, 0xff00ff00, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(S.flips, flips);
+	CHECK_EQ(st.releases, 3); /* bufferten släpps ändå direkt efter kopian */
+	usleep(25000);
+	pump(c, NULL);
+	CHECK_EQ(st.frames_done, 3);
+	CHECK_EQ(S.flips, flips);
+	pk_surface_set_visible(&S.comp, PK_SURF_APP, true);
+	pump(c, NULL);
+	CHECK_EQ(S.flips, flips + 1);
+	CHECK_EQ(st.frames_done, 3);
+	CHECK_EQ(screen_px(10, app_rect.y + 10), 0x00ff00);
+
+	/* Commit medan en flip är på väg: callbacken väntar på flippen därefter. */
+	S.disp->pending = true;
+	tc_draw(c, app_rect.w, app_rect.h, 0xff0000ff, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(st.frames_done, 3);
+	pk_display_flip_done(S.disp, pk_now_us()); /* den gamla flippen landar */
+	tc_read(c);
+	CHECK_EQ(st.frames_done, 3);
+	pump(c, NULL); /* nu målas och flippas den nya bilden */
+	CHECK_EQ(st.frames_done, 4);
+	CHECK_EQ(screen_px(10, app_rect.y + 10), 0x0000ff);
+
+	/* Pek: appens koordinater, tangentbordet över appen tar sitt, utanför tar skalet. */
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, 100, 240, 1000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_MOTION;
+	ev.x = 110;
+	ev.y = 250;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	CHECK_EQ(st.ntouch, 6);
+	CHECK_EQ(st.touch[0].type, TC_DOWN);
+	CHECK_EQ(st.touch[0].id, 0);
+	CHECK_EQ(st.touch[0].x, 100);
+	CHECK_EQ(st.touch[0].y, 200);
+	CHECK_EQ(st.touch[1].type, TC_FRAME);
+	CHECK_EQ(st.touch[2].type, TC_MOTION);
+	CHECK_EQ(st.touch[2].x, 110);
+	CHECK_EQ(st.touch[2].y, 210);
+	CHECK_EQ(st.touch[4].type, TC_UP);
+	CHECK_EQ(st.touch[5].type, TC_FRAME);
+
+	pk_surface_set_visible(&S.comp, PK_SURF_KBD, true);
+	struct pk_touch_event on_kbd = { PK_TOUCH_DOWN, 1, 100, kbd_rect.y + 10, 2000 };
+	CHECK(!pk_wl_touch(S.wl, &on_kbd));
+	on_kbd.type = PK_TOUCH_UP;
+	CHECK(!pk_wl_touch(S.wl, &on_kbd));
+	struct pk_touch_event above = { PK_TOUCH_DOWN, 2, 100, 10, 3000 };
+	CHECK(!pk_wl_touch(S.wl, &above));
+	pump(c, NULL);
+	CHECK_EQ(st.ntouch, 6);
+	/* Ett finger som gick ned i appen följs även in över tangentbordet. */
+	struct pk_touch_event drag = { PK_TOUCH_DOWN, 3, 50, 300, 4000 };
+	CHECK(pk_wl_touch(S.wl, &drag));
+	drag.type = PK_TOUCH_MOTION;
+	drag.y = kbd_rect.y + 50;
+	CHECK(pk_wl_touch(S.wl, &drag));
+	drag.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &drag));
+	pump(c, NULL);
+	CHECK_EQ(st.ntouch, 12);
+	CHECK_EQ(st.touch[8].y, kbd_rect.y + 50 - app_rect.y);
+
+	/* Tangentbord: å utan shift, Å med shift, @ med AltGr. */
+	CHECK_EQ(pk_wl_send_utf8(S.wl, "å"), 0);
+	pump(c, NULL);
+	CHECK_EQ(st.nkey, 2);
+	CHECK_EQ(st.key[0].key, KEY_LEFTBRACE);
+	CHECK_EQ(st.key[0].pressed, 1);
+	CHECK_EQ(st.key[0].mods, 0);
+	CHECK_EQ(st.key[1].key, KEY_LEFTBRACE);
+	CHECK_EQ(st.key[1].pressed, 0);
+	CHECK_EQ(pk_wl_send_utf8(S.wl, "Å@"), 0);
+	pump(c, NULL);
+	CHECK_EQ(st.nkey, 6);
+	CHECK_EQ(st.key[2].key, KEY_LEFTBRACE);
+	CHECK_EQ(st.key[2].mods, PK_MOD_SHIFT);
+	CHECK_EQ(st.key[4].key, KEY_2);
+	CHECK_EQ(st.key[4].mods, PK_MOD_ALTGR);
+	CHECK_EQ(st.mods, 0);
+	CHECK_EQ(pk_wl_send_keysym(S.wl, PK_KEYSYM_BACKSPACE), 0);
+	CHECK_EQ(pk_wl_send_utf8(S.wl, "☺"), -1);
+	pump(c, NULL);
+	CHECK_EQ(st.nkey, 8);
+	CHECK_EQ(st.key[6].key, KEY_BACKSPACE);
+
+	/* Klienten går: appen avkartas och en ny klient får komma in. */
+	tc_disconnect(c);
+	pump(NULL, NULL);
+	CHECK_EQ(S.unmaps, 1);
+	CHECK(!pk_wl_mapped(S.wl));
+	CHECK_EQ(pk_wl_send_utf8(S.wl, "a"), -1);
+	CHECK(!pk_wl_touch(S.wl, &ev));
+	c = connect_client(&st);
+	CHECK(c != NULL);
+	if (c) {
+		pump(c, NULL);
+		CHECK(st.globals);
+		CHECK_EQ(tc_error(c), 0);
+		tc_disconnect(c);
+		pump(NULL, NULL);
+	}
+}
+
+/* Ett fönster med en enfärgad bild. */
+static struct tc *open_window(struct tc_state *st, int flags, uint32_t argb)
+{
+	struct tc *c = connect_client_flags(st, flags);
+	if (!c)
+		return NULL;
+	pump(c, NULL);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, app_rect.w, app_rect.h, argb, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	return c;
+}
+
+static void close_window(struct tc *c)
+{
+	tc_disconnect(c);
+	pump(NULL, NULL);
+}
+
+#define APP_PX() screen_px(10, app_rect.y + 10)
+
+/* Granskning 1: en andra toplevel (dialog) får appytan vid sin första bild och lämnar tillbaka
+ * den när den stängs eller döljs; huvudfönstrets bild kommer tillbaka. */
+static void test_dialog(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	CHECK_EQ(APP_PX(), 0x0000ff);
+	int maps = S.maps, unmaps = S.unmaps;
+	CHECK_EQ(st.enters, 1);
+
+	/* Dialogen utan bild tar ingenting. */
+	tc_select(c, 1);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	CHECK_EQ(st.configures, 2);
+	CHECK_EQ(st.enters, 1);
+	CHECK_EQ(APP_PX(), 0x0000ff);
+	/* Med sin första bild blir den aktiv, utan att appen avkartas emellan. */
+	tc_draw(c, app_rect.w, app_rect.h, 0xff00ff00, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(APP_PX(), 0x00ff00);
+	CHECK_EQ(st.enters, 2);
+	CHECK_EQ(st.leaves, 1);
+	CHECK_EQ(S.maps, maps);
+	CHECK_EQ(S.unmaps, unmaps);
+
+	/* Huvudfönstret ritar bakom dialogen: syns inte, bufferten sparas (släpps inte). */
+	int rel = st.releases;
+	tc_select(c, 0);
+	tc_draw(c, app_rect.w, app_rect.h, 0xffff0000, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(APP_PX(), 0x00ff00);
+	CHECK_EQ(st.releases, rel);
+
+	/* Dialogen stängs: huvudfönstret lyfts med sin sparade bild och får fokus igen. */
+	tc_select(c, 1);
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK(pk_wl_mapped(S.wl));
+	CHECK_EQ(APP_PX(), 0xff0000);
+	CHECK_EQ(st.releases, rel + 1);
+	CHECK_EQ(st.enters, 3);
+	CHECK_EQ(S.unmaps, unmaps);
+	/* Och dess commits syns igen, även bara det skadade. */
+	tc_select(c, 0);
+	tc_draw(c, app_rect.w, app_rect.h, 0xffffff00, 0, 0, 20, 20);
+	pump(c, NULL);
+	CHECK_EQ(APP_PX(), 0xffff00);
+
+	/* Utan sparad bild: svart och en configure som ber om en ny, sedan en full kopia även om
+	 * klienten bara skadar en bit. */
+	tc_select(c, 1);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, app_rect.w, app_rect.h, 0xff00ff00, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	int cfg = st.configures;
+	tc_attach_null(c); /* Qt döljer en dialog så */
+	pump(c, NULL);
+	CHECK(pk_wl_mapped(S.wl));
+	CHECK_EQ(APP_PX(), 0);
+	CHECK_EQ(st.configures, cfg + 1);
+	tc_select(c, 0);
+	tc_draw(c, app_rect.w, app_rect.h, 0xffff00ff, 0, 0, 10, 10);
+	pump(c, NULL);
+	CHECK_EQ(APP_PX(), 0xff00ff);
+	CHECK_EQ(screen_px(400, app_rect.y + 400), 0xff00ff);
+	/* Den dolda dialogen visas igen med en ny bild. */
+	tc_select(c, 1);
+	tc_draw(c, app_rect.w, app_rect.h, 0xff00ffff, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(APP_PX(), 0x00ffff);
+	CHECK_EQ(S.unmaps, unmaps);
+	CHECK_EQ(tc_error(c), 0);
+
+	/* Huvudfönstret stängs medan dialogen visas: dialogen är kvar. */
+	tc_select(c, 0);
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK(pk_wl_mapped(S.wl));
+	CHECK_EQ(APP_PX(), 0x00ffff);
+	/* Sista fönstret stängs: avkartat. */
+	tc_select(c, 1);
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK(!pk_wl_mapped(S.wl));
+	CHECK_EQ(S.unmaps, unmaps + 1);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
+/* Granskning 2: xdg_surface förstörd före sin toplevel ger protokollfel, ingen krasch. */
+static void test_defunct_xdg_surface(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	tc_destroy_xdg_surface_only(c);
+	pump(c, NULL);
+	CHECK(tc_error(c) != 0);
+	pk_wl_configure(S.wl); /* sonden: configure efter att xdg_surface försvunnit */
+	pump(c, NULL);
+	CHECK(!pk_wl_mapped(S.wl));
+	close_window(c);
+
+	/* Samma före första commit (sonden xdg-before-commit). */
+	c = connect_client(&st);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	pump(c, NULL);
+	tc_make_toplevel(c);
+	tc_destroy_xdg_surface_only(c);
+	tc_frame_commit(c);
+	pump(c, NULL);
+	CHECK(tc_error(c) != 0);
+	close_window(c);
+}
+
+/* Granskning 3: frame-callback utan ny bild, och på en yta som inte visas, kommer ändå. */
+static void test_frame_without_flip(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	int frames = st.frames_done, flips = S.flips;
+	tc_frame_commit(c);
+	pump(c, NULL);
+	usleep(25000);
+	pump(c, NULL);
+	CHECK_EQ(st.frames_done, frames + 1);
+	CHECK_EQ(S.flips, flips);
+	/* En dialog som ännu inte har någon bild. */
+	tc_select(c, 1);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_frame_commit(c);
+	pump(c, NULL);
+	usleep(25000);
+	pump(c, NULL);
+	CHECK_EQ(st.frames_done, frames + 2);
+	CHECK_EQ(S.flips, flips);
+	close_window(c);
+}
+
+/* Granskning 4: popupen får configure (popup + xdg_surface) före popup_done. */
+static void test_popup(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	int cfg = st.configures;
+	tc_make_popup(c);
+	pump(c, NULL);
+	CHECK_EQ(st.popup_configures, 1);
+	CHECK_EQ(st.popup_done, 1);
+	CHECK(!st.popup_done_first);
+	CHECK_EQ(st.configures, cfg + 1);
+	CHECK_EQ(APP_PX(), 0x0000ff);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
+static enum wl_iterator_result count_callbacks(struct wl_resource *r, void *data)
+{
+	if (!strcmp(wl_resource_get_class(r), "wl_callback"))
+		(*(int *)data)++;
+	return WL_ITERATOR_CONTINUE;
+}
+
+static int callbacks(void)
+{
+	int n = 0;
+	wl_client_for_each_resource(last_client, count_callbacks, &n);
+	return n;
+}
+
+/* Granskning 5: frame-callbacks som aldrig committats förstörs med ytan. */
+static void test_frames_on_destroyed_surface(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	usleep(25000);
+	pump(c, NULL);
+	CHECK_EQ(callbacks(), 0);
+	tc_frame_request(c);
+	tc_frame_request(c);
+	pump(c, NULL);
+	CHECK_EQ(callbacks(), 2);
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK_EQ(callbacks(), 0);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
+/* Granskning 6: en klient utan wl_touch får inga tryck; skalet tar dem. */
+static void test_no_touch(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, TC_NO_TOUCH, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	CHECK(pk_wl_mapped(S.wl));
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, 100, app_rect.y + 100, 1000 };
+	CHECK(!pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(!pk_wl_touch(S.wl, &ev));
+	close_window(c);
+	/* Med wl_touch tar klienten samma tryck. */
+	c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	ev.type = PK_TOUCH_DOWN;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	close_window(c);
+}
+
+/* WAYLAND_DISPLAY-vägen: en riktig socket i XDG_RUNTIME_DIR, om miljön tillåter det. */
+static void test_socket(void)
+{
+	if (pk_wl_listen(S.wl, "pekskal-test")) {
+		printf("socket: gick inte att skapa i %s, hoppade över (sandlåda?)\n", rundir);
+		return;
+	}
+	CHECK(!strcmp(pk_wl_socket(S.wl), "pekskal-test"));
+	struct tc_state st;
+	struct tc *c = tc_connect("pekskal-test", &st);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	pump(c, NULL);
+	CHECK(st.globals);
+	CHECK_EQ(tc_error(c), 0);
+	tc_disconnect(c);
+	pump(NULL, NULL);
+}
+
+/* Hela vägen som i main: hem, tangentbord, app-yta mellan dem, loggning. */
+static void tap_at(int x, int y)
+{
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, x, y, pk_now_us() };
+	pk_app_touch(&S.app, &ev);
+	ev.type = PK_TOUCH_UP;
+	pk_app_touch(&S.app, &ev);
+}
+
+static void tap_key(const char *utf8)
+{
+	int k = pk_kbd_find(&S.ui.kbd, utf8);
+	CHECK(k >= 0);
+	if (k < 0)
+		return;
+	struct pk_rect z = S.ui.kbd.zones.z[k].px;
+	tap_at(z.x + z.w / 2, z.y + z.h / 2);
+}
+
+static void test_integration(void)
+{
+	memset(&S, 0, sizeof(S));
+	struct pk_metrics m = { SCREEN_W, SCREEN_H, 107, 172 };
+	char *logbuf = NULL;
+	size_t loglen = 0;
+	FILE *lf = open_memstream(&logbuf, &loglen);
+	pk_timelog_init(&S.log, lf);
+	S.disp = pk_display_open_headless(SCREEN_W, SCREEN_H);
+	pk_display_set_flip_cb(S.disp, srv_flip, NULL);
+	pk_comp_init(&S.comp, SCREEN_W, SCREEN_H);
+	CHECK_EQ(pk_ui_init(&S.ui, &S.comp, &m, FONT), 0);
+	S.ui.log = &S.log;
+	S.wl = pk_wl_create(&S.comp, S.disp, m.w_mm, m.h_mm);
+	CHECK(S.wl != NULL);
+	if (!S.wl)
+		return;
+	CHECK_EQ(pk_app_init(&S.app, &S.ui, S.wl, &S.log), 0);
+	pk_loop_init(&S.loop);
+	pk_loop_set_prepare(&S.loop, srv_prepare, NULL);
+	pk_loop_add(&S.loop, pk_wl_fd(S.wl), srv_wl, NULL);
+	struct pk_rect area = pk_ui_app_area(&S.ui);
+	CHECK(pk_rect_contains(S.comp.surf[PK_SURF_APP].rect, area) &&
+	      pk_rect_contains(area, S.comp.surf[PK_SURF_APP].rect));
+
+	/* Utan klient: tangenten skriver i hemmets textrad. */
+	tap_key("å");
+	pump(NULL, NULL);
+	CHECK(!strcmp(S.ui.home.text, "å"));
+
+	/* Klienten får app-ytans storlek och visas när den mappar. */
+	struct tc_state st;
+	struct tc *c = connect_client(&st);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	pump(c, NULL);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	CHECK_EQ(st.cfg_w, area.w);
+	CHECK_EQ(st.cfg_h, area.h);
+	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	CHECK(S.app.shown);
+	CHECK(S.ui.home.app_shown);
+	CHECK_EQ(screen_px(10, area.y + 10), 0x336699);
+	CHECK(S.comp.surf[PK_SURF_KBD].visible); /* tangentbordet syns under appen */
+
+	/* Med appen synlig: 'å' går till klienten som KEY_LEFTBRACE, inte till hemmet. */
+	fflush(lf);
+	size_t log0 = loglen;
+	tap_key("å");
+	pump(c, NULL);
+	CHECK_EQ(st.nkey, 2);
+	CHECK_EQ(st.key[0].key, KEY_LEFTBRACE);
+	CHECK_EQ(st.key[0].pressed, 1);
+	CHECK_EQ(st.key[1].pressed, 0);
+	CHECK(!strcmp(S.ui.home.text, "å"));
+	/* Trycket väntar på klientens bild; tangentens egen ritning räknas inte. */
+	fflush(lf);
+	CHECK_EQ(loglen, log0);
+	tc_draw(c, area.w, area.h, 0xff00ff00, 0, 0, 10, 10);
+	pump(c, NULL);
+	fflush(lf);
+	CHECK(loglen > log0 && strstr(logbuf + log0, "(klient: commit="));
+
+	/* Tryck i appen: koordinater i appens yta, loggat input → commit → flip. */
+	log0 = loglen;
+	tap_at(100, area.y + 50);
+	pump(c, NULL);
+	CHECK_EQ(st.ntouch, 4);
+	CHECK_EQ(st.touch[0].type, TC_DOWN);
+	CHECK_EQ(st.touch[0].x, 100);
+	CHECK_EQ(st.touch[0].y, 50);
+	fflush(lf);
+	CHECK_EQ(loglen, log0);
+	tc_draw(c, area.w, area.h, 0xff0000ff, 0, 0, 10, 10);
+	pump(c, NULL);
+	fflush(lf);
+	CHECK(loglen > log0 && strstr(logbuf + log0, "touch x=100") && strstr(logbuf + log0, "(klient: commit="));
+
+	/* Hem-zonen i textraden (minst 8 mm hög) döljer appen; då skriver tangenterna i hemmet. */
+	struct pk_rect line = S.ui.home.line;
+	CHECK(line.h >= pk_mm_to_px_y(&m, 8));
+	tap_at(line.x + line.w / 2, line.y + line.h / 2);
+	pump(c, NULL);
+	CHECK(!S.app.shown);
+	CHECK(!S.comp.surf[PK_SURF_APP].visible);
+	CHECK(pk_wl_mapped(S.wl));
+	CHECK_EQ(st.ntouch, 4);
+	tap_key("ä");
+	pump(c, NULL);
+	CHECK(!strcmp(S.ui.home.text, "åä"));
+	CHECK_EQ(st.nkey, 2);
+
+	/* App-rutan visar den igen. */
+	struct pk_rect t = S.ui.home.tile[0];
+	tap_at(t.x + t.w / 2, t.y + t.h / 2);
+	pump(c, NULL);
+	CHECK(S.app.shown);
+	CHECK_EQ(screen_px(10, area.y + 20), 0x336699);
+
+	/* Klienten går: appen döljs, app-rutan gör inget. */
+	tc_disconnect(c);
+	pump(NULL, NULL);
+	CHECK(!S.app.shown);
+	tap_at(t.x + t.w / 2, t.y + t.h / 2);
+	CHECK(!S.app.shown);
+
+	pk_wl_destroy(S.wl);
+	pk_ui_finish(&S.ui);
+	pk_comp_finish(&S.comp);
+	pk_display_close(S.disp);
+	fclose(lf);
+	free(logbuf);
+}
+
+int main(void)
+{
+	snprintf(rundir, sizeof(rundir), "/tmp/pekskal-test-XXXXXX");
+	const char *tmp = getenv("TMPDIR");
+	if (tmp && strlen(tmp) < 40)
+		snprintf(rundir, sizeof(rundir), "%s/pekskal-test-XXXXXX", tmp);
+	if (!mkdtemp(rundir)) {
+		perror("mkdtemp");
+		return 1;
+	}
+	setenv("XDG_RUNTIME_DIR", rundir, 1);
+
+	test_keymap_lookup();
+	srv_start();
+	if (!S.wl) {
+		fprintf(stderr, "FEL: servern startade inte\n");
+		return 1;
+	}
+	test_client();
+	test_socket();
+	test_dialog();
+	test_defunct_xdg_surface();
+	test_frame_without_flip();
+	test_popup();
+	test_frames_on_destroyed_surface();
+	test_no_touch();
+	srv_stop();
+	test_integration();
+	rmdir(rundir);
+
+	if (failed) {
+		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
+		return 1;
+	}
+	printf("ok: %d kontroller (wayland)\n", checks);
+	return 0;
+}

@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+#include "utf8.h"
+
 #include "fb.h"
 
 struct pk_font;
@@ -16,8 +18,6 @@ struct pk_font;
 struct pk_font *pk_font_open(const char *path);
 void pk_font_close(struct pk_font *f);
 
-/* Avkoda ett UTF-8-tecken ur *s och flytta fram. Trasiga byte blir U+FFFD. 0 vid strängslut. */
-uint32_t pk_utf8_next(const char **s);
 
 /* Radens höjd över och under baslinjen i px för storleken size_px. */
 void pk_font_vmetrics(struct pk_font *f, int size_px, int *ascent, int *descent);

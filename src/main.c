@@ -19,6 +19,8 @@
 #include "timelog.h"
 #include "touch.h"
 #include "ui_shell.h"
+#include "wl_app.h"
+#include "wl_server.h"
 
 struct shell {
 	struct pk_display *disp;
@@ -28,30 +30,42 @@ struct shell {
 	struct pk_metrics m;
 	struct pk_timelog log;
 	struct pk_ui ui;
+	struct pk_wl *wl;
+	struct pk_app app;
 	int sfd;
 };
 
 static void on_touch(void *data, const struct pk_touch_event *ev)
 {
 	struct shell *s = data;
-	pk_ui_touch(&s->ui, ev); /* loggar trycket om det ritade något */
+	pk_app_touch(&s->app, ev); /* klienten, annars tangentbord och hem */
 }
 
 static void on_flip(void *data, uint64_t t_us)
 {
 	struct shell *s = data;
 	pk_timelog_flip(&s->log, t_us);
+	pk_wl_flip_done(s->wl, t_us);
+}
+
+static void on_wl(void *data, int fd, short revents)
+{
+	(void)fd;
+	(void)revents;
+	struct shell *s = data;
+	pk_wl_dispatch(s->wl);
 }
 
 static void prepare(void *data)
 {
 	struct shell *s = data;
-	if (!pk_comp_has_damage(&s->comp) || pk_display_flip_pending(s->disp))
-		return;
-	pk_comp_paint(&s->comp, pk_display_back(s->disp));
-	pk_timelog_drawn(&s->log, pk_now_us());
-	if (pk_display_flip(s->disp))
-		s->loop.quit = true;
+	if (pk_comp_has_damage(&s->comp) && !pk_display_flip_pending(s->disp)) {
+		pk_comp_paint(&s->comp, pk_display_back(s->disp));
+		pk_timelog_drawn(&s->log, pk_now_us());
+		if (pk_display_flip(s->disp))
+			s->loop.quit = true;
+	}
+	pk_wl_flush(s->wl);
 }
 
 static void on_drm(void *data, int fd, short revents)
@@ -94,7 +108,7 @@ static void on_signal_handler(int sig)
 static void usage(void)
 {
 	fprintf(stderr, "användning: pekskal [--card /dev/dri/card1] [--input /dev/input/event0]\n"
-			"                [--mm BREDDxHÖJD] [--log FIL] [--font TTF]\n"
+			"                [--mm BREDDxHÖJD] [--log FIL] [--font TTF] [--socket NAMN]\n"
 			"                [--swap-xy] [--invert-x] [--invert-y]\n");
 }
 
@@ -102,6 +116,7 @@ int main(int argc, char **argv)
 {
 	const char *card = "/dev/dri/card1", *input = "/dev/input/event0", *logpath = NULL;
 	const char *font = PK_DEFAULT_FONT;
+	const char *socket = NULL;
 	int flag_w_mm = 0, flag_h_mm = 0;
 	unsigned touch_flags = 0;
 	static const struct option opts[] = {
@@ -110,6 +125,7 @@ int main(int argc, char **argv)
 		{ "mm", required_argument, NULL, 'm' },
 		{ "log", required_argument, NULL, 'l' },
 		{ "font", required_argument, NULL, 'f' },
+		{ "socket", required_argument, NULL, 'w' },
 		{ "swap-xy", no_argument, NULL, 's' },
 		{ "invert-x", no_argument, NULL, 'x' },
 		{ "invert-y", no_argument, NULL, 'y' },
@@ -122,6 +138,7 @@ int main(int argc, char **argv)
 		case 'i': input = optarg; break;
 		case 'l': logpath = optarg; break;
 		case 'f': font = optarg; break;
+		case 'w': socket = optarg; break;
 		case 's': touch_flags |= PK_TOUCH_SWAP_XY; break;
 		case 'x': touch_flags |= PK_TOUCH_INVERT_X; break;
 		case 'y': touch_flags |= PK_TOUCH_INVERT_Y; break;
@@ -191,15 +208,29 @@ int main(int argc, char **argv)
 		goto out;
 	s.ui.log = &s.log;
 
+	s.wl = pk_wl_create(&s.comp, s.disp, s.m.w_mm, s.m.h_mm);
+	if (!s.wl)
+		goto out;
+	if (pk_wl_listen(s.wl, socket)) {
+		fprintf(stderr, "pekskal: kunde inte öppna wayland-socketen %s i XDG_RUNTIME_DIR (%s)\n",
+			socket ? socket : "wayland-N", getenv("XDG_RUNTIME_DIR") ? getenv("XDG_RUNTIME_DIR") : "osatt");
+		goto out;
+	}
+	fprintf(stderr, "pekskal: WAYLAND_DISPLAY=%s\n", pk_wl_socket(s.wl));
+	if (pk_app_init(&s.app, &s.ui, s.wl, &s.log))
+		goto out;
+
 	pk_loop_init(&s.loop);
 	pk_loop_set_prepare(&s.loop, prepare, &s);
 	pk_loop_add(&s.loop, pk_display_fd(s.disp), on_drm, &s);
 	pk_loop_add(&s.loop, s.touch.fd, on_input, &s);
+	pk_loop_add(&s.loop, pk_wl_fd(s.wl), on_wl, &s);
 	if (s.sfd >= 0)
 		pk_loop_add(&s.loop, s.sfd, on_signal, &s);
 	ret = pk_loop_run(&s.loop) ? 1 : 0;
 
 out:
+	pk_wl_destroy(s.wl);
 	pk_touch_close(&s.touch);
 	pk_display_close(s.disp);
 	pk_ui_finish(&s.ui);

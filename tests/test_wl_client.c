@@ -1,0 +1,439 @@
+#include "wl_client.h"
+
+#include <errno.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <wayland-client.h>
+
+#include "xdg-shell-client-protocol.h"
+
+struct tc {
+	struct tc_state *st;
+	struct wl_display *dpy;
+	struct wl_registry *reg;
+	struct wl_compositor *comp;
+	struct wl_shm *shm;
+	struct xdg_wm_base *wm;
+	struct wl_seat *seat;
+	struct wl_output *out;
+	struct wl_touch *touch;
+	struct wl_keyboard *kbd;
+	int flags;
+	struct {
+		struct wl_surface *surf;
+		struct xdg_surface *xsurf;
+		struct xdg_toplevel *top;
+	} win[TC_WINDOWS];
+	int cur;
+	struct wl_surface *psurf;
+	struct xdg_surface *pxsurf;
+	struct xdg_popup *popup;
+};
+
+static void nop() {}
+
+/* ---- touch ---- */
+
+static void touch_add(struct tc *c, int type, int id, wl_fixed_t x, wl_fixed_t y)
+{
+	struct tc_state *st = c->st;
+	if (st->ntouch == TC_MAX_EV)
+		return;
+	st->touch[st->ntouch].type = type;
+	st->touch[st->ntouch].id = id;
+	st->touch[st->ntouch].x = wl_fixed_to_double(x);
+	st->touch[st->ntouch].y = wl_fixed_to_double(y);
+	st->ntouch++;
+}
+
+static void touch_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, struct wl_surface *s,
+		       int32_t id, wl_fixed_t x, wl_fixed_t y)
+{
+	(void)t, (void)serial, (void)time, (void)s;
+	touch_add(d, TC_DOWN, id, x, y);
+}
+
+static void touch_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, int32_t id)
+{
+	(void)t, (void)serial, (void)time;
+	touch_add(d, TC_UP, id, 0, 0);
+}
+
+static void touch_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y)
+{
+	(void)t, (void)time;
+	touch_add(d, TC_MOTION, id, x, y);
+}
+
+static void touch_frame(void *d, struct wl_touch *t)
+{
+	(void)t;
+	touch_add(d, TC_FRAME, -1, 0, 0);
+}
+
+static void touch_cancel(void *d, struct wl_touch *t)
+{
+	(void)t;
+	touch_add(d, TC_CANCEL, -1, 0, 0);
+}
+
+static const struct wl_touch_listener touch_listener = {
+	.down = touch_down,
+	.up = touch_up,
+	.motion = touch_motion,
+	.frame = touch_frame,
+	.cancel = touch_cancel,
+	.shape = nop,
+	.orientation = nop,
+};
+
+/* ---- tangentbord ---- */
+
+static void kbd_keymap(void *d, struct wl_keyboard *k, uint32_t format, int32_t fd, uint32_t size)
+{
+	(void)k;
+	struct tc *c = d;
+	c->st->keymap_size = size;
+	char *m = format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 ? mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0)
+							     : MAP_FAILED;
+	if (m != MAP_FAILED) {
+		c->st->keymap_ok = m[size - 1] == 0 && strstr(m, "xkb_keymap") && strstr(m, "aring") &&
+				   strstr(m, "adiaeresis") && strstr(m, "odiaeresis");
+		munmap(m, size);
+	}
+	close(fd);
+}
+
+static void kbd_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys)
+{
+	(void)k, (void)serial, (void)s, (void)keys;
+	struct tc *c = d;
+	c->st->enters++;
+}
+
+static void kbd_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s)
+{
+	(void)k, (void)serial, (void)s;
+	((struct tc *)d)->st->leaves++;
+}
+
+static void kbd_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t key, uint32_t state)
+{
+	(void)k, (void)serial, (void)time;
+	struct tc_state *st = ((struct tc *)d)->st;
+	if (st->nkey == TC_MAX_EV)
+		return;
+	st->key[st->nkey].key = key;
+	st->key[st->nkey].pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+	st->key[st->nkey].mods = st->mods;
+	st->nkey++;
+}
+
+static void kbd_modifiers(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t dep, uint32_t lat,
+			  uint32_t lock, uint32_t group)
+{
+	(void)k, (void)serial, (void)lat, (void)lock, (void)group;
+	((struct tc *)d)->st->mods = dep;
+}
+
+static const struct wl_keyboard_listener kbd_listener = {
+	.keymap = kbd_keymap,
+	.enter = kbd_enter,
+	.leave = kbd_leave,
+	.key = kbd_key,
+	.modifiers = kbd_modifiers,
+	.repeat_info = nop,
+};
+
+/* ---- seat, output, xdg ---- */
+
+static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps)
+{
+	struct tc *c = d;
+	if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !c->touch && !(c->flags & TC_NO_TOUCH)) {
+		c->touch = wl_seat_get_touch(seat);
+		wl_touch_add_listener(c->touch, &touch_listener, c);
+	}
+	if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !c->kbd) {
+		c->kbd = wl_seat_get_keyboard(seat);
+		wl_keyboard_add_listener(c->kbd, &kbd_listener, c);
+	}
+}
+
+static const struct wl_seat_listener seat_listener = { .capabilities = seat_caps, .name = nop };
+
+static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t w_mm, int32_t h_mm,
+			 int32_t subpixel, const char *make, const char *model, int32_t transform)
+{
+	(void)o, (void)x, (void)y, (void)subpixel, (void)make, (void)model, (void)transform;
+	struct tc *c = d;
+	c->st->out_w_mm = w_mm;
+	c->st->out_h_mm = h_mm;
+}
+
+static void out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t refresh)
+{
+	(void)o, (void)flags, (void)refresh;
+	struct tc *c = d;
+	c->st->mode_w = w;
+	c->st->mode_h = h;
+}
+
+static const struct wl_output_listener out_listener = {
+	.geometry = out_geometry,
+	.mode = out_mode,
+	.done = nop,
+	.scale = nop,
+	.name = nop,
+	.description = nop,
+};
+
+static void wm_ping(void *d, struct xdg_wm_base *wm, uint32_t serial)
+{
+	(void)d;
+	xdg_wm_base_pong(wm, serial);
+}
+
+static const struct xdg_wm_base_listener wm_listener = { .ping = wm_ping };
+
+static void xsurf_configure(void *d, struct xdg_surface *x, uint32_t serial)
+{
+	struct tc *c = d;
+	c->st->configures++;
+	xdg_surface_ack_configure(x, serial);
+}
+
+static const struct xdg_surface_listener xsurf_listener = { .configure = xsurf_configure };
+
+static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *states)
+{
+	(void)t, (void)states;
+	struct tc *c = d;
+	c->st->cfg_w = w;
+	c->st->cfg_h = h;
+}
+
+static const struct xdg_toplevel_listener top_listener = {
+	.configure = top_configure,
+	.close = nop,
+	.configure_bounds = nop,
+	.wm_capabilities = nop,
+};
+
+static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t version)
+{
+	struct tc *c = d;
+	(void)version;
+	if (!strcmp(iface, wl_compositor_interface.name)) {
+		c->comp = wl_registry_bind(r, name, &wl_compositor_interface, 4);
+	} else if (!strcmp(iface, wl_shm_interface.name)) {
+		c->shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
+	} else if (!strcmp(iface, xdg_wm_base_interface.name)) {
+		c->wm = wl_registry_bind(r, name, &xdg_wm_base_interface, 5);
+		xdg_wm_base_add_listener(c->wm, &wm_listener, c);
+	} else if (!strcmp(iface, wl_seat_interface.name)) {
+		c->seat = wl_registry_bind(r, name, &wl_seat_interface, 5);
+		wl_seat_add_listener(c->seat, &seat_listener, c);
+	} else if (!strcmp(iface, wl_output_interface.name)) {
+		c->out = wl_registry_bind(r, name, &wl_output_interface, 3);
+		wl_output_add_listener(c->out, &out_listener, c);
+	}
+	c->st->globals = c->comp && c->shm && c->wm && c->seat && c->out;
+}
+
+static const struct wl_registry_listener reg_listener = { .global = reg_global, .global_remove = nop };
+
+/* ---- buffertar ---- */
+
+static void buf_release(void *d, struct wl_buffer *b)
+{
+	struct tc *c = d;
+	c->st->releases++;
+	wl_buffer_destroy(b);
+}
+
+static const struct wl_buffer_listener buf_listener = { .release = buf_release };
+
+static void frame_done(void *d, struct wl_callback *cb, uint32_t t)
+{
+	(void)t;
+	struct tc *c = d;
+	c->st->frames_done++;
+	wl_callback_destroy(cb);
+}
+
+static const struct wl_callback_listener frame_listener = { .done = frame_done };
+
+void tc_draw(struct tc *c, int w, int h, uint32_t argb, int x, int y, int dw, int dh)
+{
+	int stride = w * 4, size = stride * h;
+	int fd = memfd_create("tc-buf", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, size))
+		abort();
+	uint32_t *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (px == MAP_FAILED)
+		abort();
+	for (int i = 0; i < w * h; i++)
+		px[i] = argb;
+	munmap(px, size);
+	struct wl_shm_pool *pool = wl_shm_create_pool(c->shm, fd, size);
+	struct wl_buffer *b = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_ARGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	wl_buffer_add_listener(b, &buf_listener, c);
+	struct wl_surface *surf = c->win[c->cur].surf;
+	wl_surface_attach(surf, b, 0, 0);
+	wl_surface_damage_buffer(surf, x, y, dw, dh);
+	wl_callback_add_listener(wl_surface_frame(surf), &frame_listener, c);
+	wl_surface_commit(surf);
+}
+
+void tc_select(struct tc *c, int win)
+{
+	c->cur = win;
+}
+
+void tc_make_toplevel(struct tc *c)
+{
+	struct wl_surface *surf = c->win[c->cur].surf = wl_compositor_create_surface(c->comp);
+	struct xdg_surface *xsurf = c->win[c->cur].xsurf = xdg_wm_base_get_xdg_surface(c->wm, surf);
+	xdg_surface_add_listener(xsurf, &xsurf_listener, c);
+	struct xdg_toplevel *top = c->win[c->cur].top = xdg_surface_get_toplevel(xsurf);
+	xdg_toplevel_add_listener(top, &top_listener, c);
+	xdg_toplevel_set_title(top, "test");
+	if (c->cur)
+		xdg_toplevel_set_parent(top, c->win[0].top);
+	wl_surface_commit(surf);
+}
+
+void tc_frame_request(struct tc *c)
+{
+	wl_callback_add_listener(wl_surface_frame(c->win[c->cur].surf), &frame_listener, c);
+}
+
+void tc_frame_commit(struct tc *c)
+{
+	tc_frame_request(c);
+	wl_surface_commit(c->win[c->cur].surf);
+}
+
+void tc_attach_null(struct tc *c)
+{
+	wl_surface_attach(c->win[c->cur].surf, NULL, 0, 0);
+	wl_surface_commit(c->win[c->cur].surf);
+}
+
+void tc_destroy_window(struct tc *c)
+{
+	xdg_toplevel_destroy(c->win[c->cur].top);
+	xdg_surface_destroy(c->win[c->cur].xsurf);
+	wl_surface_destroy(c->win[c->cur].surf);
+	memset(&c->win[c->cur], 0, sizeof(c->win[c->cur]));
+}
+
+void tc_destroy_xdg_surface_only(struct tc *c)
+{
+	xdg_surface_destroy(c->win[c->cur].xsurf);
+	c->win[c->cur].xsurf = NULL;
+}
+
+static void popup_configure(void *d, struct xdg_popup *p, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+	(void)p, (void)x, (void)y, (void)w, (void)h;
+	((struct tc *)d)->st->popup_configures++;
+}
+
+static void popup_done(void *d, struct xdg_popup *p)
+{
+	(void)p;
+	struct tc_state *st = ((struct tc *)d)->st;
+	if (!st->popup_configures)
+		st->popup_done_first = true;
+	st->popup_done++;
+}
+
+static const struct xdg_popup_listener popup_listener = {
+	.configure = popup_configure,
+	.popup_done = popup_done,
+	.repositioned = nop,
+};
+
+void tc_make_popup(struct tc *c)
+{
+	struct xdg_positioner *pos = xdg_wm_base_create_positioner(c->wm);
+	xdg_positioner_set_size(pos, 100, 50);
+	xdg_positioner_set_anchor_rect(pos, 0, 0, 10, 10);
+	c->psurf = wl_compositor_create_surface(c->comp);
+	c->pxsurf = xdg_wm_base_get_xdg_surface(c->wm, c->psurf);
+	xdg_surface_add_listener(c->pxsurf, &xsurf_listener, c);
+	c->popup = xdg_surface_get_popup(c->pxsurf, c->win[c->cur].xsurf, pos);
+	xdg_popup_add_listener(c->popup, &popup_listener, c);
+	xdg_positioner_destroy(pos);
+	wl_surface_commit(c->psurf);
+}
+
+static struct tc *setup(struct wl_display *dpy, struct tc_state *st, int flags)
+{
+	struct tc *c = calloc(1, sizeof(*c));
+	c->flags = flags;
+	memset(st, 0, sizeof(*st));
+	c->st = st;
+	c->dpy = dpy;
+	if (!c->dpy) {
+		free(c);
+		return NULL;
+	}
+	c->reg = wl_display_get_registry(c->dpy);
+	wl_registry_add_listener(c->reg, &reg_listener, c);
+	return c;
+}
+
+struct tc *tc_connect(const char *socket, struct tc_state *st)
+{
+	return setup(wl_display_connect(socket), st, 0);
+}
+
+struct tc *tc_connect_fd(int fd, struct tc_state *st)
+{
+	return setup(wl_display_connect_to_fd(fd), st, 0);
+}
+
+struct tc *tc_connect_fd_flags(int fd, struct tc_state *st, int flags)
+{
+	return setup(wl_display_connect_to_fd(fd), st, flags);
+}
+
+void tc_disconnect(struct tc *c)
+{
+	wl_display_disconnect(c->dpy);
+	free(c);
+}
+
+void tc_flush(struct tc *c)
+{
+	wl_display_flush(c->dpy);
+}
+
+int tc_read(struct tc *c)
+{
+	while (wl_display_prepare_read(c->dpy))
+		if (wl_display_dispatch_pending(c->dpy) < 0)
+			return -1;
+	struct pollfd p = { wl_display_get_fd(c->dpy), POLLIN, 0 };
+	if (poll(&p, 1, 0) > 0) {
+		if (wl_display_read_events(c->dpy) < 0)
+			return -1;
+	} else {
+		wl_display_cancel_read(c->dpy);
+	}
+	return wl_display_dispatch_pending(c->dpy) < 0 ? -1 : 0;
+}
+
+int tc_error(struct tc *c)
+{
+	return wl_display_get_error(c->dpy);
+}
