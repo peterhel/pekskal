@@ -10,6 +10,8 @@
 
 #include <linux/input-event-codes.h>
 
+#include <wayland-server-core.h>
+
 #include "display_priv.h"
 #include "loop.h"
 #include "surface.h"
@@ -158,18 +160,25 @@ static void pump(struct tc *a, struct tc *b)
 }
 
 /* Klient över socketpair: fungerar även i en sandlåda där socket i filsystemet är förbjudet. */
-static struct tc *connect_client(struct tc_state *st)
+static struct wl_client *last_client;
+
+static struct tc *connect_client_flags(struct tc_state *st, int flags)
 {
 	int sv[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv)) {
 		perror("socketpair");
 		return NULL;
 	}
-	if (pk_wl_add_client_fd(S.wl, sv[0])) {
+	if (!(last_client = pk_wl_add_client_fd(S.wl, sv[0]))) {
 		close(sv[1]);
 		return NULL;
 	}
-	return tc_connect_fd(sv[1], st);
+	return tc_connect_fd_flags(sv[1], st, flags);
+}
+
+static struct tc *connect_client(struct tc_state *st)
+{
+	return connect_client_flags(st, 0);
 }
 
 static uint32_t screen_px(int x, int y)
@@ -280,15 +289,19 @@ static void test_client(void)
 	CHECK_EQ(screen_px(5, app_rect.y + 5), 0x336699);
 	CHECK_EQ(st.frames_done, 2);
 
-	/* Ingen flip, ingen frame-callback: med appytan dold skadas inget. */
+	/* Med appytan dold skadas inget och ingen flip kommer; frame-callbacken kommer ändå,
+	 * men först efter en bildtid. */
 	pk_surface_set_visible(&S.comp, PK_SURF_APP, false);
 	pump(c, NULL);
 	flips = S.flips;
 	tc_draw(c, app_rect.w, app_rect.h, 0xff00ff00, 0, 0, app_rect.w, app_rect.h);
 	pump(c, NULL);
 	CHECK_EQ(S.flips, flips);
-	CHECK_EQ(st.frames_done, 2);
 	CHECK_EQ(st.releases, 3); /* bufferten släpps ändå direkt efter kopian */
+	usleep(25000);
+	pump(c, NULL);
+	CHECK_EQ(st.frames_done, 3);
+	CHECK_EQ(S.flips, flips);
 	pk_surface_set_visible(&S.comp, PK_SURF_APP, true);
 	pump(c, NULL);
 	CHECK_EQ(S.flips, flips + 1);
@@ -389,6 +402,262 @@ static void test_client(void)
 		tc_disconnect(c);
 		pump(NULL, NULL);
 	}
+}
+
+/* Ett fönster med en enfärgad bild. */
+static struct tc *open_window(struct tc_state *st, int flags, uint32_t argb)
+{
+	struct tc *c = connect_client_flags(st, flags);
+	if (!c)
+		return NULL;
+	pump(c, NULL);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, app_rect.w, app_rect.h, argb, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	return c;
+}
+
+static void close_window(struct tc *c)
+{
+	tc_disconnect(c);
+	pump(NULL, NULL);
+}
+
+#define APP_PX() screen_px(10, app_rect.y + 10)
+
+/* Granskning 1: en andra toplevel (dialog) får appytan vid sin första bild och lämnar tillbaka
+ * den när den stängs eller döljs; huvudfönstrets bild kommer tillbaka. */
+static void test_dialog(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	CHECK_EQ(APP_PX(), 0x0000ff);
+	int maps = S.maps, unmaps = S.unmaps;
+	CHECK_EQ(st.enters, 1);
+
+	/* Dialogen utan bild tar ingenting. */
+	tc_select(c, 1);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	CHECK_EQ(st.configures, 2);
+	CHECK_EQ(st.enters, 1);
+	CHECK_EQ(APP_PX(), 0x0000ff);
+	/* Med sin första bild blir den aktiv, utan att appen avkartas emellan. */
+	tc_draw(c, app_rect.w, app_rect.h, 0xff00ff00, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(APP_PX(), 0x00ff00);
+	CHECK_EQ(st.enters, 2);
+	CHECK_EQ(st.leaves, 1);
+	CHECK_EQ(S.maps, maps);
+	CHECK_EQ(S.unmaps, unmaps);
+
+	/* Huvudfönstret ritar bakom dialogen: syns inte, bufferten sparas (släpps inte). */
+	int rel = st.releases;
+	tc_select(c, 0);
+	tc_draw(c, app_rect.w, app_rect.h, 0xffff0000, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(APP_PX(), 0x00ff00);
+	CHECK_EQ(st.releases, rel);
+
+	/* Dialogen stängs: huvudfönstret lyfts med sin sparade bild och får fokus igen. */
+	tc_select(c, 1);
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK(pk_wl_mapped(S.wl));
+	CHECK_EQ(APP_PX(), 0xff0000);
+	CHECK_EQ(st.releases, rel + 1);
+	CHECK_EQ(st.enters, 3);
+	CHECK_EQ(S.unmaps, unmaps);
+	/* Och dess commits syns igen, även bara det skadade. */
+	tc_select(c, 0);
+	tc_draw(c, app_rect.w, app_rect.h, 0xffffff00, 0, 0, 20, 20);
+	pump(c, NULL);
+	CHECK_EQ(APP_PX(), 0xffff00);
+
+	/* Utan sparad bild: svart och en configure som ber om en ny, sedan en full kopia även om
+	 * klienten bara skadar en bit. */
+	tc_select(c, 1);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, app_rect.w, app_rect.h, 0xff00ff00, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	int cfg = st.configures;
+	tc_attach_null(c); /* Qt döljer en dialog så */
+	pump(c, NULL);
+	CHECK(pk_wl_mapped(S.wl));
+	CHECK_EQ(APP_PX(), 0);
+	CHECK_EQ(st.configures, cfg + 1);
+	tc_select(c, 0);
+	tc_draw(c, app_rect.w, app_rect.h, 0xffff00ff, 0, 0, 10, 10);
+	pump(c, NULL);
+	CHECK_EQ(APP_PX(), 0xff00ff);
+	CHECK_EQ(screen_px(400, app_rect.y + 400), 0xff00ff);
+	/* Den dolda dialogen visas igen med en ny bild. */
+	tc_select(c, 1);
+	tc_draw(c, app_rect.w, app_rect.h, 0xff00ffff, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(APP_PX(), 0x00ffff);
+	CHECK_EQ(S.unmaps, unmaps);
+	CHECK_EQ(tc_error(c), 0);
+
+	/* Huvudfönstret stängs medan dialogen visas: dialogen är kvar. */
+	tc_select(c, 0);
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK(pk_wl_mapped(S.wl));
+	CHECK_EQ(APP_PX(), 0x00ffff);
+	/* Sista fönstret stängs: avkartat. */
+	tc_select(c, 1);
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK(!pk_wl_mapped(S.wl));
+	CHECK_EQ(S.unmaps, unmaps + 1);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
+/* Granskning 2: xdg_surface förstörd före sin toplevel ger protokollfel, ingen krasch. */
+static void test_defunct_xdg_surface(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	tc_destroy_xdg_surface_only(c);
+	pump(c, NULL);
+	CHECK(tc_error(c) != 0);
+	pk_wl_configure(S.wl); /* sonden: configure efter att xdg_surface försvunnit */
+	pump(c, NULL);
+	CHECK(!pk_wl_mapped(S.wl));
+	close_window(c);
+
+	/* Samma före första commit (sonden xdg-before-commit). */
+	c = connect_client(&st);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	pump(c, NULL);
+	tc_make_toplevel(c);
+	tc_destroy_xdg_surface_only(c);
+	tc_frame_commit(c);
+	pump(c, NULL);
+	CHECK(tc_error(c) != 0);
+	close_window(c);
+}
+
+/* Granskning 3: frame-callback utan ny bild, och på en yta som inte visas, kommer ändå. */
+static void test_frame_without_flip(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	int frames = st.frames_done, flips = S.flips;
+	tc_frame_commit(c);
+	pump(c, NULL);
+	usleep(25000);
+	pump(c, NULL);
+	CHECK_EQ(st.frames_done, frames + 1);
+	CHECK_EQ(S.flips, flips);
+	/* En dialog som ännu inte har någon bild. */
+	tc_select(c, 1);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_frame_commit(c);
+	pump(c, NULL);
+	usleep(25000);
+	pump(c, NULL);
+	CHECK_EQ(st.frames_done, frames + 2);
+	CHECK_EQ(S.flips, flips);
+	close_window(c);
+}
+
+/* Granskning 4: popupen får configure (popup + xdg_surface) före popup_done. */
+static void test_popup(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	int cfg = st.configures;
+	tc_make_popup(c);
+	pump(c, NULL);
+	CHECK_EQ(st.popup_configures, 1);
+	CHECK_EQ(st.popup_done, 1);
+	CHECK(!st.popup_done_first);
+	CHECK_EQ(st.configures, cfg + 1);
+	CHECK_EQ(APP_PX(), 0x0000ff);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
+static enum wl_iterator_result count_callbacks(struct wl_resource *r, void *data)
+{
+	if (!strcmp(wl_resource_get_class(r), "wl_callback"))
+		(*(int *)data)++;
+	return WL_ITERATOR_CONTINUE;
+}
+
+static int callbacks(void)
+{
+	int n = 0;
+	wl_client_for_each_resource(last_client, count_callbacks, &n);
+	return n;
+}
+
+/* Granskning 5: frame-callbacks som aldrig committats förstörs med ytan. */
+static void test_frames_on_destroyed_surface(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	usleep(25000);
+	pump(c, NULL);
+	CHECK_EQ(callbacks(), 0);
+	tc_frame_request(c);
+	tc_frame_request(c);
+	pump(c, NULL);
+	CHECK_EQ(callbacks(), 2);
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK_EQ(callbacks(), 0);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
+/* Granskning 6: en klient utan wl_touch får inga tryck; skalet tar dem. */
+static void test_no_touch(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, TC_NO_TOUCH, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	CHECK(pk_wl_mapped(S.wl));
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, 100, app_rect.y + 100, 1000 };
+	CHECK(!pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(!pk_wl_touch(S.wl, &ev));
+	close_window(c);
+	/* Med wl_touch tar klienten samma tryck. */
+	c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	ev.type = PK_TOUCH_DOWN;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	close_window(c);
 }
 
 /* WAYLAND_DISPLAY-vägen: en riktig socket i XDG_RUNTIME_DIR, om miljön tillåter det. */
@@ -567,6 +836,12 @@ int main(void)
 	}
 	test_client();
 	test_socket();
+	test_dialog();
+	test_defunct_xdg_surface();
+	test_frame_without_flip();
+	test_popup();
+	test_frames_on_destroyed_surface();
+	test_no_touch();
 	srv_stop();
 	test_integration();
 	rmdir(rundir);

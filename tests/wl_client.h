@@ -10,6 +10,10 @@
 #include <stdint.h>
 
 #define TC_MAX_EV 32
+#define TC_WINDOWS 4
+
+/* tc_connect_fd_flags */
+#define TC_NO_TOUCH 1 /* be inte om wl_touch */
 
 enum { TC_DOWN, TC_MOTION, TC_UP, TC_FRAME, TC_CANCEL };
 
@@ -23,7 +27,9 @@ struct tc_state {
 	int out_w_mm, out_h_mm, mode_w, mode_h;
 	int keymap_size;
 	bool keymap_ok; /* kunde mappas och innehåller åäö */
-	int enters;
+	int enters, leaves;
+	int popup_configures, popup_done;
+	bool popup_done_first; /* popup_done kom före popupens configure (fel) */
 	struct {
 		int type, id;
 		double x, y;
@@ -42,6 +48,7 @@ struct tc;
 struct tc *tc_connect(const char *socket, struct tc_state *st);
 /* Samma, på en redan ansluten fd (socketpair). */
 struct tc *tc_connect_fd(int fd, struct tc_state *st);
+struct tc *tc_connect_fd_flags(int fd, struct tc_state *st, int flags);
 void tc_disconnect(struct tc *c);
 /* Skicka det köade. */
 void tc_flush(struct tc *c);
@@ -49,9 +56,23 @@ void tc_flush(struct tc *c);
 int tc_read(struct tc *c);
 /* Protokollfel/errno från libwayland-client, 0 om inget. */
 int tc_error(struct tc *c);
+/* Fönstret (0..TC_WINDOWS-1) som följande anrop gäller; 0 från början. */
+void tc_select(struct tc *c, int win);
 /* wl_surface + xdg_surface + xdg_toplevel, commit utan buffert. */
 void tc_make_toplevel(struct tc *c);
 /* Ny shm-buffert w x h fylld med argb; damage (x, y, dw, dh), frame-callback, commit. */
 void tc_draw(struct tc *c, int w, int h, uint32_t argb, int x, int y, int dw, int dh);
+/* frame-callback och commit utan ny buffert. */
+void tc_frame_commit(struct tc *c);
+/* frame-callback utan commit. */
+void tc_frame_request(struct tc *c);
+/* attach(NULL) + commit: fönstret döljs (så gör Qt med dialoger). */
+void tc_attach_null(struct tc *c);
+/* Förstör toplevel, xdg_surface och wl_surface. */
+void tc_destroy_window(struct tc *c);
+/* Förstör bara xdg_surface (protokollfel: toplevel lever). */
+void tc_destroy_xdg_surface_only(struct tc *c);
+/* En popup på en egen yta med fönstret som förälder, commit utan buffert. */
+void tc_make_popup(struct tc *c);
 
 #endif
