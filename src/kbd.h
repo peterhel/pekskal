@@ -63,6 +63,11 @@ int pk_kbd_init(struct pk_kbd *k, struct pk_comp *comp, struct pk_font *font,
 void pk_kbd_set_on_key(struct pk_kbd *k, pk_kbd_on_key cb, void *data);
 /* En pekhändelse. true om tangentbordet tog den (DOWN på en tangent, eller samma finger sedan). */
 bool pk_kbd_touch(struct pk_kbd *k, const struct pk_touch_event *ev);
+/*
+ * Ett tangenttryck utan pek (kontrollsocketen): ett tecken, "\b" eller "\n", till samma mottagare
+ * som en tangent. Shift och läge rörs inte; tecknet behöver inte finnas på tangentbordet.
+ */
+void pk_kbd_send(struct pk_kbd *k, const char *utf8);
 /* Tangenten med tecknet utf8 i nuvarande läge (gemener), -1 om den inte finns. För tester. */
 int pk_kbd_find(const struct pk_kbd *k, const char *utf8);
 
