@@ -210,6 +210,8 @@ int main(int argc, char **argv)
 	pk_loop_set_prepare(&S.loop, prepare, NULL);
 	pk_loop_add(&S.loop, pk_wl_fd(S.wl), on_wl, NULL);
 
+	char errlog[300];
+	snprintf(errlog, sizeof(errlog), "%s/stderr.log", tmp);
 	int sv[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) || !pk_wl_add_client_fd(S.wl, sv[0]))
 		return 2;
@@ -219,6 +221,9 @@ int main(int argc, char **argv)
 		snprintf(fd, sizeof(fd), "%d", sv[1]);
 		fcntl(sv[1], F_SETFD, 0);
 		setenv("WAYLAND_SOCKET", fd, 1);
+		int err = open(errlog, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+		if (err >= 0)
+			dup2(err, 2);
 		execl(bin, bin, "--conf", conf, "--font", FONT, "--ao", "null", (char *)NULL);
 		_exit(127);
 	}
@@ -234,6 +239,9 @@ int main(int argc, char **argv)
 	CHECK(px(SCREEN_W - 5, app.y + app.h - 5) == 0x1e2a30);
 	pk_fb_write_ppm(pk_display_front(S.disp), "wl_kallor.ppm");
 	unsigned long sources = sum(0, head + 3 * row);
+	/* Spelarens inforad när inget spelas ("Inget spelas"). */
+	int info_y = app.h - mm_y(MU_CTRL_MM) - mm_y(10), info_h = mm_y(10);
+	unsigned long idle_info = sum(info_y, info_h);
 
 	/* Vila: ingen ny bild och (nästan) ingen CPU på en sekund. */
 	int c0 = S.commits;
@@ -304,6 +312,34 @@ int main(int argc, char **argv)
 	}
 
 	/* Tillbaka: samma bild som från början. */
+	tap(mm_x(8), mm_y(5));
+	pump(300);
+	CHECK(sum(0, head + 3 * row) == sources);
+
+	/* Radio mot en port som vägrar (riktig mpv, ao=null): felet syns på spelarens rad, står
+	 * där i MU_ERROR_HOLD_S och loggas utan adress. */
+	tap(200, head + 2 * row + row / 2);
+	pump(300);
+	tap(200, head + row / 2);
+	char log[4096] = "";
+	for (long end = now_ms() + 5000; !strstr(log, "kunde inte spela") && now_ms() < end;) {
+		pump(100);
+		FILE *lf = fopen(errlog, "r");
+		size_t n = lf ? fread(log, 1, sizeof(log) - 1, lf) : 0;
+		log[n] = 0;
+		if (lf)
+			fclose(lf);
+	}
+	pump(200);
+	printf("pkmusik stderr: %s", log);
+	CHECK(strstr(log, "pkmusik: kunde inte spela \"P1\": ") != NULL);
+	CHECK(strstr(log, "127.0.0.1") == NULL);
+	CHECK(sum(info_y, info_h) != idle_info); /* felet står på raden */
+	pk_fb_write_ppm(pk_display_front(S.disp), "wl_spelfel.ppm");
+	pump(2500);
+	CHECK(sum(info_y, info_h) != idle_info); /* fortfarande efter 2,5 s */
+	pump(3500);
+	CHECK(sum(info_y, info_h) == idle_info); /* borta efter 5 s: inget spelar */
 	tap(mm_x(8), mm_y(5));
 	pump(300);
 	CHECK(sum(0, head + 3 * row) == sources);

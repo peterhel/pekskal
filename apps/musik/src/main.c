@@ -38,6 +38,7 @@ struct musik {
 	struct pk_font *font;
 	struct pk_metrics m;
 	int timer;
+	int error_timer; /* engångs: tar bort ett uppspelningsfel från spelarens rad */
 	bool ticking;
 
 	struct wl_display *dpy;
@@ -126,6 +127,10 @@ static void player_events(struct musik *mu)
 	struct mu_now now;
 	if (mu_player_events(mu->player, &now)) {
 		mu_app_player(&mu->app, &now);
+		if (now.error) {
+			struct itimerspec it = { .it_value.tv_sec = MU_ERROR_HOLD_S };
+			timerfd_settime(mu->error_timer, 0, &it, NULL);
+		}
 		mu_app_time(&mu->app, mu_player_time(mu->player));
 		set_ticking(mu);
 	}
@@ -365,7 +370,7 @@ static int run_wayland(struct musik *mu)
 	xdg_toplevel_set_app_id(mu->top, "pkmusik");
 	wl_surface_commit(mu->surf);
 
-	enum { MAXFD = 3 + 16 };
+	enum { MAXFD = 4 + 16 };
 	struct pollfd fds[MAXFD];
 	while (!mu->quit) {
 		paint(mu);
@@ -379,6 +384,7 @@ static int run_wayland(struct musik *mu)
 		fds[n++] = (struct pollfd){ .fd = wl_display_get_fd(mu->dpy), .events = POLLIN };
 		fds[n++] = (struct pollfd){ .fd = mu_player_fd(mu->player), .events = POLLIN };
 		fds[n++] = (struct pollfd){ .fd = mu->timer, .events = POLLIN };
+		fds[n++] = (struct pollfd){ .fd = mu->error_timer, .events = POLLIN };
 		int nhttp = mu->http ? mu_http_fds(mu->http, fds + n, MAXFD - n, &timeout) : 0;
 		n += nhttp;
 		if (poll(fds, n, timeout) < 0 && errno != EINTR) {
@@ -399,6 +405,11 @@ static int run_wayland(struct musik *mu)
 			uint64_t ticks;
 			if (read(mu->timer, &ticks, sizeof(ticks)) > 0)
 				mu_app_time(&mu->app, mu_player_time(mu->player));
+		}
+		if (fds[3].revents & POLLIN) {
+			uint64_t ticks;
+			if (read(mu->error_timer, &ticks, sizeof(ticks)) > 0)
+				mu_app_clear_error(&mu->app);
 		}
 		if (nhttp || timeout >= 0)
 			mu_http_run(mu->http);
@@ -500,11 +511,12 @@ int main(int argc, char **argv)
 		return 1;
 	mu.m = (struct pk_metrics){ 800, 1280, PK_DEFAULT_W_MM, PK_DEFAULT_H_MM };
 	mu.timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	mu.error_timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	mu.player = mu_player_new(ao);
 	if (!headless)
 		mu.http = mu_http_new(on_fetched, &mu);
 	struct mu_ops ops = { &mu, op_fetch, op_cancel, op_play, op_toggle, op_prev, op_next, op_seek };
-	if (mu.timer < 0 || !mu.player || (!headless && !mu.http) ||
+	if (mu.timer < 0 || mu.error_timer < 0 || !mu.player || (!headless && !mu.http) ||
 	    mu_app_init(&mu.app, &mu.conf, &mu.ui, ops)) {
 		fprintf(stderr, "pkmusik: kan inte starta\n");
 		return 1;

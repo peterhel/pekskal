@@ -23,7 +23,8 @@
 	X(int, set_property, (mpv_handle *, const char *, mpv_format, void *))              \
 	X(int, set_property_string, (mpv_handle *, const char *, const char *))             \
 	X(mpv_event *, wait_event, (mpv_handle *, double))                                  \
-	X(int, get_property, (mpv_handle *, const char *, mpv_format, void *))
+	X(int, get_property, (mpv_handle *, const char *, mpv_format, void *))              \
+	X(const char *, error_string, (int))
 
 static struct {
 #define X(ret, name, args) ret(*name) args;
@@ -202,6 +203,16 @@ bool mu_player_events(struct mu_player *p, struct mu_now *now)
 		mpv_event *ev = M.wait_event(p->mpv, 0);
 		if (ev->event_id == MPV_EVENT_NONE)
 			break;
+		if (ev->event_id == MPV_EVENT_END_FILE) {
+			mpv_event_end_file *ef = ev->data;
+			if (ef->reason == MPV_END_FILE_REASON_ERROR) {
+				/* playlist-pos har inte flyttats än: det är spåret som föll. */
+				p->now.error = M.error_string(ef->error);
+				p->now.error_pos = p->now.pos;
+				changed = true;
+			}
+			continue;
+		}
 		if (ev->event_id != MPV_EVENT_PROPERTY_CHANGE)
 			continue;
 		mpv_event_property *e = ev->data;
@@ -219,6 +230,7 @@ bool mu_player_events(struct mu_player *p, struct mu_now *now)
 	p->now.media_title = p->title;
 	p->now.artist = p->artist;
 	*now = p->now;
+	p->now.error = NULL; /* rapporteras en gång */
 	return changed;
 }
 

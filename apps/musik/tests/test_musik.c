@@ -660,8 +660,99 @@ static void test_app(void)
 	dump(&ui, "musik_fel.ppm");
 	mu_app_finish(&a);
 	mu_conf_free(&c);
-	for (int i = 0; i < 16; i++)
+	for (int i = 0; i < 16; i++) {
 		free(rec.urls[i]);
+		rec.urls[i] = NULL;
+	}
+	free(px);
+}
+
+/* ---- uppspelningsfel (mpv:s END_FILE med fel) ---- */
+
+static void test_play_error(void)
+{
+	struct pk_metrics m = { 800, 1280, 107, 172 };
+	enum { W = 800, H = 840 };
+	px = calloc(W * H, 4);
+	fb = (struct pk_fb){ px, W, H, W };
+	char text[512];
+	snprintf(text, sizeof(text), "music_dir=%s/Musik\nradio=P1|https://r/p1?api_key=HEMLIG\n", tmp);
+	struct mu_conf c = { 0 };
+	mu_conf_parse(&c, text, "/h");
+	struct mu_ui ui = { 0 };
+	CHECK_EQ(mu_ui_layout(&ui, &m, font, W, H), 0);
+	struct mu_app a;
+	CHECK_EQ(mu_app_init(&a, &c, &ui, fake), 0);
+	mu_app_show(&a);
+
+	/* stderr till en fil under testet. */
+	char logp[300];
+	snprintf(logp, sizeof(logp), "%s/stderr.log", tmp);
+	fflush(stderr);
+	int saved = dup(2);
+	FILE *log = fopen(logp, "w+");
+	dup2(fileno(log), 2);
+
+	/* Album: spår 2 faller, mpv går vidare till spår 3. Felet står kvar på raden ändå. */
+	tap_row(&a, 1);
+	tap_row(&a, 1);
+	tap_row(&a, 0);
+	struct mu_now now = { .pos = 0, .dur = 100 };
+	mu_app_player(&a, &now);
+	CHECK_STR(ui.now_title, "01 Ett");
+	CHECK(!mu_app_error_shown(&a));
+	now = (struct mu_now){ .pos = 2, .dur = 100, .error = "loading failed", .error_pos = 1 };
+	mu_app_player(&a, &now);
+	CHECK(mu_app_error_shown(&a));
+	CHECK_STR(ui.now_title, MU_ERROR_PREFIX "loading failed");
+	CHECK_STR(ui.now_sub, "02 Två");
+	CHECK(ui.active); /* spår 3 spelar */
+	now.error = NULL;
+	mu_app_player(&a, &now);
+	CHECK_STR(ui.now_title, MU_ERROR_PREFIX "loading failed");
+	dump(&ui, "musik_spelfel.ppm");
+	/* Efter MU_ERROR_HOLD_S tar main bort felet: raden visar det som spelas. */
+	mu_app_clear_error(&a);
+	CHECK(!mu_app_error_shown(&a));
+	CHECK_STR(ui.now_title, "10 Tio");
+	CHECK(pk_rect_contains(ui.info, ui.damage) && !pk_rect_empty(ui.damage)); /* bara inforaden */
+	tap_zone(&a, MU_HIT_BACK);
+	tap_zone(&a, MU_HIT_BACK);
+
+	/* Radio: strömmen går inte att öppna och mpv blir stilla. Felet står kvar, spelaren inaktiv. */
+	tap_row(&a, 2);
+	tap_row(&a, 0);
+	now = (struct mu_now){ .pos = -1, .idle = true, .error = "audio output initialization failed", .error_pos = 0 };
+	mu_app_player(&a, &now);
+	CHECK(!ui.active);
+	CHECK_STR(ui.now_title, MU_ERROR_PREFIX "audio output initialization failed");
+	CHECK_STR(ui.now_sub, "P1");
+	/* Ett nytt tryck på en kanal ersätter felet direkt. */
+	tap_row(&a, 0);
+	CHECK(!mu_app_error_shown(&a));
+	CHECK_STR(ui.now_title, "P1");
+	mu_app_clear_error(&a); /* sen timer: gör inget */
+	CHECK_STR(ui.now_title, "P1");
+
+	fflush(stderr);
+	dup2(saved, 2);
+	close(saved);
+	char buf[2048] = "";
+	rewind(log);
+	size_t n = fread(buf, 1, sizeof(buf) - 1, log);
+	buf[n] = 0;
+	fclose(log);
+	CHECK(strstr(buf, "pkmusik: kunde inte spela \"02 Två\": loading failed\n") != NULL);
+	CHECK(strstr(buf, "pkmusik: kunde inte spela \"P1\": audio output initialization failed\n") != NULL);
+	CHECK(strstr(buf, "HEMLIG") == NULL && strstr(buf, "api_key") == NULL && strstr(buf, "https://") == NULL);
+	CHECK(strstr(buf, tmp) == NULL); /* inga sökvägar heller */
+
+	mu_app_finish(&a);
+	mu_conf_free(&c);
+	for (int i = 0; i < 16; i++) {
+		free(rec.urls[i]);
+		rec.urls[i] = NULL;
+	}
 	free(px);
 }
 
@@ -741,6 +832,7 @@ int main(int argc, char **argv)
 	test_gesture();
 	test_layout();
 	test_app();
+	test_play_error();
 	test_scroll_render();
 	rm_tmp();
 	pk_font_close(font);

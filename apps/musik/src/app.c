@@ -18,6 +18,15 @@ static void abandon(struct mu_app *a)
 	a->gen++;
 }
 
+/* Spelarens rad: det som spelas, utom medan ett fel står kvar. */
+static void set_now(struct mu_app *a, const char *title, const char *sub)
+{
+	snprintf(a->now_title, sizeof(a->now_title), "%s", title ? title : "");
+	snprintf(a->now_sub, sizeof(a->now_sub), "%s", sub ? sub : "");
+	if (!a->error_shown)
+		mu_ui_set_now(a->ui, a->now_title, a->now_sub);
+}
+
 static void show_sources(struct mu_app *a)
 {
 	a->view = MU_V_SOURCES;
@@ -151,15 +160,16 @@ static void play(struct mu_app *a, int start)
 	}
 	if (ok) {
 		a->queue_radio = a->src == MU_SRC_RADIO;
+		a->error_shown = false;
 		if (a->ops.play(a->ops.data, urls, l->n, start)) {
 			/* Ingen uppspelning: spelaren förblir inaktiv (och sekundtimern stilla). */
 			a->qpos = -1;
 			mu_list_clear(&a->queue);
 			mu_ui_set_state(a->ui, false, false, 0);
-			mu_ui_set_now(a->ui, MU_CANT_PLAY, "libmpv saknas eller startar inte");
+			set_now(a, MU_CANT_PLAY, "libmpv saknas eller startar inte");
 		} else {
 			a->qpos = start;
-			mu_ui_set_now(a->ui, a->queue.v[start].title, a->queue.v[start].sub);
+			set_now(a, a->queue.v[start].title, a->queue.v[start].sub);
 			mu_ui_set_state(a->ui, true, false, 0);
 			mu_ui_set_pos(a->ui, 0);
 		}
@@ -216,11 +226,24 @@ void mu_app_fetched(struct mu_app *a, unsigned gen, const char *body, size_t len
 		show_tracks(a, st);
 }
 
+static void show_error(struct mu_app *a, const struct mu_now *now)
+{
+	const char *what = now->error_pos >= 0 && now->error_pos < a->queue.n ? a->queue.v[now->error_pos].title : "";
+	/* Bara namnet ur listan på stderr, aldrig adressen: Jellyfins innehåller nyckeln. */
+	fprintf(stderr, "pkmusik: kunde inte spela \"%s\": %s\n", what, now->error);
+	char title[256];
+	snprintf(title, sizeof(title), MU_ERROR_PREFIX "%s", now->error);
+	a->error_shown = true;
+	mu_ui_set_now(a->ui, title, what);
+}
+
 void mu_app_player(struct mu_app *a, const struct mu_now *now)
 {
+	if (now->error)
+		show_error(a, now);
 	if (now->idle || now->pos < 0 || now->pos >= a->queue.n) {
 		a->qpos = -1;
-		mu_ui_set_now(a->ui, "", "");
+		set_now(a, "", "");
 		mu_ui_set_state(a->ui, false, false, 0);
 		return;
 	}
@@ -231,8 +254,21 @@ void mu_app_player(struct mu_app *a, const struct mu_now *now)
 		sub = a->queue_radio ? now->media_title : now->artist;
 	if (sub && !strcmp(sub, it->title))
 		sub = NULL;
-	mu_ui_set_now(a->ui, it->title, sub);
+	set_now(a, it->title, sub);
 	mu_ui_set_state(a->ui, true, now->paused, now->dur);
+}
+
+bool mu_app_error_shown(const struct mu_app *a)
+{
+	return a->error_shown;
+}
+
+void mu_app_clear_error(struct mu_app *a)
+{
+	if (!a->error_shown)
+		return;
+	a->error_shown = false;
+	mu_ui_set_now(a->ui, a->now_title, a->now_sub);
 }
 
 void mu_app_time(struct mu_app *a, double pos)
