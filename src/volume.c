@@ -1,6 +1,10 @@
 #include "volume.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 
 #include "timelog.h"
 
@@ -159,4 +163,76 @@ void pk_volume_tick(struct pk_volume *v, uint64_t now_us)
 {
 	action(v, pk_volkeys_tick(&v->keys, now_us), now_us);
 	pk_volbar_tick(&v->bar, now_us);
+}
+
+static bool has_bit(const unsigned long *bits, unsigned n)
+{
+	const unsigned w = 8 * sizeof(long);
+	return bits[n / w] >> (n % w) & 1;
+}
+
+/* Kan enheten ge type/code? */
+static bool can(int fd, unsigned type, unsigned code)
+{
+	unsigned long bits[(KEY_MAX + 8 * sizeof(long)) / (8 * sizeof(long))];
+	memset(bits, 0, sizeof(bits));
+	return ioctl(fd, EVIOCGBIT(type, sizeof(bits)), bits) >= 0 && has_bit(bits, code);
+}
+
+/* Öppna path; must: använd den även om den inte kan ge type/code. */
+static int open_dev(const char *path, unsigned type, unsigned code, bool must, FILE *log)
+{
+	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) {
+		if (must && log)
+			fprintf(log, "pekskal: %s: %s\n", path, strerror(errno));
+		return -1;
+	}
+	bool ok = can(fd, type, code);
+	if (!ok && !must) {
+		close(fd);
+		return -1;
+	}
+	char name[64] = "?";
+	ioctl(fd, EVIOCGNAME(sizeof(name)), name);
+	if (log)
+		fprintf(log, "pekskal: %s '%s'%s\n", path, name, ok ? "" : " saknar det som söks, används ändå");
+	return fd;
+}
+
+int pk_volume_open_input(const char *path, unsigned type, unsigned code, FILE *log)
+{
+	if (path)
+		return open_dev(path, type, code, true, log);
+	for (int i = 0; i < 64; i++) {
+		char p[32];
+		snprintf(p, sizeof(p), "/dev/input/event%d", i);
+		int fd = open_dev(p, type, code, false, log);
+		if (fd >= 0)
+			return fd;
+	}
+	return -1;
+}
+
+int pk_volume_jack_state(int fd)
+{
+	unsigned long bits[(SW_MAX + 8 * sizeof(long)) / (8 * sizeof(long))];
+	memset(bits, 0, sizeof(bits));
+	if (!can(fd, EV_SW, SW_HEADPHONE_INSERT) || ioctl(fd, EVIOCGSW(sizeof(bits)), bits) < 0)
+		return -1;
+	return has_bit(bits, SW_HEADPHONE_INSERT);
+}
+
+int pk_volume_read(struct pk_volume *v, int fd, uint64_t now_us)
+{
+	struct input_event ev[32];
+	for (;;) {
+		ssize_t n = read(fd, ev, sizeof(ev));
+		if (n < 0)
+			return errno == EAGAIN ? 0 : -1;
+		if (n == 0)
+			return -1;
+		for (size_t i = 0; i < (size_t)n / sizeof(ev[0]); i++)
+			pk_volume_input(v, &ev[i], now_us);
+	}
 }

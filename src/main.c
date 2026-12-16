@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <unistd.h>
 
@@ -23,6 +24,7 @@
 #include "timelog.h"
 #include "touch.h"
 #include "ui_shell.h"
+#include "volume.h"
 #include "wl_app.h"
 #include "wl_launch.h"
 #include "wl_server.h"
@@ -42,11 +44,17 @@ struct shell {
 	bool timer_armed; /* tfd väntar */
 	bool repaint_due; /* fönstret är nått: måla */
 	int sfd;
+	struct pk_volume vol;
+	int keys_fd, jack_fd; /* volymknapparna och hörlursuttaget, -1 = inga */
+	int vfd;              /* volymens timer: knapparnas upprepning, listen göms */
+	uint64_t vol_armed;   /* vfd:s tid, 0 = inte armerad */
 };
 
 static void on_touch(void *data, const struct pk_touch_event *ev)
 {
 	struct shell *s = data;
+	if (pk_volume_touch(&s->vol, ev, pk_now_us())) /* volymlisten ligger överst */
+		return;
 	pk_app_touch(&s->app, ev); /* klienten, annars tangentbord och hem */
 }
 
@@ -84,6 +92,28 @@ static void on_timer(void *data, int fd, short revents)
 	}
 }
 
+static void on_vol_timer(void *data, int fd, short revents)
+{
+	(void)revents;
+	struct shell *s = data;
+	uint64_t n;
+	if (read(fd, &n, sizeof(n)) == sizeof(n)) {
+		s->vol_armed = 0;
+		pk_volume_tick(&s->vol, pk_now_us());
+	}
+}
+
+/* Volymens nästa tid på vfd; inget som väntar = ingen timer, så skalet sover. */
+static void arm_vol_timer(struct shell *s)
+{
+	uint64_t d = pk_volume_deadline(&s->vol);
+	if (s->vfd < 0 || d == s->vol_armed)
+		return;
+	struct itimerspec it = { .it_value = { d / 1000000, d % 1000000 * 1000 } };
+	if (timerfd_settime(s->vfd, TFD_TIMER_ABSTIME, &it, NULL) == 0)
+		s->vol_armed = d;
+}
+
 /*
  * Skadat och ingen flip på väg: måla i repaint-fönstret före nästa vblank (timern), så att det
  * som kommer under tiden, t.ex. klientens commit efter ett tryck, följer med i samma flip.
@@ -91,6 +121,7 @@ static void on_timer(void *data, int fd, short revents)
 static void prepare(void *data)
 {
 	struct shell *s = data;
+	arm_vol_timer(s);
 	if (pk_comp_has_damage(&s->comp) && !pk_display_flip_pending(s->disp)) {
 		uint64_t now = pk_now_us();
 		int64_t wait = s->repaint_due || s->tfd < 0 ? 0 : pk_repaint_delay(&s->rp, now);
@@ -131,6 +162,60 @@ static void on_input(void *data, int fd, short revents)
 	}
 }
 
+static void on_vol_input(void *data, int fd, short revents)
+{
+	struct shell *s = data;
+	if (pk_volume_read(&s->vol, fd, pk_now_us()) < 0 || (revents & (POLLHUP | POLLERR))) {
+		fprintf(stderr, "pekskal: %s försvann\n", fd == s->keys_fd ? "volymknapparna" : "hörlursuttaget");
+		pk_loop_remove(&s->loop, fd);
+		close(fd);
+		if (fd == s->keys_fd)
+			s->keys_fd = -1;
+		else
+			s->jack_fd = -1;
+	}
+}
+
+static void on_mixer(void *data, int fd, short revents)
+{
+	struct shell *s = data;
+	if (revents & (POLLHUP | POLLERR)) {
+		fprintf(stderr, "pekskal: mixern försvann\n");
+		pk_loop_remove(&s->loop, fd);
+		return;
+	}
+	pk_volume_mixer(&s->vol);
+}
+
+/* Mixern, knapparna och uttaget. Saknas mixern blir det ingen volym, men skalet går. */
+static void open_volume(struct shell *s, const char *card_id, const char *keys, const char *jack,
+			bool verbose)
+{
+	if (pk_mixer_open(&s->vol.mx, card_id, verbose, stderr))
+		return;
+	pk_volume_start(&s->vol);
+	s->vfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	if (s->vfd < 0)
+		fprintf(stderr, "pekskal: timerfd för volymen: %s\n", strerror(errno));
+	s->keys_fd = pk_volume_open_input(keys, EV_KEY, KEY_VOLUMEUP, stderr);
+	if (s->keys_fd < 0)
+		fprintf(stderr, "pekskal: inga volymknappar\n");
+	s->jack_fd = pk_volume_open_input(jack, EV_SW, SW_HEADPHONE_INSERT, stderr);
+	if (s->jack_fd < 0) {
+		fprintf(stderr, "pekskal: inget hörlursuttag, högtalare och hörlurar som de är\n");
+		return;
+	}
+	int in = pk_volume_jack_state(s->jack_fd);
+	if (in >= 0)
+		pk_volume_jack(&s->vol, in);
+	/* Samma enhet som knapparna: läs den en gång, annars blir varje knapptryck två steg. */
+	struct stat a, b;
+	if (s->keys_fd >= 0 && !fstat(s->keys_fd, &a) && !fstat(s->jack_fd, &b) && a.st_rdev == b.st_rdev) {
+		close(s->jack_fd);
+		s->jack_fd = -1;
+	}
+}
+
 static void on_signal(void *data, int fd, short revents)
 {
 	(void)revents;
@@ -160,7 +245,8 @@ static void usage(void)
 			"                [--mm BREDDxHÖJD] [--log FIL] [--font TTF] [--socket NAMN]\n"
 			"                [--repaint-ms MS (6, 0 = måla direkt)]\n"
 			"                [--apps FIL] [--app KOMMANDO (\"\" = ingen)] [--app-user ANVÄNDARE (phablet)]\n"
-			"                [--swap-xy] [--invert-x] [--invert-y]\n");
+			"                [--swap-xy] [--invert-x] [--invert-y]\n"
+			"                [--card-id ID (rt5640)] [--keys DEV] [--jack DEV] [--verbose]\n");
 }
 
 /*
@@ -205,6 +291,8 @@ int main(int argc, char **argv)
 	const char *app_cmd = NULL, *apps = NULL, *app_user = PK_APP_DEFAULT_USER;
 	int flag_w_mm = 0, flag_h_mm = 0;
 	unsigned touch_flags = 0;
+	const char *card_id = PK_MIXER_CARD_ID, *keys = NULL, *jack = NULL;
+	bool verbose = false;
 	static const struct option opts[] = {
 		{ "card", required_argument, NULL, 'c' },
 		{ "input", required_argument, NULL, 'i' },
@@ -219,6 +307,10 @@ int main(int argc, char **argv)
 		{ "swap-xy", no_argument, NULL, 's' },
 		{ "invert-x", no_argument, NULL, 'x' },
 		{ "invert-y", no_argument, NULL, 'y' },
+		{ "card-id", required_argument, NULL, 'C' },
+		{ "keys", required_argument, NULL, 'k' },
+		{ "jack", required_argument, NULL, 'j' },
+		{ "verbose", no_argument, NULL, 'v' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
@@ -232,6 +324,10 @@ int main(int argc, char **argv)
 		case 'a': app_cmd = optarg; break;
 		case 'A': apps = optarg; break;
 		case 'u': app_user = optarg; break;
+		case 'C': card_id = optarg; break;
+		case 'k': keys = optarg; break;
+		case 'j': jack = optarg; break;
+		case 'v': verbose = true; break;
 		case 'r':
 			if (sscanf(optarg, "%d", &repaint_ms) != 1 || repaint_ms < 0 || repaint_ms > 16) {
 				usage();
@@ -255,6 +351,8 @@ int main(int argc, char **argv)
 	static struct shell s;
 	s.touch.fd = -1;
 	s.tfd = -1;
+	s.vfd = s.keys_fd = s.jack_fd = -1;
+	s.vol.mx.fd = -1;
 	FILE *logf = stderr;
 	if (logpath && !(logf = fopen(logpath, "we"))) {
 		fprintf(stderr, "pekskal: %s: %s\n", logpath, strerror(errno));
@@ -328,6 +426,9 @@ int main(int argc, char **argv)
 		fprintf(stderr, "pekskal: WAYLAND_DISPLAY=%s\n", pk_wl_socket(s.wl));
 	if (pk_app_init(&s.app, &s.ui, s.wl, &s.log))
 		goto out;
+	if (pk_volume_init(&s.vol, &s.ui, stderr))
+		goto out;
+	open_volume(&s, card_id, keys, jack, verbose);
 	static struct pk_applist apps_list;
 	load_apps(&apps_list, apps, app_cmd, app_user);
 	if (pk_app_set_apps(&s.app, &apps_list, app_user))
@@ -342,9 +443,24 @@ int main(int argc, char **argv)
 		pk_loop_add(&s.loop, s.tfd, on_timer, &s);
 	if (s.sfd >= 0)
 		pk_loop_add(&s.loop, s.sfd, on_signal, &s);
+	if (pk_volume_active(&s.vol))
+		pk_loop_add(&s.loop, s.vol.mx.fd, on_mixer, &s);
+	if (s.vfd >= 0)
+		pk_loop_add(&s.loop, s.vfd, on_vol_timer, &s);
+	if (s.keys_fd >= 0)
+		pk_loop_add(&s.loop, s.keys_fd, on_vol_input, &s);
+	if (s.jack_fd >= 0)
+		pk_loop_add(&s.loop, s.jack_fd, on_vol_input, &s);
 	ret = pk_loop_run(&s.loop) ? 1 : 0;
 
 out:
+	pk_volume_finish(&s.vol);
+	if (s.keys_fd >= 0)
+		close(s.keys_fd);
+	if (s.jack_fd >= 0)
+		close(s.jack_fd);
+	if (s.vfd >= 0)
+		close(s.vfd);
 	pk_app_finish(&s.app);
 	pk_wl_destroy(s.wl);
 	pk_touch_close(&s.touch);

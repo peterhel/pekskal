@@ -58,4 +58,14 @@ void pk_volume_mixer(struct pk_volume *v);
 uint64_t pk_volume_deadline(const struct pk_volume *v);
 void pk_volume_tick(struct pk_volume *v, uint64_t now_us);
 
+/*
+ * Öppna evdev-enheten path, eller (path NULL) den första /dev/input/event* som kan ge type/code
+ * (EVIOCGBIT), t.ex. EV_KEY/KEY_VOLUMEUP eller EV_SW/SW_HEADPHONE_INSERT. -1 om ingen.
+ */
+int pk_volume_open_input(const char *path, unsigned type, unsigned code, FILE *log);
+/* Uttagets läge nu (EVIOCGSW): 1 inne, 0 ute, -1 okänt. */
+int pk_volume_jack_state(int fd);
+/* Läs allt på en evdev-fd (icke-blockerande) och mata pk_volume_input. -1 om enheten försvann. */
+int pk_volume_read(struct pk_volume *v, int fd, uint64_t now_us);
+
 #endif
