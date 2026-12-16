@@ -220,22 +220,32 @@ int pk_ctl_listen(struct pk_ctl *c, const char *path)
 	return 0;
 }
 
+/* Släng det som väntar på fd:n, så att close inte ger klienten ECONNRESET före svaret. */
+static void discard(int fd)
+{
+	char b[PK_CTL_LINE_MAX];
+	while (recv(fd, b, sizeof(b), MSG_DONTWAIT) > 0)
+		;
+}
+
 int pk_ctl_add_client(struct pk_ctl *c, int fd)
 {
 	uid_t uid = (uid_t)-1;
-	if (c->peer_uid(fd, &uid) || uid != 0) {
+	bool root = !c->peer_uid(fd, &uid) && uid == 0;
+	if (!root) {
 		fprintf(c->log, "pekskal: kontrollsocketen: uid %d avvisad, bara root\n", (int)uid);
 		reply(fd, "fel bara root får styra skalet");
-		close(fd);
-		return -1;
 	}
 	for (int i = 0; i < PK_CTL_CLIENTS; i++) {
 		if (c->cl[i] < 0 && !pk_loop_add(c->loop, fd, on_client, c)) {
 			c->cl[i] = fd;
-			return 0;
+			c->rejected[i] = !root;
+			return root ? 0 : -1;
 		}
 	}
-	reply(fd, "fel för många anslutningar");
+	if (root)
+		reply(fd, "fel för många anslutningar");
+	discard(fd);
 	close(fd);
 	return -1;
 }
@@ -243,8 +253,10 @@ int pk_ctl_add_client(struct pk_ctl *c, int fd)
 static void drop_client(struct pk_ctl *c, int fd)
 {
 	for (int i = 0; i < PK_CTL_CLIENTS; i++)
-		if (c->cl[i] == fd)
+		if (c->cl[i] == fd) {
 			c->cl[i] = -1;
+			c->rejected[i] = false;
+		}
 	if (c->g.fd == fd)
 		c->g.fd = -1; /* trycket går klart ändå, men ingen får svar */
 	pk_loop_remove(c->loop, fd);
@@ -544,6 +556,13 @@ static void run(struct pk_ctl *c, int fd, const char *line)
 static void on_client(void *data, int fd, short revents)
 {
 	struct pk_ctl *c = data;
+	for (int i = 0; i < PK_CTL_CLIENTS; i++) {
+		if (c->cl[i] == fd && c->rejected[i]) {
+			discard(fd);
+			drop_client(c, fd);
+			return;
+		}
+	}
 	char line[PK_CTL_LINE_MAX + 1];
 	ssize_t n = recv(fd, line, sizeof(line) - 1, MSG_DONTWAIT);
 	if (n < 0 && (errno == EAGAIN || errno == EINTR) && !(revents & (POLLHUP | POLLERR)))

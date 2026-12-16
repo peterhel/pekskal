@@ -311,6 +311,25 @@ static void test_shell(void)
 	fake_uid = 1000;
 	CHECK_EQ(ctl_connect(why, sizeof(why)), -1);
 	CHECK_STR(why, "fel bara root");
+	/* Kommandot ligger redan oläst hos skalet när det avvisar (som pkctl: connect, send): svaret
+	 * ska ändå fram, inte försvinna i ECONNRESET när skalet stänger. */
+	{
+		int sv[2];
+		CHECK_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv), 0);
+		CHECK_EQ(send(sv[1], "state", 5, 0), 5);
+		CHECK_EQ(pk_ctl_add_client(&S.ctl, sv[0]), -1);
+		CHECK_STR(cmd(sv[1], NULL, NULL), "fel bara root");
+		char b[8];
+		CHECK_EQ(recv(sv[1], b, sizeof(b), MSG_DONTWAIT), 0); /* sedan stängt */
+		close(sv[1]);
+		/* Skickar den efter avvisningen: svaret är kvar att läsa. */
+		CHECK_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv), 0);
+		CHECK_EQ(pk_ctl_add_client(&S.ctl, sv[0]), -1);
+		send(sv[1], "state", 5, MSG_NOSIGNAL);
+		CHECK_STR(cmd(sv[1], NULL, NULL), "fel bara root");
+		close(sv[1]);
+		pk_loop_once(&S.loop, 0);
+	}
 	fake_uid = 0;
 	int fd = ctl_connect(why, sizeof(why));
 	CHECK(fd >= 0);

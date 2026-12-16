@@ -79,6 +79,9 @@ struct pk_ctl {
 	int lfd; /* lyssnar, -1 = ingen socket */
 	int tfd; /* tryckets timer */
 	int cl[PK_CTL_CLIENTS]; /* -1 = ledig */
+	/* Avvisad: har fått sitt 'fel', stängs när det den skickat är läst. Stängs en unix-socket
+	 * med oläst data får klienten ECONNRESET i stället för svaret. */
+	bool rejected[PK_CTL_CLIENTS];
 	char path[PK_CTL_PATH_MAX];
 	char dir[PK_CTL_PATH_MAX];
 	/* Pågående tryck eller drag. fd: den som väntar på svar, -1 = ingen (gått). */
@@ -100,7 +103,7 @@ int pk_ctl_init(struct pk_ctl *c, struct pk_loop *loop, struct pk_app *app, stru
  */
 int pk_ctl_listen(struct pk_ctl *c, const char *path);
 /* En ansluten klient (från accept eller en socketpair i tester). Inte root, eller fullt: svar
- * 'fel …' och fd:n stängs, -1. */
+ * 'fel …', -1; fd:n stängs när det klienten skickat är läst (ledig plats) eller direkt. */
 int pk_ctl_add_client(struct pk_ctl *c, int fd);
 /* Stäng allt och ta bort socketen. Går bra på en nollställd struct som aldrig startats. */
 void pk_ctl_finish(struct pk_ctl *c);
