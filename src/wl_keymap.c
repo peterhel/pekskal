@@ -113,28 +113,6 @@ uint32_t pk_keysym_from_cp(uint32_t cp)
 	return 0;
 }
 
-uint32_t pk_utf8_next(const char **s)
-{
-	const unsigned char *p = (const unsigned char *)*s;
-	if (!*p)
-		return 0;
-	int n = *p < 0x80 ? 0 : (*p & 0xe0) == 0xc0 ? 1 : (*p & 0xf0) == 0xe0 ? 2 : (*p & 0xf8) == 0xf0 ? 3 : -1;
-	if (n < 0) {
-		*s += 1;
-		return 0xfffd;
-	}
-	uint32_t cp = n ? *p & (0x3f >> n) : *p;
-	for (int i = 1; i <= n; i++) {
-		if ((p[i] & 0xc0) != 0x80) {
-			*s += i;
-			return 0xfffd;
-		}
-		cp = cp << 6 | (p[i] & 0x3f);
-	}
-	*s += n + 1;
-	return cp;
-}
-
 char *pk_keymap_string(size_t *len)
 {
 	char *buf = NULL;

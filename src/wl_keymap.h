@@ -11,6 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "utf8.h"
+
 /* Masker i wl_keyboard.modifiers (xkb:s modindex: Shift = 0, Mod5 = 7). */
 #define PK_MOD_SHIFT (1u << 0)
 #define PK_MOD_ALTGR (1u << 7)
@@ -29,8 +31,6 @@
 bool pk_keymap_lookup(uint32_t keysym, uint32_t *code, uint32_t *mods);
 /* Unicode-tecken → keysym. \n och \r blir Return, \b BackSpace, \t Tab. 0 om det inte går. */
 uint32_t pk_keysym_from_cp(uint32_t cp);
-/* Läs ett UTF-8-tecken och flytta *s. 0 vid slut; ogiltiga byte blir U+FFFD. */
-uint32_t pk_utf8_next(const char **s);
 /* xkb-texten (keymap-formatet XKB_V1), NUL-avslutad. *len räknar med NUL. free() efteråt. */
 char *pk_keymap_string(size_t *len);
 

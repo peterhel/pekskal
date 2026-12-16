@@ -1,6 +1,6 @@
 /*
- * Demo för steg 1: enfärgat hem, ett tryck ritar en fylld ruta under fingret som syns i nästa
- * flip. Varje tryck loggas med input-, ritnings- och flip-tid.
+ * Skalet: hem med textrad och tangentbord. Ett tryck på en tangent ritar bokstaven i samma varv
+ * i loopen, så den syns i nästa flip. Varje tryck loggas med input-, ritnings- och flip-tid.
  */
 #include <errno.h>
 #include <getopt.h>
@@ -18,11 +18,8 @@
 #include "surface.h"
 #include "timelog.h"
 #include "touch.h"
+#include "ui_shell.h"
 #include "wl_server.h"
-
-#define BG_COLOR pk_rgb(0x20, 0x30, 0x48)
-#define DOT_COLOR pk_rgb(0xf0, 0xc0, 0x40)
-#define DOT_MM 8.0
 
 struct shell {
 	struct pk_display *disp;
@@ -31,6 +28,7 @@ struct shell {
 	struct pk_loop loop;
 	struct pk_metrics m;
 	struct pk_timelog log;
+	struct pk_ui ui;
 	struct pk_wl *wl;
 	int sfd;
 };
@@ -40,14 +38,7 @@ static void on_touch(void *data, const struct pk_touch_event *ev)
 	struct shell *s = data;
 	if (pk_wl_touch(s->wl, ev))
 		return;
-	if (ev->type == PK_TOUCH_UP)
-		return;
-	if (ev->type == PK_TOUCH_DOWN)
-		pk_timelog_input(&s->log, ev->t_us, ev->x, ev->y);
-	int w = pk_mm_to_px_x(&s->m, DOT_MM), h = pk_mm_to_px_y(&s->m, DOT_MM);
-	struct pk_rect r = { ev->x - w / 2, ev->y - h / 2, w, h };
-	pk_fb_fill(pk_surface_fb(&s->comp, PK_SURF_BG), r, DOT_COLOR);
-	pk_surface_damage(&s->comp, PK_SURF_BG, r);
+	pk_ui_touch(&s->ui, ev); /* loggar trycket om det ritade något */
 }
 
 static void on_flip(void *data, uint64_t t_us)
@@ -124,13 +115,14 @@ static void on_signal_handler(int sig)
 static void usage(void)
 {
 	fprintf(stderr, "användning: pekskal [--card /dev/dri/card1] [--input /dev/input/event0]\n"
-			"                [--mm BREDDxHÖJD] [--log FIL] [--socket NAMN]\n"
+			"                [--mm BREDDxHÖJD] [--log FIL] [--font TTF] [--socket NAMN]\n"
 			"                [--swap-xy] [--invert-x] [--invert-y]\n");
 }
 
 int main(int argc, char **argv)
 {
 	const char *card = "/dev/dri/card1", *input = "/dev/input/event0", *logpath = NULL;
+	const char *font = PK_DEFAULT_FONT;
 	const char *socket = NULL;
 	int flag_w_mm = 0, flag_h_mm = 0;
 	unsigned touch_flags = 0;
@@ -139,6 +131,7 @@ int main(int argc, char **argv)
 		{ "input", required_argument, NULL, 'i' },
 		{ "mm", required_argument, NULL, 'm' },
 		{ "log", required_argument, NULL, 'l' },
+		{ "font", required_argument, NULL, 'f' },
 		{ "socket", required_argument, NULL, 'w' },
 		{ "swap-xy", no_argument, NULL, 's' },
 		{ "invert-x", no_argument, NULL, 'x' },
@@ -151,6 +144,7 @@ int main(int argc, char **argv)
 		case 'c': card = optarg; break;
 		case 'i': input = optarg; break;
 		case 'l': logpath = optarg; break;
+		case 'f': font = optarg; break;
 		case 'w': socket = optarg; break;
 		case 's': touch_flags |= PK_TOUCH_SWAP_XY; break;
 		case 'x': touch_flags |= PK_TOUCH_INVERT_X; break;
@@ -217,11 +211,9 @@ int main(int argc, char **argv)
 		goto out;
 
 	pk_comp_init(&s.comp, s.m.w_px, s.m.h_px);
-	if (pk_surface_alloc(&s.comp, PK_SURF_BG, 0, 0, s.m.w_px, s.m.h_px))
+	if (pk_ui_init(&s.ui, &s.comp, &s.m, font))
 		goto out;
-	struct pk_fb *bg = pk_surface_fb(&s.comp, PK_SURF_BG);
-	pk_fb_fill(bg, (struct pk_rect){ 0, 0, bg->w, bg->h }, BG_COLOR);
-	pk_surface_set_visible(&s.comp, PK_SURF_BG, true);
+	s.ui.log = &s.log;
 
 	/* Appytan: hela skärmen tills vidare; byter den storlek ska pk_wl_configure anropas. */
 	if (pk_surface_alloc(&s.comp, PK_SURF_APP, 0, 0, s.m.w_px, s.m.h_px))
@@ -250,6 +242,7 @@ out:
 	pk_wl_destroy(s.wl);
 	pk_touch_close(&s.touch);
 	pk_display_close(s.disp);
+	pk_ui_finish(&s.ui);
 	pk_comp_finish(&s.comp);
 	if (s.sfd >= 0)
 		close(s.sfd);
