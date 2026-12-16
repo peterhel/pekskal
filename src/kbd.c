@@ -216,6 +216,12 @@ bool pk_kbd_touch(struct pk_kbd *k, const struct pk_touch_event *ev)
 	return true;
 }
 
+void pk_kbd_send(struct pk_kbd *k, const char *utf8)
+{
+	uint32_t sym = !strcmp(utf8, "\b") ? PK_KEY_BACKSPACE : !strcmp(utf8, "\n") ? PK_KEY_RETURN : keysym(utf8);
+	emit(k, utf8, sym);
+}
+
 int pk_kbd_find(const struct pk_kbd *k, const char *utf8)
 {
 	for (int i = 0; i < k->nkeys; i++)

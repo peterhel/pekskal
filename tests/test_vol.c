@@ -709,6 +709,7 @@ static void test_volume(void)
 	struct pk_volume v;
 	CHECK_EQ(pk_volume_init(&v, &r.ui, stderr), 0);
 	CHECK(!pk_volume_active(&v));
+	CHECK_EQ(pk_volume_set(&v, 50, 0), -1);
 	/* Utan mixer: knapparna gör inget, inget fält. */
 	key(&v, KEY_VOLUMEUP, 1, 0);
 	key(&v, KEY_VOLUMEUP, 0, 0);
@@ -839,6 +840,31 @@ static void test_volume(void)
 	CHECK(!pk_volume_touch(&v, &ev, t));
 	frame(&r);
 	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "volym-tyst.ppm"), 0);
+
+	/* Kontrollsocketens vol N: som ett drag på listen; 0 är tyst och nästa upp tar tillbaka nivån. */
+	int pct0 = v.pct;
+	bool muted0 = v.muted;
+	CHECK_EQ(pk_volume_set(&v, 40, t), 0);
+	CHECK(!v.muted);
+	CHECK_EQ(v.pct, 40);
+	CHECK_EQ(r.ui.home.vol_pct, 40);
+	CHECK_EQ(master(&f), pk_mixer_from_pct(&v.mx.master, 40));
+	CHECK(pk_volbar_visible(&v.bar));
+	CHECK_EQ(pk_volume_set(&v, 0, t), 0);
+	CHECK(v.muted);
+	CHECK_EQ(master(&f), 0);
+	CHECK_EQ(pk_volume_set(&v, 250, t), 0);
+	CHECK_EQ(v.pct, 100);
+	pk_volume_set(&v, 0, t);
+	struct input_event up = iev(EV_KEY, KEY_VOLUMEUP, 1);
+	pk_volume_input(&v, &up, t);
+	up.value = 0;
+	pk_volume_input(&v, &up, t);
+	CHECK(!v.muted);
+	CHECK_EQ(v.pct, 100);
+	pk_volume_set(&v, muted0 ? 0 : pct0, t); /* som förut för resten */
+	v.pct = pct0;
+	pk_volume_tick(&v, t + 10000 * MS);
 
 	/* Uttaget: in = högtalaren av och hörlurarna på (alla kanaler), ut = tvärtom. */
 	struct input_event sw = iev(EV_SW, SW_HEADPHONE_INSERT, 1);

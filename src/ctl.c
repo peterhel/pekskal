@@ -1,0 +1,584 @@
+#include "ctl.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/timerfd.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include "pngw.h"
+#include "surface.h"
+#include "timelog.h"
+#include "utf8.h"
+#include "volume.h"
+#include "wl_app.h"
+
+static const struct {
+	const char *name;
+	enum pk_ctl_op op;
+	int nums; /* antal heltal */
+} cmds[] = {
+	{ "shot", PK_CTL_SHOT, 0 }, { "tap", PK_CTL_TAP, 2 },   { "drag", PK_CTL_DRAG, 5 },
+	{ "key", PK_CTL_KEY, 0 },   { "vol", PK_CTL_VOL, 1 },   { "back", PK_CTL_BACK, 0 },
+	{ "show", PK_CTL_SHOW, 0 }, { "apps", PK_CTL_APPS, 0 }, { "state", PK_CTL_STATE, 0 },
+};
+
+/* key: \n, \b och \\ avkodas; annat efter \ är fel. */
+static int unescape(const char *s, char *out, size_t max)
+{
+	size_t n = 0;
+	for (; *s; s++) {
+		char ch = *s;
+		if (ch == '\\') {
+			s++;
+			ch = *s == 'n' ? '\n' : *s == 'b' ? '\b' : *s == '\\' ? '\\' : 0;
+			if (!ch)
+				return -1;
+		}
+		if (n + 1 >= max)
+			return -1;
+		out[n++] = ch;
+	}
+	out[n] = 0;
+	return 0;
+}
+
+int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
+{
+	memset(c, 0, sizeof(*c));
+	char buf[PK_CTL_LINE_MAX];
+	size_t len = strlen(line);
+	if (len >= sizeof(buf)) {
+		*err = "för lång rad";
+		return -1;
+	}
+	memcpy(buf, line, len + 1);
+	if (len && buf[len - 1] == '\n')
+		buf[--len] = 0;
+	char *rest = buf + strcspn(buf, " ");
+	if (*rest)
+		*rest++ = 0;
+	int k = -1;
+	for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++)
+		if (!strcmp(buf, cmds[i].name))
+			k = (int)i;
+	if (k < 0) {
+		*err = "okänt kommando (shot, tap, drag, key, vol, back, show, apps, state)";
+		return -1;
+	}
+	c->op = cmds[k].op;
+	switch (c->op) {
+	case PK_CTL_KEY:
+		if (!*rest || unescape(rest, c->arg, sizeof(c->arg))) {
+			*err = "key TEXT (\\n enter, \\b radera, \\\\ bakstreck)";
+			return -1;
+		}
+		return 0;
+	case PK_CTL_SHOW:
+		if (!*rest) {
+			*err = "show NAMN";
+			return -1;
+		}
+		snprintf(c->arg, sizeof(c->arg), "%s", rest);
+		return 0;
+	case PK_CTL_SHOT: {
+		char *tok = strtok(rest, " ");
+		if (tok && !strcmp(tok, "-ppm")) {
+			c->ppm = true;
+			tok = strtok(NULL, " ");
+		}
+		if (tok) {
+			snprintf(c->arg, sizeof(c->arg), "%s", tok);
+			if (tok[0] != '/' || strtok(NULL, " ")) {
+				*err = "shot [-ppm] [/absolut/fil]";
+				return -1;
+			}
+		}
+		return 0;
+	}
+	default:
+		break;
+	}
+	int got = 0;
+	for (char *tok = strtok(rest, " "); tok; tok = strtok(NULL, " ")) {
+		char *end;
+		long v = strtol(tok, &end, 10);
+		if (*end || end == tok || got == cmds[k].nums || v < -100000 || v > 100000)
+			goto bad;
+		c->n[got++] = (int)v;
+	}
+	if (got != cmds[k].nums)
+		goto bad;
+	if (c->op == PK_CTL_DRAG && (c->n[4] <= 0 || c->n[4] > PK_CTL_DRAG_MAX_MS)) {
+		*err = "drag: MS ska vara 1..10000";
+		return -1;
+	}
+	return 0;
+bad:
+	*err = c->op == PK_CTL_TAP ? "tap X Y" : c->op == PK_CTL_DRAG ? "drag X1 Y1 X2 Y2 MS" :
+	       c->op == PK_CTL_VOL ? "vol N" : "inga argument";
+	return -1;
+}
+
+static void reply(int fd, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void reply(int fd, const char *fmt, ...)
+{
+	if (fd < 0)
+		return;
+	char buf[PK_CTL_REPLY_MAX];
+	va_list ap;
+	va_start(ap, fmt);
+	int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	if (n >= (int)sizeof(buf))
+		n = sizeof(buf) - 1;
+	/* Ett paket; får det inte plats i socketens buffert tappas svaret hellre än att loopen väntar. */
+	send(fd, buf, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+static int default_peer_uid(int fd, uid_t *uid)
+{
+	struct ucred cr;
+	socklen_t len = sizeof(cr);
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len))
+		return -1;
+	*uid = cr.uid;
+	return 0;
+}
+
+static void on_client(void *data, int fd, short revents);
+static void on_listen(void *data, int fd, short revents);
+static void on_timer(void *data, int fd, short revents);
+
+int pk_ctl_init(struct pk_ctl *c, struct pk_loop *loop, struct pk_app *app, struct pk_volume *vol,
+		pk_touch_cb touch, void *touch_data, FILE *log)
+{
+	*c = (struct pk_ctl){ .loop = loop, .app = app, .vol = vol, .touch = touch, .touch_data = touch_data,
+			      .log = log ? log : stderr, .peer_uid = default_peer_uid, .lfd = -1, .g.fd = -1 };
+	for (int i = 0; i < PK_CTL_CLIENTS; i++)
+		c->cl[i] = -1;
+	c->tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	if (c->tfd < 0 || pk_loop_add(loop, c->tfd, on_timer, c)) {
+		if (log)
+			fprintf(log, "pekskal: kontrollsocketens timer: %s\n", strerror(errno));
+		if (c->tfd >= 0)
+			close(c->tfd);
+		c->tfd = -1;
+		return -1;
+	}
+	return 0;
+}
+
+int pk_ctl_listen(struct pk_ctl *c, const char *path)
+{
+	const char *slash = strrchr(path, '/');
+	if (path[0] != '/' || strlen(path) >= sizeof(c->path) || slash == path) {
+		fprintf(c->log, "pekskal: kontrollsocketen %s: ska vara en absolut sökväg i en egen katalog, "
+				"kortare än %zu tecken\n", path, sizeof(c->path));
+		return -1;
+	}
+	snprintf(c->dir, sizeof(c->dir), "%.*s", (int)(slash - path), path);
+	struct stat st;
+	if ((mkdir(c->dir, 0700) && errno != EEXIST) || lstat(c->dir, &st)) {
+		fprintf(c->log, "pekskal: %s: %s\n", c->dir, strerror(errno));
+		return -1;
+	}
+	if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid()) {
+		fprintf(c->log, "pekskal: %s är inte en katalog som skalets användare äger\n", c->dir);
+		return -1;
+	}
+	if ((st.st_mode & 0777) != 0700 && chmod(c->dir, 0700)) {
+		fprintf(c->log, "pekskal: chmod 0700 %s: %s\n", c->dir, strerror(errno));
+		return -1;
+	}
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	snprintf(a.sun_path, sizeof(a.sun_path), "%s", path);
+	unlink(path); /* från ett skal som dog */
+	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	mode_t old = umask(0077);
+	int r = fd < 0 ? -1 : bind(fd, (struct sockaddr *)&a, sizeof(a));
+	umask(old);
+	const char *what = fd < 0 ? "socket" : r ? "bind" : chmod(path, 0600) ? "chmod" : listen(fd, PK_CTL_CLIENTS) ? "listen" : NULL;
+	if (what || pk_loop_add(c->loop, fd, on_listen, c)) {
+		fprintf(c->log, "pekskal: kontrollsocketen %s: %s: %s\n", path, what ? what : "loopen",
+			what ? strerror(errno) : "full");
+		if (fd >= 0)
+			close(fd);
+		if (!r)
+			unlink(path);
+		return -1;
+	}
+	c->lfd = fd;
+	snprintf(c->path, sizeof(c->path), "%s", path);
+	return 0;
+}
+
+/* Släng det som väntar på fd:n, så att close inte ger klienten ECONNRESET före svaret. */
+static void discard(int fd)
+{
+	char b[PK_CTL_LINE_MAX];
+	while (recv(fd, b, sizeof(b), MSG_DONTWAIT) > 0)
+		;
+}
+
+int pk_ctl_add_client(struct pk_ctl *c, int fd)
+{
+	uid_t uid = (uid_t)-1;
+	bool root = !c->peer_uid(fd, &uid) && uid == 0;
+	if (!root) {
+		fprintf(c->log, "pekskal: kontrollsocketen: uid %d avvisad, bara root\n", (int)uid);
+		reply(fd, "fel bara root får styra skalet");
+	}
+	for (int i = 0; i < PK_CTL_CLIENTS; i++) {
+		if (c->cl[i] < 0 && !pk_loop_add(c->loop, fd, on_client, c)) {
+			c->cl[i] = fd;
+			c->rejected[i] = !root;
+			return root ? 0 : -1;
+		}
+	}
+	if (root)
+		reply(fd, "fel för många anslutningar");
+	discard(fd);
+	close(fd);
+	return -1;
+}
+
+static void drop_client(struct pk_ctl *c, int fd)
+{
+	for (int i = 0; i < PK_CTL_CLIENTS; i++)
+		if (c->cl[i] == fd) {
+			c->cl[i] = -1;
+			c->rejected[i] = false;
+		}
+	if (c->g.fd == fd)
+		c->g.fd = -1; /* trycket går klart ändå, men ingen får svar */
+	pk_loop_remove(c->loop, fd);
+	close(fd);
+}
+
+void pk_ctl_finish(struct pk_ctl *c)
+{
+	if (!c->loop) /* aldrig startad */
+		return;
+	for (int i = 0; i < PK_CTL_CLIENTS; i++)
+		if (c->cl[i] >= 0)
+			drop_client(c, c->cl[i]);
+	if (c->lfd >= 0) {
+		pk_loop_remove(c->loop, c->lfd);
+		close(c->lfd);
+		unlink(c->path);
+		c->lfd = -1;
+	}
+	if (c->tfd >= 0) {
+		pk_loop_remove(c->loop, c->tfd);
+		close(c->tfd);
+		c->tfd = -1;
+	}
+}
+
+static void on_listen(void *data, int fd, short revents)
+{
+	(void)revents;
+	struct pk_ctl *c = data;
+	for (int cfd; (cfd = accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC)) >= 0;)
+		pk_ctl_add_client(c, cfd);
+}
+
+/* --- tryck och drag --- */
+
+static void send_touch(struct pk_ctl *c, enum pk_touch_type type, int x, int y)
+{
+	struct pk_touch_event ev = { type, PK_TOUCH_SYNTH_SLOT, x, y, pk_now_us() };
+	c->g.x = x;
+	c->g.y = y;
+	c->touch(c->touch_data, &ev);
+}
+
+static void arm(struct pk_ctl *c, uint64_t at_us)
+{
+	struct itimerspec it = { .it_value = { at_us / 1000000, at_us % 1000000 * 1000 } };
+	timerfd_settime(c->tfd, TFD_TIMER_ABSTIME, &it, NULL);
+}
+
+/* Ett steg: MOTION mot målet, eller UP när tiden är ute. */
+static void step(struct pk_ctl *c)
+{
+	uint64_t t = pk_now_us() - c->g.t0;
+	if (t >= c->g.dur_us) {
+		if (c->g.x != c->g.x2 || c->g.y != c->g.y2)
+			send_touch(c, PK_TOUCH_MOTION, c->g.x2, c->g.y2);
+		send_touch(c, PK_TOUCH_UP, c->g.x2, c->g.y2);
+		c->g.on = false;
+		reply(c->g.fd, "ok");
+		c->g.fd = -1;
+		return;
+	}
+	int x = c->g.x1 + (int)((int64_t)(c->g.x2 - c->g.x1) * (int64_t)t / (int64_t)c->g.dur_us);
+	int y = c->g.y1 + (int)((int64_t)(c->g.y2 - c->g.y1) * (int64_t)t / (int64_t)c->g.dur_us);
+	if (x != c->g.x || y != c->g.y)
+		send_touch(c, PK_TOUCH_MOTION, x, y);
+	uint64_t next = c->g.t0 + t - t % (PK_CTL_STEP_MS * 1000) + PK_CTL_STEP_MS * 1000;
+	arm(c, next < c->g.t0 + c->g.dur_us ? next : c->g.t0 + c->g.dur_us);
+}
+
+static void on_timer(void *data, int fd, short revents)
+{
+	(void)revents;
+	struct pk_ctl *c = data;
+	uint64_t n;
+	if (read(fd, &n, sizeof(n)) == sizeof(n) && c->g.on)
+		step(c);
+}
+
+static void gesture(struct pk_ctl *c, int fd, int x1, int y1, int x2, int y2, int ms, bool drag)
+{
+	const struct pk_comp *comp = c->app->ui->comp;
+	int xs[2] = { x1, x2 }, ys[2] = { y1, y2 };
+	for (int i = 0; i < 2; i++) {
+		if (xs[i] < 0 || ys[i] < 0 || xs[i] >= comp->w || ys[i] >= comp->h) {
+			reply(fd, "fel utanför skärmen (%dx%d)", comp->w, comp->h);
+			return;
+		}
+	}
+	if (c->g.on) {
+		reply(fd, "fel ett tryck pågår redan");
+		return;
+	}
+	c->g.on = true;
+	c->g.fd = fd;
+	c->g.x1 = x1, c->g.y1 = y1, c->g.x2 = x2, c->g.y2 = y2;
+	c->g.dur_us = (uint64_t)ms * 1000;
+	send_touch(c, PK_TOUCH_DOWN, x1, y1);
+	c->g.t0 = pk_now_us();
+	arm(c, c->g.t0 + (drag && ms > PK_CTL_STEP_MS ? PK_CTL_STEP_MS : ms) * 1000ULL);
+}
+
+/* --- skärmdump --- */
+
+/* I barnet: komponera, skriv till FIL.tmp, döp om. Svaret till klienten. */
+static void shot_child(struct pk_ctl *c, int fd, const char *path, bool ppm)
+{
+	const struct pk_comp *comp = c->app->ui->comp;
+	struct pk_fb fb = { malloc((size_t)comp->w * comp->h * 4), comp->w, comp->h, comp->w };
+	char tmp[PK_CTL_LINE_MAX + 8];
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	int r = -1, out = -1;
+	if (fb.px) {
+		pk_comp_compose(comp, &fb);
+		if (ppm) {
+			r = pk_fb_write_ppm(&fb, tmp);
+		} else if ((out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644)) >= 0) {
+			r = pk_png_write(out, &fb);
+			if (close(out))
+				r = -1;
+		}
+	}
+	if (!r && rename(tmp, path))
+		r = -1;
+	if (r) {
+		reply(fd, "fel %s: %s", fb.px ? path : "minne", strerror(errno));
+		unlink(tmp);
+	} else {
+		reply(fd, "ok %s %dx%d", path, fb.w, fb.h);
+	}
+}
+
+static void shot(struct pk_ctl *c, int fd, const struct pk_ctl_cmd *cmd)
+{
+	char path[PK_CTL_LINE_MAX];
+	if (cmd->arg[0])
+		snprintf(path, sizeof(path), "%s", cmd->arg);
+	else if (c->dir[0])
+		snprintf(path, sizeof(path), "%s/%s.%s", c->dir, PK_CTL_SHOT_NAME, cmd->ppm ? "ppm" : "png");
+	else {
+		reply(fd, "fel ange FIL");
+		return;
+	}
+	/*
+	 * Barnet får ytorna som de är nu (kopia vid skrivning) och gör allt tunga; skalet gör bara
+	 * fork. Barnet svarar själv, så skalet släpper anslutningen.
+	 */
+	pid_t pid = fork();
+	if (pid < 0) {
+		reply(fd, "fel fork: %s", strerror(errno));
+		return;
+	}
+	if (pid == 0) {
+		/* Inget av skalets (drm, pekskärm, klienter) i barnet utom svaret. */
+		if (fd > 3)
+			close_range(3, (unsigned)fd - 1, 0);
+		close_range((unsigned)fd + 1, ~0U, 0);
+		setpriority(PRIO_PROCESS, 0, PK_CTL_SHOT_NICE);
+		shot_child(c, fd, path, cmd->ppm);
+		_exit(0);
+	}
+	c->last_shot = pid;
+	drop_client(c, fd);
+}
+
+/* --- resten --- */
+
+static int app_by_name(const struct pk_app *a, const char *name)
+{
+	for (int i = 0; i < PK_APP_MAX; i++)
+		if (a->e[i].used && !strcmp(a->e[i].name, name))
+			return i;
+	for (int i = 0; i < PK_APP_MAX; i++)
+		if (a->e[i].used && !strcasecmp(a->e[i].name, name))
+			return i;
+	return -1;
+}
+
+static void show(struct pk_ctl *c, int fd, const char *name)
+{
+	struct pk_app *a = c->app;
+	int i = app_by_name(a, name);
+	if (i < 0) {
+		reply(fd, "fel ingen app heter '%s'", name);
+		return;
+	}
+	struct pk_app_entry *e = &a->e[i];
+	if (a->cur != i) {
+		/* Som ett tryck på rutan: visa, starta, eller stäng en som kör men inte går att visa. */
+		struct pk_home *h = &a->ui->home;
+		if (h->on_app)
+			h->on_app(h->app_data, i);
+	}
+	if (a->cur == i)
+		reply(fd, "ok visas %s", e->name);
+	else if (e->launching)
+		reply(fd, "ok startar %s", e->name);
+	else if (e->closing)
+		reply(fd, "fel %s visade inget och stängs", e->name);
+	else
+		reply(fd, "fel %s gick inte att starta", e->name);
+}
+
+static void apps(struct pk_ctl *c, int fd)
+{
+	const struct pk_app *a = c->app;
+	char buf[PK_CTL_REPLY_MAX];
+	int n = 0, count = 0;
+	for (int i = 0; i < PK_APP_MAX; i++)
+		count += a->e[i].used;
+	n += snprintf(buf + n, sizeof(buf) - n, "ok %d", count);
+	for (int i = 0; i < PK_APP_MAX && n < (int)sizeof(buf); i++) {
+		const struct pk_app_entry *e = &a->e[i];
+		if (!e->used)
+			continue;
+		const char *st = e->closing ? "stängs" : e->launching ? "startar" : e->client || e->pid ? "kör" : "av";
+		n += snprintf(buf + n, sizeof(buf) - n, "\n%s\t%s%s", e->name, st, a->cur == i ? " visas" : "");
+		if (e->pid && n < (int)sizeof(buf))
+			n += snprintf(buf + n, sizeof(buf) - n, " pid=%d", (int)e->pid);
+	}
+	reply(fd, "%s", buf);
+}
+
+static long rss_kb(void)
+{
+	long size, res = -1;
+	FILE *f = fopen("/proc/self/statm", "re");
+	if (f && fscanf(f, "%ld %ld", &size, &res) != 2)
+		res = -1;
+	if (f)
+		fclose(f);
+	return res < 0 ? -1 : res * (sysconf(_SC_PAGESIZE) / 1024);
+}
+
+static void state(struct pk_ctl *c, int fd)
+{
+	const struct pk_app *a = c->app;
+	char vol[16] = "ingen";
+	if (c->vol && pk_volume_active(c->vol)) {
+		if (c->vol->muted)
+			snprintf(vol, sizeof(vol), "tyst");
+		else
+			snprintf(vol, sizeof(vol), "%d%%", c->vol->pct);
+	}
+	reply(fd, "ok vol=%s rss=%ldkB visad=%s", vol, rss_kb(), a->cur >= 0 ? a->e[a->cur].name : "hem");
+}
+
+static void key(struct pk_ctl *c, int fd, const char *text)
+{
+	int n = 0;
+	for (const char *s = text; *s;) {
+		const char *start = s;
+		if (pk_utf8_next(&s) == 0xfffd) {
+			reply(fd, "fel ogiltig utf-8 efter %d tecken", n);
+			return;
+		}
+		char ch[8];
+		snprintf(ch, sizeof(ch), "%.*s", (int)(s - start), start);
+		pk_kbd_send(&c->app->ui->kbd, ch);
+		n++;
+	}
+	reply(fd, "ok %d tecken", n);
+}
+
+static void run(struct pk_ctl *c, int fd, const char *line)
+{
+	struct pk_ctl_cmd cmd;
+	const char *err;
+	if (pk_ctl_parse(line, &cmd, &err)) {
+		reply(fd, "fel %s", err);
+		return;
+	}
+	if (cmd.op != PK_CTL_STATE && cmd.op != PK_CTL_APPS)
+		fprintf(c->log, "pekskal: ctl: %s\n", line);
+	switch (cmd.op) {
+	case PK_CTL_SHOT: shot(c, fd, &cmd); break;
+	case PK_CTL_TAP: gesture(c, fd, cmd.n[0], cmd.n[1], cmd.n[0], cmd.n[1], PK_CTL_TAP_MS, false); break;
+	case PK_CTL_DRAG: gesture(c, fd, cmd.n[0], cmd.n[1], cmd.n[2], cmd.n[3], cmd.n[4], true); break;
+	case PK_CTL_KEY: key(c, fd, cmd.arg); break;
+	case PK_CTL_VOL:
+		if (!c->vol || pk_volume_set(c->vol, cmd.n[0], pk_now_us()))
+			reply(fd, "fel ingen mixer");
+		else
+			reply(fd, "ok %d%%", cmd.n[0] < 0 ? 0 : cmd.n[0] > 100 ? 100 : cmd.n[0]);
+		break;
+	case PK_CTL_BACK:
+		pk_app_show(c->app, -1);
+		reply(fd, "ok hem");
+		break;
+	case PK_CTL_SHOW: show(c, fd, cmd.arg); break;
+	case PK_CTL_APPS: apps(c, fd); break;
+	case PK_CTL_STATE: state(c, fd); break;
+	}
+}
+
+static void on_client(void *data, int fd, short revents)
+{
+	struct pk_ctl *c = data;
+	for (int i = 0; i < PK_CTL_CLIENTS; i++) {
+		if (c->cl[i] == fd && c->rejected[i]) {
+			discard(fd);
+			drop_client(c, fd);
+			return;
+		}
+	}
+	char line[PK_CTL_LINE_MAX + 1];
+	ssize_t n = recv(fd, line, sizeof(line) - 1, MSG_DONTWAIT);
+	if (n < 0 && (errno == EAGAIN || errno == EINTR) && !(revents & (POLLHUP | POLLERR)))
+		return;
+	if (n <= 0) {
+		drop_client(c, fd);
+		return;
+	}
+	if (n == (ssize_t)sizeof(line) - 1) { /* resten av paketet är slängt */
+		reply(fd, "fel för lång rad");
+		return;
+	}
+	line[n] = 0;
+	if (memchr(line, 0, (size_t)n)) {
+		reply(fd, "fel NUL i raden");
+		return;
+	}
+	run(c, fd, line);
+}

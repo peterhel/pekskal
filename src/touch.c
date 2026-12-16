@@ -29,7 +29,7 @@ void pk_touch_init(struct pk_touch *t, struct pk_touch_axis ax, struct pk_touch_
 	t->ay = ay;
 	t->cb = cb;
 	t->data = data;
-	for (int i = 0; i < PK_TOUCH_SLOTS; i++)
+	for (int i = 0; i < PK_TOUCH_DEV_SLOTS; i++)
 		t->s[i].id = -1;
 }
 
@@ -56,7 +56,7 @@ static void to_screen(const struct pk_touch *t, int raw_x, int raw_y, int *x, in
 
 static void emit(struct pk_touch *t, uint64_t t_us)
 {
-	for (int i = 0; i < PK_TOUCH_SLOTS; i++) {
+	for (int i = 0; i < PK_TOUCH_DEV_SLOTS; i++) {
 		if (!t->s[i].dirty)
 			continue;
 		t->s[i].dirty = false;
@@ -80,7 +80,7 @@ static int ioctl_get_slots(struct pk_touch *t, unsigned code, int32_t *vals, int
 {
 	struct {
 		uint32_t code;
-		int32_t vals[PK_TOUCH_SLOTS];
+		int32_t vals[PK_TOUCH_DEV_SLOTS];
 	} req = { .code = code };
 	if (ioctl(t->fd, EVIOCGMTSLOTS(sizeof(req)), &req))
 		return -1;
@@ -94,13 +94,13 @@ static int ioctl_get_slots(struct pk_touch *t, unsigned code, int32_t *vals, int
  */
 static void resync(struct pk_touch *t, uint64_t t_us)
 {
-	int32_t id[PK_TOUCH_SLOTS], x[PK_TOUCH_SLOTS], y[PK_TOUCH_SLOTS];
-	bool ok = t->get_slots && t->get_slots(t, ABS_MT_TRACKING_ID, id, PK_TOUCH_SLOTS) == 0 &&
-		  t->get_slots(t, ABS_MT_POSITION_X, x, PK_TOUCH_SLOTS) == 0 &&
-		  t->get_slots(t, ABS_MT_POSITION_Y, y, PK_TOUCH_SLOTS) == 0;
+	int32_t id[PK_TOUCH_DEV_SLOTS], x[PK_TOUCH_DEV_SLOTS], y[PK_TOUCH_DEV_SLOTS];
+	bool ok = t->get_slots && t->get_slots(t, ABS_MT_TRACKING_ID, id, PK_TOUCH_DEV_SLOTS) == 0 &&
+		  t->get_slots(t, ABS_MT_POSITION_X, x, PK_TOUCH_DEV_SLOTS) == 0 &&
+		  t->get_slots(t, ABS_MT_POSITION_Y, y, PK_TOUCH_DEV_SLOTS) == 0;
 	if (!ok)
 		fprintf(stderr, "pekskal: SYN_DROPPED utan EVIOCGMTSLOTS, lyfter alla fingrar\n");
-	for (int i = 0; i < PK_TOUCH_SLOTS; i++) {
+	for (int i = 0; i < PK_TOUCH_DEV_SLOTS; i++) {
 		int nid = ok ? id[i] : -1;
 		if (t->s[i].down && nid >= 0 && nid != t->s[i].id) {
 			struct pk_touch_event up = { PK_TOUCH_UP, i, 0, 0, t_us };
@@ -132,7 +132,7 @@ void pk_touch_feed(struct pk_touch *t, const struct input_event *ev)
 		if (ev->code == SYN_DROPPED) {
 			/* Det trasiga paketet gäller inte; resync vid nästa SYN_REPORT. */
 			t->dropped = true;
-			for (int i = 0; i < PK_TOUCH_SLOTS; i++)
+			for (int i = 0; i < PK_TOUCH_DEV_SLOTS; i++)
 				t->s[i].dirty = false;
 		} else if (ev->code == SYN_REPORT) {
 			if (t->dropped) {
@@ -149,7 +149,7 @@ void pk_touch_feed(struct pk_touch *t, const struct input_event *ev)
 		t->slot = ev->value;
 		return;
 	}
-	if (t->slot < 0 || t->slot >= PK_TOUCH_SLOTS)
+	if (t->slot < 0 || t->slot >= PK_TOUCH_DEV_SLOTS)
 		return;
 	switch (ev->code) {
 	case ABS_MT_TRACKING_ID:

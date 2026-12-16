@@ -20,6 +20,7 @@
 #include <xf86drm.h>
 
 #include "applist.h"
+#include "ctl.h"
 #include "display.h"
 #include "logbuf.h"
 #include "loop.h"
@@ -62,6 +63,7 @@ struct shell {
 	int frames; /* bildrutor sedan loopens senaste mätrad */
 	uint64_t last_input; /* senaste tryck eller knapp: loggen väntar 200 ms efter den */
 	uint64_t flush_max;  /* längsta loggskrivning sedan mätraden; räknas inte i loopens varv */
+	struct pk_ctl ctl;   /* kontrollsocketen (pkctl) */
 };
 
 #define LOOP_STATS 100
@@ -72,6 +74,14 @@ static void on_touch(void *data, const struct pk_touch_event *ev)
 	if (pk_volume_touch(&s->vol, ev, pk_now_us())) /* volymlisten ligger överst */
 		return;
 	pk_app_touch(&s->app, ev); /* klienten, annars tangentbord och hem */
+}
+
+/* Kontrollsocketens tryck: samma väg som pekskärmen, och loggen väntar som efter ett riktigt. */
+static void on_ctl_touch(void *data, const struct pk_touch_event *ev)
+{
+	struct shell *s = data;
+	s->last_input = pk_now_us();
+	on_touch(s, ev);
 }
 
 static void on_flip(void *data, uint64_t t_us)
@@ -340,7 +350,7 @@ static void usage(void)
 			"                [--apps FIL] [--app KOMMANDO (\"\" = ingen)] [--app-user ANVÄNDARE (phablet)]\n"
 			"                [--swap-xy] [--invert-x] [--invert-y]\n"
 			"                [--card-id ID (rt5640)] [--keys DEV] [--jack DEV] [--verbose]\n"
-			"                [--nice N (-10)]\n");
+			"                [--nice N (-10)] [--ctl SÖKVÄG (/run/pekskal/ctl, \"\" = av)]\n");
 }
 
 /*
@@ -388,6 +398,7 @@ int main(int argc, char **argv)
 	const char *card_id = PK_MIXER_CARD_ID, *keys = NULL, *jack = NULL;
 	bool verbose = false;
 	int nice = PK_PRIO_DEFAULT_NICE;
+	const char *ctl = PK_CTL_DEFAULT;
 	static const struct option opts[] = {
 		{ "card", required_argument, NULL, 'c' },
 		{ "input", required_argument, NULL, 'i' },
@@ -407,6 +418,7 @@ int main(int argc, char **argv)
 		{ "jack", required_argument, NULL, 'j' },
 		{ "verbose", no_argument, NULL, 'v' },
 		{ "nice", required_argument, NULL, 'n' },
+		{ "ctl", required_argument, NULL, 'S' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
@@ -424,6 +436,7 @@ int main(int argc, char **argv)
 		case 'k': keys = optarg; break;
 		case 'j': jack = optarg; break;
 		case 'v': verbose = true; break;
+		case 'S': ctl = optarg; break;
 		case 'n':
 			if (sscanf(optarg, "%d", &nice) != 1 || nice < -20 || nice > 19) {
 				usage();
@@ -569,9 +582,17 @@ int main(int argc, char **argv)
 		pk_loop_add(&s.loop, s.keys_fd, on_vol_input, &s);
 	if (s.jack_fd >= 0)
 		pk_loop_add(&s.loop, s.jack_fd, on_vol_input, &s);
+	/* Utan kontrollsocket går skalet som vanligt. */
+	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {
+		if (pk_ctl_listen(&s.ctl, ctl))
+			fprintf(stderr, "pekskal: ingen kontrollsocket\n");
+		else
+			fprintf(stderr, "pekskal: kontrollsocket %s\n", ctl);
+	}
 	ret = pk_loop_run(&s.loop) ? 1 : 0;
 
 out:
+	pk_ctl_finish(&s.ctl);
 	pk_volume_finish(&s.vol);
 	if (s.keys_fd >= 0)
 		close(s.keys_fd);
