@@ -18,6 +18,9 @@
  *   power short|long         som ett kort eller långt tryck på strömknappen. Svar 'ok skärm på|av',
  *                            'ok meny' eller 'ok meny stängd'.
  *   screen                   'ok on' eller 'ok off'.
+ *   restart-shell            som Starta om skalet i strömmenyn: apparna får close (högst 2 s),
+ *                            sedan avslutar skalet sig och systemd startar det igen. Svar
+ *                            'ok startar om skalet' direkt.
  *
  * Tryck och drag går genom samma väg som pekskärmen (touch-callbacken: volymlist, app,
  * tangentbord, tidslogg) men med en egen slot, PK_TOUCH_SYNTH_SLOT. Ett tryck eller drag åt
@@ -57,6 +60,7 @@ enum pk_ctl_op {
 	PK_CTL_STATE,
 	PK_CTL_POWER,
 	PK_CTL_SCREEN,
+	PK_CTL_RESTART_SHELL,
 };
 
 struct pk_ctl_cmd {
