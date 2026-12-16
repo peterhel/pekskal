@@ -1441,17 +1441,29 @@ static void test_apps(void)
 	CHECK(!S.ui.home.tile[0].running);
 	CHECK(S.ui.home.tile[0].used); /* rutan finns kvar och startar appen igen */
 
-	/* × på Grön (struntar i close): SIGTERM efter close_ms. */
+	/* × på Grön och sedan ett tryck på rutan innan close_ms gått: den visas igen och dödas inte
+	 * medan den syns. */
 	S.app.close_ms = 200;
 	S.app.term_ms = 200;
 	tap_tile(1);
 	CHECK_EQ(S.app.cur, 1);
+	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(S.app.e[1].closing);
+	tap_tile(1);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(!S.app.e[1].closing);
+	RUN_UNTIL(!S.app.e[1].pid, 600);
+	CHECK_EQ(S.app.e[1].pid, pid[1]);
+	CHECK_EQ(S.app.cur, 1);
+
+	/* × på Grön (struntar i close): SIGTERM efter close_ms. */
 	uint64_t t0 = pk_now_us();
 	tap_at(x.x + x.w / 2, x.y + x.h / 2);
 	RUN_UNTIL(!S.app.e[1].pid, 2000);
 	CHECK_EQ(S.app.e[1].pid, 0);
 	CHECK(pk_now_us() - t0 >= 200000);
-	CHECK_EQ(count_lines(rep[1], "close"), 1);
+	CHECK_EQ(count_lines(rep[1], "close"), 2);
 
 	/* × på Blå (struntar i close och SIGTERM): SIGKILL efter ytterligare term_ms. */
 	tap_tile(2);

@@ -39,9 +39,22 @@ static void update_tile(struct pk_app_entry *e)
 	pk_home_set_tile_state(&a->ui->home, index_of(a, e), e->pid > 0 || e->client, e->launching);
 }
 
+static void stop_closing(struct pk_app_entry *e)
+{
+	e->closing = 0;
+	if (e->close_timer)
+		wl_event_source_timer_update(e->close_timer, 0);
+}
+
 void pk_app_show(struct pk_app *a, int i)
 {
 	struct pk_app_entry *e = i >= 0 && i < PK_APP_MAX && a->e[i].used && a->e[i].client ? &a->e[i] : NULL;
+	if (e && e->closing) {
+		/* Visas den igen (en 'spara ändringar?'-dialog, eller ett tryck på rutan) ska den inte
+		 * dödas medan den syns. */
+		fprintf(stderr, "pekskal: %s visas igen, stängs inte\n", e->name);
+		stop_closing(e);
+	}
 	a->cur = e ? i : -1;
 	pk_wl_show(a->wl, e ? e->client : NULL);
 	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, e != NULL);
@@ -76,13 +89,6 @@ static int on_launch_timeout(void *data)
 		set_launching(e, false);
 	}
 	return 0;
-}
-
-static void stop_closing(struct pk_app_entry *e)
-{
-	e->closing = 0;
-	if (e->close_timer)
-		wl_event_source_timer_update(e->close_timer, 0);
 }
 
 /* close fick inte appen att gå: SIGTERM till processgruppen, sedan SIGKILL. En klient utan
