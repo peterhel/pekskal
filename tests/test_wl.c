@@ -983,7 +983,8 @@ static void test_integration(void)
 	CHECK_EQ(st.nkey, 2);
 
 	/* App-rutan visar den igen. */
-	struct pk_rect t = S.ui.home.tile[0];
+	pk_home_set_tile(&S.ui.home, 0, "App", PK_HOME_TILE_COLOR);
+	struct pk_rect t = S.ui.home.tile[0].r;
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
 	pump(c, NULL);
 	CHECK(S.app.shown);
@@ -1110,15 +1111,15 @@ static void test_launch(void)
 	CHECK_EQ(pk_app_set_command(&S.app, cmd, root ? "nobody" : "phablet"), 0);
 	pump(NULL, NULL);
 
-	struct pk_rect t = S.ui.home.tile[0], area = pk_ui_app_area(&S.ui);
+	struct pk_rect t = S.ui.home.tile[0].r, area = pk_ui_app_area(&S.ui);
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
 	pid_t pid = S.app.pid;
 	CHECK(pid > 0);
-	CHECK(S.ui.home.busy); /* rutan markerad tills appen visar något */
+	CHECK(S.ui.home.tile[0].busy); /* rutan markerad tills appen visar något */
 	RUN_UNTIL(pk_wl_mapped(S.wl), 3000);
 	CHECK(pk_wl_mapped(S.wl));
 	CHECK(S.app.shown);
-	CHECK(!S.ui.home.busy);
+	CHECK(!S.ui.home.tile[0].busy);
 	pump(NULL, NULL);
 	CHECK_EQ(screen_px(10, area.y + 10), 0x2468ac);
 
@@ -1151,19 +1152,19 @@ static void test_launch(void)
 	/* En app som dör direkt: rutan släpps när den skördas. */
 	pk_app_set_command(&S.app, "exit 3", "phablet");
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
-	CHECK(S.ui.home.busy);
+	CHECK(S.ui.home.tile[0].busy);
 	RUN_UNTIL(!S.app.pid, 2000);
 	CHECK_EQ(S.app.pid, 0);
-	CHECK(!S.ui.home.busy);
+	CHECK(!S.ui.home.tile[0].busy);
 
 	/* En app som aldrig visar något: rutan släpps efter launch_ms (här kort). */
 	S.app.launch_ms = 100;
 	pk_app_set_command(&S.app, "exec sleep 5", "phablet");
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
 	pid = S.app.pid;
-	CHECK(pid > 0 && S.ui.home.busy);
-	RUN_UNTIL(!S.ui.home.busy, 1000);
-	CHECK(!S.ui.home.busy);
+	CHECK(pid > 0 && S.ui.home.tile[0].busy);
+	RUN_UNTIL(!S.ui.home.tile[0].busy, 1000);
+	CHECK(!S.ui.home.tile[0].busy);
 	if (pid > 0)
 		kill(pid, SIGTERM);
 	RUN_UNTIL(!S.app.pid, 1000);

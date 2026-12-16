@@ -9,41 +9,123 @@
 #define HOME_BG pk_rgb(0x20, 0x30, 0x48)
 #define LINE_BG pk_rgb(0xf4, 0xf4, 0xf0)
 #define LINE_FG pk_rgb(0x10, 0x10, 0x10)
-#define TILE_BG pk_rgb(0xf0, 0xc0, 0x40)
+#define LABEL_FG pk_rgb(0xf4, 0xf4, 0xf0)
 #define TILE_FG pk_rgb(0x20, 0x20, 0x20)
 #define TILE_BUSY pk_rgb(0x80, 0xb0, 0xe0)
 #define LINE_H_MM 12.0
 #define TEXT_MM 5.0
+#define LABEL_TEXT_MM 3.0
+#define INITIAL_MM 8.0
+#define MARK_MM 3.0
 #define MARGIN_MM 4.0
-#define TILE_MM 22.0
+
+static int baseline(struct pk_home *h, int size_px, struct pk_rect r)
+{
+	int asc, desc;
+	pk_font_vmetrics(h->font, size_px, &asc, &desc);
+	return r.y + (r.h - (asc + desc)) / 2 + asc;
+}
+
+/* Hur många byte av s som ryms i w px; resten ersätts med "…". */
+static int fit(struct pk_home *h, int size_px, const char *s, int w)
+{
+	if (pk_font_width(h->font, size_px, s) <= w)
+		return (int)strlen(s);
+	w -= pk_font_width(h->font, size_px, "…");
+	const char *p = s, *end = s;
+	for (int x = 0;;) {
+		const char *q = p;
+		uint32_t cp = pk_utf8_next(&q);
+		if (!cp || (x += pk_font_advance(h->font, size_px, cp)) > w)
+			return (int)(end - s);
+		end = p = q;
+	}
+}
 
 static void draw_line(struct pk_home *h)
 {
 	struct pk_fb *fb = pk_surface_fb(h->comp, PK_SURF_BG);
 	pk_fb_fill(fb, h->line, LINE_BG);
-	int margin = pk_mm_to_px_x(&h->m, MARGIN_MM), avail = h->line.w - 2 * margin;
-	/* Ryms inte allt visas slutet: hoppa över tecken framifrån tills resten ryms. */
-	const char *start = h->text, *s = h->text;
-	int w = pk_font_width(h->font, h->text_px, h->text);
-	while (w > avail && *s) {
-		w -= pk_font_advance(h->font, h->text_px, pk_utf8_next(&s));
-		start = s;
+	int margin = pk_mm_to_px_x(&h->m, MARGIN_MM), y = baseline(h, h->text_px, h->line);
+	if (h->app_shown) {
+		int x = pk_font_draw(h->font, h->text_px, fb, h->line, h->line.x + margin, y, "< Hem", LINE_FG);
+		pk_font_draw_centered(h->font, h->text_px, fb, h->close, "×", LINE_FG);
+		/* Namnet i mitten av det som är kvar mellan Hem och ×. */
+		struct pk_rect mid = { x + margin, h->line.y, h->close.x - x - 2 * margin, h->line.h };
+		char name[PK_HOME_NAME_MAX + 4];
+		int n = fit(h, h->text_px, h->app_name, mid.w);
+		snprintf(name, sizeof(name), "%.*s%s", n, h->app_name, h->app_name[n] ? "…" : "");
+		if (mid.w > 0)
+			pk_font_draw_centered(h->font, h->text_px, fb, mid, name, LINE_FG);
+	} else {
+		int avail = h->line.w - 2 * margin;
+		/* Ryms inte allt visas slutet: hoppa över tecken framifrån tills resten ryms. */
+		const char *start = h->text, *s = h->text;
+		int w = pk_font_width(h->font, h->text_px, h->text);
+		while (w > avail && *s) {
+			w -= pk_font_advance(h->font, h->text_px, pk_utf8_next(&s));
+			start = s;
+		}
+		pk_font_draw(h->font, h->text_px, fb, h->line, h->line.x + margin, y, start, LINE_FG);
 	}
-	if (h->app_shown)
-		start = "< Hem";
-	int asc, desc;
-	pk_font_vmetrics(h->font, h->text_px, &asc, &desc);
-	int y = h->line.y + (h->line.h - (asc + desc)) / 2 + asc;
-	pk_font_draw(h->font, h->text_px, fb, h->line, h->line.x + margin, y, start, LINE_FG);
 	pk_surface_damage(h->comp, PK_SURF_BG, h->line);
 }
 
 static void draw_tile(struct pk_home *h, int i)
 {
 	struct pk_fb *fb = pk_surface_fb(h->comp, PK_SURF_BG);
-	pk_fb_fill(fb, h->tile[i], h->busy ? TILE_BUSY : TILE_BG);
-	pk_font_draw_centered(h->font, h->text_px, fb, h->tile[i], h->busy ? "…" : "App", TILE_FG);
-	pk_surface_damage(h->comp, PK_SURF_BG, h->tile[i]);
+	struct pk_home_tile *t = &h->tile[i];
+	pk_fb_fill(fb, t->r, t->used ? (t->busy ? TILE_BUSY : t->color) : HOME_BG);
+	pk_fb_fill(fb, t->label, HOME_BG);
+	if (t->used) {
+		char initial[8] = "…";
+		if (!t->busy) {
+			const char *s = t->name;
+			pk_utf8_next(&s);
+			snprintf(initial, sizeof(initial), "%.*s", (int)(s - t->name), t->name);
+		}
+		pk_font_draw_centered(h->font, h->initial_px, fb, t->r, initial, TILE_FG);
+		if (t->running) {
+			int mw = pk_mm_to_px_x(&h->m, MARK_MM), mh = pk_mm_to_px_y(&h->m, MARK_MM);
+			int pad = mw / 2;
+			pk_fb_fill(fb, (struct pk_rect){ t->r.x + t->r.w - mw - pad, t->r.y + pad, mw, mh }, TILE_FG);
+		}
+		char name[PK_HOME_NAME_MAX + 4];
+		int n = fit(h, h->label_px, t->name, t->label.w);
+		snprintf(name, sizeof(name), "%.*s%s", n, t->name, t->name[n] ? "…" : "");
+		pk_font_draw_centered(h->font, h->label_px, fb, t->label, name, LABEL_FG);
+	}
+	pk_surface_damage(h->comp, PK_SURF_BG, t->r);
+	pk_surface_damage(h->comp, PK_SURF_BG, t->label);
+}
+
+/*
+ * Rutnätet: så många kolumner som ryms med minst GAP mellan rutorna, centrerat; rader från
+ * textraden och nedåt så länge ruta + namn ryms ovanför tangentbordet.
+ */
+static int layout(struct pk_home *h)
+{
+	const struct pk_metrics *m = &h->m;
+	const double t = PK_HOME_TILE_MM, l = PK_HOME_LABEL_MM, g = PK_HOME_GAP_MM;
+	double top = LINE_H_MM + PK_HOME_MARGIN_MM, bottom = m->h_mm - PK_KBD_H_MM;
+	int cols = (int)((m->w_mm - 2 * PK_HOME_MARGIN_MM + g) / (t + g));
+	int rows = (int)((bottom - top + g) / (t + l + g));
+	if (cols < 1 || rows < 1)
+		return 0;
+	double x0 = (m->w_mm - (cols * t + (cols - 1) * g)) / 2;
+	for (int r = 0; r < rows; r++) {
+		for (int c = 0; c < cols && h->ntiles < PK_HOME_TILES_MAX; c++) {
+			double x = x0 + c * (t + g), y = top + r * (t + l + g);
+			int i = h->ntiles;
+			if (pk_zones_add(&h->zones, m, i, x, y, t, t + l))
+				return -1;
+			h->tile[i].r = pk_mm_rect(m, x, y, t, t);
+			/* Namnet får bredden av rutan plus halva mellanrummet på var sida. */
+			h->tile[i].label = pk_mm_rect(m, x - g / 2, y + t, t + g, l);
+			h->ntiles++;
+		}
+	}
+	return 0;
 }
 
 int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
@@ -54,20 +136,17 @@ int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 	h->font = font;
 	h->m = *m;
 	h->text_px = pk_mm_to_px_y(m, TEXT_MM);
+	h->label_px = pk_mm_to_px_y(m, LABEL_TEXT_MM);
+	h->initial_px = pk_mm_to_px_y(m, INITIAL_MM);
 	h->line = pk_mm_rect(m, 0, 0, m->w_mm, LINE_H_MM);
-	for (int i = 0; i < PK_HOME_APPS; i++) {
-		double x = MARGIN_MM + i * (TILE_MM + MARGIN_MM), y = LINE_H_MM + MARGIN_MM;
-		if (pk_zones_add(&h->zones, m, i, x, y, TILE_MM, TILE_MM))
-			return -1; /* går bara fel om listan är full */
-		h->tile[i] = h->zones.z[i].px;
-	}
+	h->close = pk_mm_rect(m, m->w_mm - PK_HOME_CLOSE_MM, 0, PK_HOME_CLOSE_MM, LINE_H_MM);
+	if (layout(h))
+		return -1;
 	if (pk_surface_alloc(comp, PK_SURF_BG, 0, 0, m->w_px, m->h_px))
 		return -1;
 	struct pk_fb *fb = pk_surface_fb(comp, PK_SURF_BG);
 	pk_fb_fill(fb, (struct pk_rect){ 0, 0, fb->w, fb->h }, HOME_BG);
 	pk_surface_set_visible(comp, PK_SURF_BG, true);
-	for (int i = 0; i < PK_HOME_APPS; i++)
-		draw_tile(h, i);
 	draw_line(h);
 	return 0;
 }
@@ -78,21 +157,37 @@ void pk_home_set_on_app(struct pk_home *h, pk_home_on_app cb, void *data)
 	h->app_data = data;
 }
 
-void pk_home_set_app_shown(struct pk_home *h, bool shown)
+void pk_home_set_tile(struct pk_home *h, int i, const char *name, uint32_t color)
 {
-	if (h->app_shown == shown)
+	if (i < 0 || i >= h->ntiles)
 		return;
-	h->app_shown = shown;
-	draw_line(h);
+	struct pk_home_tile *t = &h->tile[i];
+	t->used = name != NULL;
+	snprintf(t->name, sizeof(t->name), "%s", name ? name : "");
+	t->color = color;
+	t->running = t->busy = false;
+	draw_tile(h, i);
 }
 
-void pk_home_set_busy(struct pk_home *h, bool busy)
+void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool busy)
 {
-	if (h->busy == busy)
+	if (i < 0 || i >= h->ntiles)
 		return;
-	h->busy = busy;
-	for (int i = 0; i < PK_HOME_APPS; i++)
-		draw_tile(h, i);
+	struct pk_home_tile *t = &h->tile[i];
+	if (t->running == running && t->busy == busy)
+		return;
+	t->running = running;
+	t->busy = busy;
+	draw_tile(h, i);
+}
+
+void pk_home_set_app_shown(struct pk_home *h, const char *name)
+{
+	if (h->app_shown == (name != NULL) && (!name || !strcmp(h->app_name, name)))
+		return;
+	h->app_shown = name != NULL;
+	snprintf(h->app_name, sizeof(h->app_name), "%s", name ? name : "");
+	draw_line(h);
 }
 
 void pk_home_type(void *home, const char *utf8, uint32_t keysym)
@@ -118,13 +213,14 @@ bool pk_home_touch(struct pk_home *h, const struct pk_touch_event *ev)
 {
 	if (ev->type != PK_TOUCH_DOWN)
 		return false;
-	if (h->app_shown && pk_rect_contains(h->line, (struct pk_rect){ ev->x, ev->y, 1, 1 })) {
+	struct pk_rect pt = { ev->x, ev->y, 1, 1 };
+	if (h->app_shown && pk_rect_contains(h->line, pt)) {
 		if (h->on_app)
-			h->on_app(h->app_data, PK_HOME_HOME);
+			h->on_app(h->app_data, pk_rect_contains(h->close, pt) ? PK_HOME_CLOSE : PK_HOME_HOME);
 		return true;
 	}
 	const struct pk_zone *z = pk_zones_hit(&h->zones, ev->x, ev->y);
-	if (!z)
+	if (!z || !h->tile[z->id].used)
 		return false;
 	if (h->on_app)
 		h->on_app(h->app_data, z->id);

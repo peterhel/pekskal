@@ -11,7 +11,7 @@ void pk_app_show(struct pk_app *a, bool show)
 {
 	a->shown = show;
 	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, show);
-	pk_home_set_app_shown(&a->ui->home, show);
+	pk_home_set_app_shown(&a->ui->home, show ? "App" : NULL);
 }
 
 static void on_key(void *data, const char *utf8, uint32_t keysym)
@@ -29,7 +29,7 @@ static void on_key(void *data, const char *utf8, uint32_t keysym)
 static void set_launching(struct pk_app *a, bool on)
 {
 	a->launching = on;
-	pk_home_set_busy(&a->ui->home, on);
+	pk_home_set_tile_state(&a->ui->home, 0, a->pid > 0, on);
 	if (a->launch_timer)
 		wl_event_source_timer_update(a->launch_timer, on ? a->launch_ms : 0);
 }
@@ -67,6 +67,8 @@ static void launch(struct pk_app *a)
 static void on_app(void *data, int app)
 {
 	struct pk_app *a = data;
+	if (app == PK_HOME_CLOSE)
+		return;
 	if (app == PK_HOME_HOME)
 		pk_app_show(a, false);
 	else if (pk_wl_mapped(a->wl))
@@ -86,6 +88,7 @@ static void on_map(void *data, bool mapped)
 int pk_app_set_command(struct pk_app *a, const char *cmd, const char *user)
 {
 	a->cmd = NULL;
+	pk_home_set_tile(&a->ui->home, 0, cmd && *cmd ? "App" : NULL, PK_HOME_TILE_COLOR);
 	if (!cmd || !*cmd)
 		return 0;
 	if (pk_launch_user(&a->user, user))
@@ -110,6 +113,7 @@ void pk_app_reap(struct pk_app *a)
 		if (pid != a->pid)
 			continue;
 		a->pid = 0;
+		pk_home_set_tile_state(&a->ui->home, 0, false, a->launching);
 		if (WIFEXITED(status))
 			fprintf(stderr, "pekskal: appen (pid %d) avslutades med status %d%s\n", (int)pid,
 				WEXITSTATUS(status), a->launching ? " innan den visat något" : "");

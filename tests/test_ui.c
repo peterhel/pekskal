@@ -161,14 +161,37 @@ static void check_layout(int w_mm, int h_mm)
 		CHECK_EQ(row_w[r], m.w_px); /* raderna täcker hela bredden utan glapp */
 	double unit = (double)w_mm / PK_KBD_COLS;
 	CHECK(unit >= 8.0 && unit <= 10.0);
-	/* Hemmet: textraden överst, appens ruta mellan den och tangentbordet. */
+	/* Hemmet: textraden överst, rutnätet mellan den och tangentbordet: rutor minst 12 mm,
+	 * minst 2 mm mellan dem, namnet under rutan, inget utanför ytan eller över något annat. */
 	struct pk_rect area = pk_ui_app_area(&ui);
-	CHECK_EQ(ui.home.line.y, 0);
-	CHECK(pk_rect_contains(area, ui.home.tile[0]));
-	CHECK(!overlaps(ui.home.tile[0], ui.home.line));
-	CHECK(!overlaps(ui.home.tile[0], k->rect));
-	CHECK(!overlaps(ui.home.line, k->rect));
+	struct pk_home *h = &ui.home;
+	CHECK_EQ(h->line.y, 0);
+	CHECK(!overlaps(h->line, k->rect));
 	CHECK(area.h > 0);
+	CHECK(h->ntiles >= 1);
+	CHECK(h->close.w >= pk_mm_to_px_x(&m, 8) && pk_rect_contains(h->line, h->close));
+	CHECK_EQ(h->close.x + h->close.w, m.w_px);
+	int min_px = pk_mm_to_px_x(&m, 12), gap_px = pk_mm_to_px_x(&m, 2);
+	for (int i = 0; i < h->ntiles; i++) {
+		struct pk_rect t = h->tile[i].r, l = h->tile[i].label;
+		CHECK(t.w >= min_px && t.h >= pk_mm_to_px_y(&m, 12));
+		CHECK(pk_rect_contains(area, t) && pk_rect_contains(area, l));
+		CHECK_EQ(l.y, t.y + t.h); /* namnet direkt under */
+		CHECK(l.x <= t.x && l.x + l.w >= t.x + t.w);
+		for (int j = 0; j < i; j++) {
+			struct pk_rect u = h->tile[j].r;
+			CHECK(!overlaps(l, h->tile[j].label));
+			/* Mellanrum: grannar i samma rad, eller raden ovanför med sitt namn. */
+			if (u.y == t.y)
+				CHECK(t.x - (u.x + u.w) >= gap_px);
+			else
+				CHECK(t.y - (h->tile[j].label.y + h->tile[j].label.h) >= pk_mm_to_px_y(&m, 2));
+		}
+	}
+	/* Det som inte ryms: en rad till får inte plats ovanför tangentbordet. */
+	struct pk_rect last = h->tile[h->ntiles - 1].label;
+	CHECK(last.y + last.h + pk_mm_to_px_y(&m, 2 + 16 + 5) > k->rect.y);
+	printf("hem %dx%d mm: %d rutor\n", w_mm, h_mm, h->ntiles);
 	pk_ui_finish(&ui);
 	pk_comp_finish(&c);
 }
@@ -394,10 +417,34 @@ static void test_typing(void)
 
 	/* Appens ruta. */
 	pk_home_set_on_app(&r.ui.home, on_app, NULL);
-	struct pk_rect t = r.ui.home.tile[0];
+	struct pk_rect t = r.ui.home.tile[0].r;
 	struct pk_touch_event ev = { PK_TOUCH_DOWN, 2, t.x + 2, t.y + 2, 0 };
+	CHECK(!pk_ui_touch(&r.ui, &ev)); /* tom ruta: ingen app */
+	CHECK_EQ(app_hits, 0);
+	pk_home_set_tile(&r.ui.home, 0, "Terminal", PK_HOME_TILE_COLOR);
+	pk_home_set_tile(&r.ui.home, 1, "Ett mycket långt appnamn", 0x3366cc);
 	CHECK(pk_ui_touch(&r.ui, &ev));
 	CHECK_EQ(app_hits, 1);
+	/* Namnet under rutan träffar också; ruta 1 ger index 1. */
+	struct pk_rect l1 = r.ui.home.tile[1].label;
+	ev.y = l1.y + l1.h / 2;
+	ev.x = r.ui.home.tile[1].r.x + 2;
+	CHECK(pk_ui_touch(&r.ui, &ev));
+	CHECK_EQ(app_hits, 3);
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 2, t.x + 2, t.y + 2, 0 };
+	app_hits = 1;
+	/* Kör-markeringen ritar i rutans hörn. */
+	frame(&r);
+	struct pk_rect t1 = r.ui.home.tile[1].r;
+	int mx = t1.x + t1.w - pk_mm_to_px_x(&r.m, 2.5), my = t1.y + pk_mm_to_px_y(&r.m, 2.5);
+	uint32_t before = *pk_fb_at(pk_display_front(r.d), mx, my);
+	CHECK_EQ(before, 0x3366cc);
+	pk_home_set_tile_state(&r.ui.home, 1, true, false);
+	frame(&r);
+	CHECK(*pk_fb_at(pk_display_front(r.d), mx, my) != before);
+	pk_home_set_tile_state(&r.ui.home, 1, false, false);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), mx, my), before);
 	ev.type = PK_TOUCH_UP;
 	CHECK(!pk_ui_touch(&r.ui, &ev));
 	/* Mellan rutan och tangentbordet: ingen tar trycket. */
