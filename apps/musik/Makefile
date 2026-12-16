@@ -26,20 +26,22 @@ pkmusik: $(PK_O) $(CORE_O) $(APP_O)
 $(B)/test_musik: $(PK_O) $(CORE_O) $(B)/test_musik.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
-# Skalets Wayland-server, headless, för test_wl_musik (pkmusik som egen process mot den).
-SRV := display display_kms surface touch timelog loop wl_server wl_keymap
-SRV_O := $(SRV:%=$(B)/pk_%.o) $(B)/xdg-shell-protocol.o $(B)/xdg-decoration-unstable-v1-protocol.o
+# Hela skalet (server, app-rutan, applistan, wl_launch …) för test_wl_musik och
+# test_launch_musik. Listorna läses ur rotens Makefile, så att nya filer där följer med.
+root_list = $(shell sed -n 's/^$(1) := //p' $(TOP)/Makefile)
+SHELL_ALL := $(call root_list,CORE) $(call root_list,UI) $(call root_list,WL)
+SHELL_PROTOS := $(call root_list,PROTOS)
+SHELL_PK := $(filter-out %-protocol,$(SHELL_ALL))
+SHELL_O := $(SHELL_PK:%=$(B)/pk_%.o) $(SHELL_PROTOS:%=$(B)/%-protocol.o)
 SRV_CFLAGS := $(shell pkg-config --cflags libdrm wayland-server)
 SRV_LIBS := $(shell pkg-config --libs libdrm wayland-server)
-SRV_H := $(B)/xdg-shell-server-protocol.h $(B)/xdg-decoration-unstable-v1-server-protocol.h
+SRV_H := $(SHELL_PROTOS:%=$(B)/%-server-protocol.h)
+ifeq ($(SHELL_PK),)
+$(error kan inte läsa CORE/UI/WL ur $(TOP)/Makefile)
+endif
 
-$(B)/test_wl_musik: $(SRV_O) $(B)/pk_fb.o $(B)/pk_mm.o $(B)/test_wl_musik.o
+$(B)/test_wl_musik: $(SHELL_O) $(B)/test_wl_musik.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(SRV_LIBS)
-
-# Hela skalet (app-rutan, applistan, wl_launch) för test_launch_musik.
-SHELL_PK := fb display display_kms surface mm touch loop timelog logbuf prio repaint mixer volkeys \
-	zones font kbd ui_home ui_shell applist ui_vol volume wl_server wl_keymap wl_app wl_launch
-SHELL_O := $(SHELL_PK:%=$(B)/pk_%.o) $(B)/xdg-shell-protocol.o $(B)/xdg-decoration-unstable-v1-protocol.o
 
 $(B)/test_launch_musik: $(SHELL_O) $(B)/test_launch_musik.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(SRV_LIBS)
