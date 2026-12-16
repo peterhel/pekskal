@@ -53,6 +53,7 @@ struct pk_app {
 	struct pk_timelog *log; /* NULL = ingen loggning */
 	struct pk_app_entry e[PK_APP_MAX]; /* index = rutans index */
 	int cur;       /* visad app, -1 = hemmet */
+	int pending;   /* startad app som visas när den mappar, -1 = ingen */
 	bool key_sent; /* tangenten i det pågående trycket gick till klienten */
 	bool can_launch;
 	struct pk_app_entry *adding; /* under launch: klienten som ansluter är den här appens */

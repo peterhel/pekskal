@@ -2,10 +2,11 @@
  * Appen som test_wl startar via app-rutorna. Skriver det den ärvde till RAPPORT (uid, öppna
  * fd:er, signalmask, WAYLAND_SOCKET, XDG_RUNTIME_DIR, nice, ioprio), ansluter via WAYLAND_SOCKET och visar ett
  * enfärgat fönster i den storlek configure säger; ritar om vid varje configure. Lägger sedan
- * till en rad i RAPPORT per händelse: enter, leave, key, close.
+ * till en rad i RAPPORT per händelse: enter, leave, key, close, 'touch X Y' (wl_touch down).
  *
- *   launch_client [-c RRGGBB] [-i] [-t] [-e] [RAPPORT]
+ *   launch_client [-c RRGGBB] [-m] [-i] [-t] [-e] [RAPPORT]
  *   -c  färgen (2468ac)
+ *   -m  ett vitt hörn, 8x8, uppe till vänster i bilden (syns om bilden visas vriden)
  *   -i  strunta i close och tangenter (annars avslutar båda)
  *   -t  strunta i SIGTERM
  *   -e  vid tangent: ett protokollfel (klienten kopplas bort) och sedan vänta, levande
@@ -33,7 +34,7 @@ static struct wl_surface *surf;
 static struct wl_buffer *buf;
 static struct xdg_surface *xs;
 static struct wl_display *dpy;
-static int cfg_w, cfg_h, configured, quit, ignore, fail;
+static int cfg_w, cfg_h, configured, quit, ignore, fail, mark;
 static uint32_t color = 0xff2468ac;
 static FILE *rep;
 
@@ -114,11 +115,26 @@ static const struct wl_keyboard_listener kbd_l = {
 	.keymap = keymap, .enter = enter, .leave = leave, .key = key, .modifiers = nop, .repeat_info = nop,
 };
 
+static void touch_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, struct wl_surface *s, int32_t id,
+		       wl_fixed_t x, wl_fixed_t y)
+{
+	(void)d, (void)t, (void)serial, (void)time, (void)s, (void)id;
+	char line[64];
+	snprintf(line, sizeof(line), "touch %d %d", wl_fixed_to_int(x), wl_fixed_to_int(y));
+	event(line);
+}
+
+static const struct wl_touch_listener touch_l = {
+	.down = touch_down, .up = nop, .motion = nop, .frame = nop, .cancel = nop, .shape = nop, .orientation = nop,
+};
+
 static void caps(void *d, struct wl_seat *s, uint32_t c)
 {
 	(void)d;
 	if (c & WL_SEAT_CAPABILITY_KEYBOARD)
 		wl_keyboard_add_listener(wl_seat_get_keyboard(s), &kbd_l, NULL);
+	if (c & WL_SEAT_CAPABILITY_TOUCH)
+		wl_touch_add_listener(wl_seat_get_touch(s), &touch_l, NULL);
 }
 
 static const struct wl_seat_listener seat_l = { .capabilities = caps, .name = nop };
@@ -189,9 +205,10 @@ static const struct wl_registry_listener reg_l = { .global = global, .global_rem
 
 int main(int argc, char **argv)
 {
-	for (int o; (o = getopt(argc, argv, "c:ite")) != -1;) {
+	for (int o; (o = getopt(argc, argv, "c:mite")) != -1;) {
 		switch (o) {
 		case 'c': color = 0xff000000 | (uint32_t)strtoul(optarg, NULL, 16); break;
+		case 'm': mark = 1; break;
 		case 'i': ignore = 1; break;
 		case 't': signal(SIGTERM, SIG_IGN); break;
 		case 'e': fail = 1; break;
@@ -224,7 +241,7 @@ int main(int argc, char **argv)
 		return 5;
 	uint32_t *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	for (int i = 0; i < w * h; i++)
-		px[i] = color;
+		px[i] = mark && i % w < 8 && i / w < 8 ? 0xffffffff : color;
 	struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
 	buf = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_XRGB8888);
 	redraw();

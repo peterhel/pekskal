@@ -57,6 +57,7 @@ void pk_app_show(struct pk_app *a, int i)
 		stop_closing(e);
 	}
 	a->cur = e ? i : -1;
+	a->pending = -1; /* det som visas nu gäller, inte en start som ännu inte mappat */
 	pk_wl_show(a->wl, e ? e->client : NULL);
 	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, e != NULL);
 	/* Liggande täcker appytan tangentbordets plats: inget tangentbord. */
@@ -128,6 +129,8 @@ void pk_app_close(struct pk_app *a, int i)
 	struct pk_app_entry *e = &a->e[i];
 	if (a->cur == i)
 		pk_app_show(a, -1);
+	if (a->pending == i)
+		a->pending = -1;
 	if ((!e->client && !e->pid) || e->closing)
 		return;
 	if (!e->close_timer)
@@ -172,8 +175,11 @@ static void launch(struct pk_app_entry *e)
 	if (!e->launch_timer)
 		e->launch_timer = pk_wl_add_timer(a->wl, on_launch_timeout, e);
 	set_launching(e, true);
-	/* Visad från början (fast appytan är dold tills den mappar), så att första bilden kopieras. */
-	pk_wl_show(a->wl, c);
+	/* Visas när den mappar. Syns hemmet: visad från början (fast appytan är dold tills den
+	 * mappar), så att första bilden kopieras. Syns en annan app står den kvar tills dess. */
+	a->pending = index_of(a, e);
+	if (a->cur < 0)
+		pk_wl_show(a->wl, c);
 }
 
 static void on_app(void *data, int app)
@@ -210,8 +216,9 @@ static void on_map(void *data, struct wl_client *c, bool mapped)
 	if (mapped) {
 		if (e->launching)
 			set_launching(e, false);
-		/* Startad eller ny klient som ingen annan app har tagit platsen från: visa den. */
-		if (a->cur < 0 && pk_wl_shown(a->wl) == c)
+		/* Startad och inte bortvald (Hem, en annan app), eller ny klient medan hemmet syns och
+		 * ingen annan app har tagit platsen: visa den. */
+		if (a->pending == i || (a->cur < 0 && pk_wl_shown(a->wl) == c))
 			pk_app_show(a, i);
 	} else if (a->cur == i) {
 		pk_app_show(a, -1);
@@ -266,6 +273,8 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 	e->client = NULL;
 	if (a->cur == index_of(a, e))
 		pk_app_show(a, -1);
+	if (a->pending == index_of(a, e))
+		a->pending = -1;
 	if (e->unknown) {
 		clear_entry(e);
 		return;
@@ -358,7 +367,7 @@ static void on_commit(void *data, uint64_t t_us)
 
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log)
 {
-	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .launch_ms = PK_APP_LAUNCH_MS,
+	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .pending = -1, .launch_ms = PK_APP_LAUNCH_MS,
 			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS };
 	for (int i = 0; i < PK_APP_MAX; i++)
 		a->e[i].a = a;

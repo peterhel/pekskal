@@ -2087,6 +2087,176 @@ static void test_apps_landscape(void)
 	unlink(rep);
 }
 
+/* Rutan eller 'pkctl show': samma väg som ett tryck på rutan, också medan en app visas. */
+static void show_app(int i)
+{
+	S.ui.home.on_app(S.ui.home.app_data, i);
+}
+
+/*
+ * App i visas, helt: cur, textraden, läget (liggande: vriden appyta till nederkanten, inget
+ * tangentbord), bilden (det vita hörnet uppe till vänster i appens bild) och pek (vridet tillbaka
+ * till appens koordinater).
+ */
+static void check_shown(int i, const char *name, bool land, uint32_t color, const char *rep)
+{
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
+	struct pk_rect area = pk_ui_app_area(&S.ui);
+	CHECK_EQ(S.app.cur, i);
+	CHECK(S.ui.home.app_shown && !strcmp(S.ui.home.app_name, name));
+	CHECK(app->visible);
+	CHECK_EQ(app->rot, land);
+	CHECK_EQ(S.comp.surf[PK_SURF_KBD].visible, !land);
+	CHECK_EQ(app->rect.y + app->rect.h, land ? SCREEN_H : area.y + area.h);
+	/* Hörnet: uppe till vänster stående, uppe till höger liggande (vriden medurs). */
+	int mx = land ? area.x + area.w - 2 : area.x + 1, my = area.y + 1;
+	RUN_UNTIL(screen_px(mx, my) == 0xffffff && screen_px(area.x + 20, area.y + 20) == color, 1000);
+	CHECK_EQ(screen_px(mx, my), 0xffffff);
+	CHECK_EQ(screen_px(land ? area.x + 1 : area.x + area.w - 2, my), color);
+	CHECK_EQ(screen_px(area.x + 20, area.y + 20), color);
+	if (land)
+		CHECK_EQ(screen_px(10, SCREEN_H - 1), color);
+	else
+		CHECK(screen_px(10, SCREEN_H - 1) != color);
+	char want[64];
+	snprintf(want, sizeof(want), "touch %d %d", land ? 30 : 20, land ? app->rect.w - 1 - 20 : 30);
+	int n = count_lines(rep, want);
+	tap_at(area.x + 20, area.y + 30);
+	RUN_UNTIL(count_lines(rep, want) == n + 1, 1000);
+	CHECK_EQ(count_lines(rep, want), n + 1);
+}
+
+/* Hemmet visas: ingen app, tangentbordet, stående appyta (dold). */
+static void check_home(void)
+{
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(!S.ui.home.app_shown);
+	CHECK(!app->visible && !app->rot);
+	CHECK(S.comp.surf[PK_SURF_KBD].visible);
+}
+
+/*
+ * Byte mellan stående och liggande appar åt alla håll, både till en app som kör och till en som
+ * startas medan en annan visas (pkctl show): den visade står kvar, hel, tills den nya mappar, och
+ * sedan gäller den nya helt. En start som någon valt bort (en annan app) tar inte platsen.
+ */
+static void test_apps_switch(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], rep[3][128], conf[2048] = "";
+	const char *names[3] = { "Stå", "Ligg", "Ligg2" }, *opts[3] = { "", "|landscape", "|landscape" };
+	const char *hex[3] = { "ff0000", "00ff00", "0000ff" };
+	const uint32_t colors[3] = { 0xff0000, 0x00ff00, 0x0000ff };
+	const bool land[3] = { false, true, true };
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	for (int i = 0; i < 3; i++) {
+		snprintf(rep[i], sizeof(rep[i]), "%s/switch%d.txt", rundir, i);
+		snprintf(conf + strlen(conf), sizeof(conf) - strlen(conf), "%s|exec %s/launch_client -m -i -c %s %s%s\n",
+			 names[i], cwd, hex[i], rep[i], opts[i]);
+	}
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 3);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	pump(NULL, NULL);
+	S.app.close_ms = 200;
+	S.app.term_ms = 200;
+#define SHOWN(i) check_shown(i, names[i], land[i], colors[i], rep[i])
+#define AWAIT(i)                                     \
+	do {                                         \
+		RUN_UNTIL(S.app.cur == (i), 3000);   \
+		SHOWN(i);                            \
+	} while (0)
+
+	/* Hem → stående (startas). */
+	tap_tile(0);
+	AWAIT(0);
+	/* Stående → liggande som startas: Stå står kvar tills Ligg mappar. */
+	show_app(1);
+	CHECK(S.app.e[1].launching);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(!S.comp.surf[PK_SURF_APP].rot && S.comp.surf[PK_SURF_KBD].visible);
+	CHECK(!strcmp(S.ui.home.app_name, names[0]));
+	AWAIT(1);
+	/* Liggande → liggande som startas. */
+	show_app(2);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(S.comp.surf[PK_SURF_APP].rot && !S.comp.surf[PK_SURF_KBD].visible);
+	CHECK(!strcmp(S.ui.home.app_name, names[1]));
+	AWAIT(2);
+	/* Mellan appar som kör: liggande → stående → liggande → liggande. */
+	show_app(0);
+	SHOWN(0);
+	show_app(1);
+	SHOWN(1);
+	show_app(2);
+	SHOWN(2);
+	show_app(1);
+	SHOWN(1);
+	/* Hem → liggande och Hem → stående via rutorna. */
+	struct pk_rect area = pk_ui_app_area(&S.ui);
+	tap_at(area.x + 10, S.ui.home.line.y + 5);
+	check_home();
+	tap_tile(2);
+	SHOWN(2);
+	tap_at(area.x + 10, S.ui.home.line.y + 5);
+	check_home();
+	tap_tile(0);
+	SHOWN(0);
+
+	/* Liggande → stående som startas (Toca visad, pkctl show Musik). */
+	pk_app_close(&S.app, 0);
+	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[0].client, 2000);
+	CHECK(!S.app.e[0].pid && !S.app.e[0].client);
+	check_home();
+	show_app(1);
+	SHOWN(1);
+	show_app(0);
+	CHECK(S.app.e[0].launching);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(S.comp.surf[PK_SURF_APP].rot && !S.comp.surf[PK_SURF_KBD].visible);
+	CHECK(!strcmp(S.ui.home.app_name, names[1]));
+	AWAIT(0);
+
+	/* Startad men bortvald: Ligg2 startas från Stå, Ligg väljs innan Ligg2 mappar; Ligg står
+	 * kvar när Ligg2 mappar. */
+	pk_app_close(&S.app, 2);
+	RUN_UNTIL(!S.app.e[2].pid && !S.app.e[2].client, 2000);
+	CHECK(!S.app.e[2].pid && !S.app.e[2].client);
+	show_app(0);
+	show_app(2);
+	CHECK(S.app.e[2].launching);
+	show_app(1);
+	RUN_UNTIL(S.app.e[2].client && pk_wl_client_mapped(S.wl, S.app.e[2].client), 3000);
+	CHECK(S.app.e[2].client && pk_wl_client_mapped(S.wl, S.app.e[2].client));
+	pump(NULL, NULL);
+	SHOWN(1);
+	show_app(2);
+	SHOWN(2);
+#undef AWAIT
+#undef SHOWN
+
+	pid_t pid[3];
+	for (int i = 0; i < 3; i++) {
+		pid[i] = S.app.e[i].pid;
+		pk_app_close(&S.app, i);
+	}
+	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[1].pid && !S.app.e[2].pid, 3000);
+	for (int i = 0; i < 3; i++) {
+		CHECK_EQ(S.app.e[i].pid, 0);
+		if (pid[i] > 0) /* faller testet får inget leva kvar */
+			kill(-pid[i], SIGKILL);
+	}
+	while (waitpid(-1, NULL, WNOHANG) > 0)
+		;
+	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
+	app_rig_close();
+	for (int i = 0; i < 3; i++)
+		unlink(rep[i]);
+}
+
 /* Okända klienter får bara rutor som finns; när alla är tagna kopplas nästa bort med ett fel. */
 static void test_unknown_full(void)
 {
@@ -2219,6 +2389,7 @@ int main(void)
 	test_launch();
 	test_apps();
 	test_apps_landscape();
+	test_apps_switch();
 	test_unknown_full();
 	test_orphan_process();
 	test_listen_default();
