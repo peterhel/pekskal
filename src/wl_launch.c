@@ -1,0 +1,127 @@
+#include "wl_launch.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int pk_launch_user(struct pk_launch_user *u, const char *name)
+{
+	memset(u, 0, sizeof(*u));
+	if (geteuid() != 0) {
+		/* Inget att släppa: appen kör som vi. */
+		u->uid = getuid();
+		u->gid = getgid();
+		return 0;
+	}
+	struct passwd *pw = getpwnam(name);
+	if (!pw || pw->pw_uid == 0 || pw->pw_gid == 0) {
+		fprintf(stderr, "pekskal: appanvändaren %s finns inte eller är root; startar ingen app\n", name);
+		return -1;
+	}
+	u->drop = true;
+	u->uid = pw->pw_uid;
+	u->gid = pw->pw_gid;
+	snprintf(u->name, sizeof(u->name), "%s", pw->pw_name);
+	snprintf(u->home, sizeof(u->home), "%s", pw->pw_dir);
+	return 0;
+}
+
+/* I barnet: skriv orsaken och avbryt. Appen startas aldrig halvfärdig. */
+static void die(const char *what)
+{
+	fprintf(stderr, "pekskal: appen startas inte: %s: %s\n", what, strerror(errno));
+	_exit(127);
+}
+
+/* XDG_RUNTIME_DIR: /run/user/<uid> om den är användarens, annars en egen 0700-katalog. */
+static void runtime_dir(uid_t uid)
+{
+	char path[64];
+	struct stat st;
+	snprintf(path, sizeof(path), "/run/user/%u", (unsigned)uid);
+	if (stat(path, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == uid) {
+		setenv("XDG_RUNTIME_DIR", path, 1);
+		return;
+	}
+	snprintf(path, sizeof(path), "/tmp/pekskal-runtime-%u", (unsigned)uid);
+	if (mkdir(path, 0700) && errno != EEXIST)
+		die(path);
+	if (lstat(path, &st) || !S_ISDIR(st.st_mode) || st.st_uid != uid || (st.st_mode & 077)) {
+		errno = EPERM;
+		die(path);
+	}
+	setenv("XDG_RUNTIME_DIR", path, 1);
+}
+
+static void child(const char *cmd, const struct pk_launch_user *u, int fd)
+{
+	sigset_t none;
+	sigemptyset(&none);
+	sigprocmask(SIG_SETMASK, &none, NULL);
+	static const int sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGCHLD, SIGPIPE };
+	for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++)
+		signal(sigs[i], SIG_DFL);
+
+	/* Socketen blir fd 3 (dup2 tar bort CLOEXEC); allt annat över 2 stängs, även det som
+	 * skulle ha glömt CLOEXEC. */
+	if (fd == 3) {
+		if (fcntl(3, F_SETFD, 0))
+			die("fcntl");
+	} else if (dup2(fd, 3) < 0) {
+		die("dup2");
+	}
+	if (close_range(4, ~0U, 0)) {
+		for (int i = 4; i < 1024; i++)
+			close(i);
+	}
+
+	if (u->drop) {
+		if (initgroups(u->name, u->gid))
+			die("initgroups");
+		if (setgid(u->gid))
+			die("setgid");
+		if (setuid(u->uid))
+			die("setuid");
+		if (setuid(0) == 0 || getuid() != u->uid || geteuid() != u->uid || getegid() != u->gid) {
+			errno = EPERM;
+			die("rättigheterna släpptes inte");
+		}
+		setenv("HOME", u->home, 1);
+		setenv("USER", u->name, 1);
+		setenv("LOGNAME", u->name, 1);
+	}
+	if (geteuid() == 0 || getuid() == 0) {
+		errno = EPERM;
+		die("vägrar starta appen som root");
+	}
+	runtime_dir(geteuid());
+	setenv("WAYLAND_SOCKET", "3", 1);
+	unsetenv("WAYLAND_DISPLAY");
+	const char *home = getenv("HOME");
+	if (!home || chdir(home))
+		if (chdir("/")) {
+			/* ingen katalog alls: kör där vi är */
+		}
+	execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+	die("/bin/sh");
+}
+
+pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd)
+{
+	fflush(NULL); /* inget buffrat ska skrivas två gånger */
+	pid_t pid = fork();
+	if (pid < 0) {
+		fprintf(stderr, "pekskal: fork: %s\n", strerror(errno));
+		return -1;
+	}
+	if (pid == 0)
+		child(cmd, u, fd);
+	return pid;
+}

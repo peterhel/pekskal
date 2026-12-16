@@ -1,0 +1,30 @@
+/*
+ * Starta appen som Wayland-klient: fork + /bin/sh -c KOMMANDO, med ena änden av en socketpair
+ * som WAYLAND_SOCKET. Skalet kör som root på plattan; barnet släpper då till en vanlig användare
+ * och startas aldrig som root. Barnet ärver inga andra fd:er och har en tom signalmask.
+ */
+#ifndef PK_WL_LAUNCH_H
+#define PK_WL_LAUNCH_H
+
+#include <stdbool.h>
+#include <sys/types.h>
+
+#define PK_APP_DEFAULT_CMD "foot"
+#define PK_APP_DEFAULT_USER "phablet"
+
+struct pk_launch_user {
+	bool drop; /* skalet är root: byt till uid/gid nedan */
+	uid_t uid;
+	gid_t gid;
+	char name[64], home[256];
+};
+
+/*
+ * Slå upp användaren (i skalet, före fork). Är skalet inte root sker inget byte och appen kör
+ * som skalets användare. -1 om skalet är root och användaren inte finns eller är root.
+ */
+int pk_launch_user(struct pk_launch_user *u, const char *name);
+/* Starta cmd med fd (ena änden av en socketpair) som WAYLAND_SOCKET. pid, eller -1 vid fel. */
+pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd);
+
+#endif
