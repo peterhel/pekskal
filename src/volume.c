@@ -141,6 +141,18 @@ bool pk_volume_touch(struct pk_volume *v, const struct pk_touch_event *ev, uint6
 	return true;
 }
 
+int pk_volume_set(struct pk_volume *v, int pct, uint64_t now_us)
+{
+	if (!pk_volume_active(v))
+		return -1;
+	pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+	if (pct)
+		v->pct = pct;
+	v->muted = pct == 0;
+	apply(v, now_us);
+	return 0;
+}
+
 void pk_volume_show(struct pk_volume *v, uint64_t now_us)
 {
 	if (pk_volume_active(v))

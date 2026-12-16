@@ -50,6 +50,8 @@ void pk_volume_input(struct pk_volume *v, const struct input_event *ev, uint64_t
 void pk_volume_jack(struct pk_volume *v, bool in);
 /* Pekhändelse före allt annat: true om listen tog den. */
 bool pk_volume_touch(struct pk_volume *v, const struct pk_touch_event *ev, uint64_t now_us);
+/* Sätt nivån (0 = tyst, över 100 blir 100) och visa listen, som ett drag på den. -1 utan mixer. */
+int pk_volume_set(struct pk_volume *v, int pct, uint64_t now_us);
 /* Visa listen med nuvarande nivå (volymfältet på hemmet). */
 void pk_volume_show(struct pk_volume *v, uint64_t now_us);
 /* Mixerns fd är läsbar. */
