@@ -7,6 +7,7 @@
 #include "font.h"
 #include "kbd.h"
 #include "surface.h"
+#include "timelog.h"
 #include "ui_home.h"
 #include "ui_shell.h"
 #include "zones.h"
@@ -470,12 +471,102 @@ static void test_typing(void)
 	rig_close(&r);
 }
 
+static void log_flip(void *data, uint64_t t_us)
+{
+	pk_timelog_flip(data, t_us);
+}
+
+/* Som main:s prepare: måla och flippa bara när något är skadat. */
+static void prepare(struct rig *r, struct pk_timelog *log)
+{
+	if (!pk_comp_has_damage(&r->c))
+		return;
+	pk_comp_paint(&r->c, pk_display_back(r->d));
+	pk_timelog_drawn(log, pk_now_us());
+	CHECK_EQ(pk_display_flip(r->d), 0);
+}
+
+static void press_at(struct rig *r, struct pk_timelog *log, int x, int y, uint64_t t)
+{
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, x, y, t };
+	pk_ui_touch(&r->ui, &ev);
+	prepare(r, log);
+	ev.type = PK_TOUCH_UP;
+	pk_ui_touch(&r->ui, &ev);
+	prepare(r, log);
+}
+
+/* Bokstavens pixlar i textraden på skärmen (allt som inte är radens bakgrund). */
+static int line_ink(struct rig *r)
+{
+	struct pk_rect l = r->ui.home.line;
+	int n = 0;
+	for (int y = l.y; y < l.y + l.h; y++)
+		for (int x = l.x; x < l.x + l.w; x++)
+			n += *pk_fb_at(pk_display_front(r->d), x, y) != pk_rgb(0xf4, 0xf4, 0xf0);
+	return n;
+}
+
+static void test_timelog(void)
+{
+	struct rig r;
+	if (rig_open(&r, 107, 172))
+		return;
+	char *buf = NULL;
+	size_t len = 0;
+	FILE *f = open_memstream(&buf, &len);
+	struct pk_timelog log;
+	pk_timelog_init(&log, f);
+	r.ui.log = &log;
+	pk_display_set_flip_cb(r.d, log_flip, &log);
+	CHECK_EQ(line_ink(&r), 0);
+
+	/* Tryck som inte ritar något, "länge sedan": tom yta och textraden. */
+	uint64_t now = pk_now_us(), old = now - 100 * 1000000ull;
+	struct pk_rect area = pk_ui_app_area(&r.ui), line = r.ui.home.line;
+	press_at(&r, &log, area.x + area.w - 5, area.y + area.h / 2, old);
+	press_at(&r, &log, line.x + line.w / 2, line.y + line.h / 2, old);
+	CHECK_EQ(log.n, 0);
+
+	struct pk_rect a = r.ui.kbd.zones.z[pk_kbd_find(&r.ui.kbd, "a")].px;
+	int ax = a.x + a.w / 2, ay = a.y + a.h / 2;
+	press_at(&r, &log, ax, ay, pk_now_us());
+	fclose(f);
+	int lines = 0, x = -1, y = -1;
+	double to_flip = -1;
+	for (char *p = buf; (p = strstr(p, "touch ")); p++) {
+		lines++;
+		sscanf(p, "touch x=%d y=%d", &x, &y);
+		char *q = strstr(p, "input->flip=");
+		if (q)
+			sscanf(q, "input->flip=%lf", &to_flip);
+	}
+	CHECK_EQ(lines, 1);
+	CHECK_EQ(x, ax);
+	CHECK_EQ(y, ay);
+	CHECK(to_flip >= 0 && to_flip < 1000);
+	free(buf);
+
+	/* Själva bokstaven syns i textraden efter flippen, vid radens vänstra marginal. */
+	int ink = line_ink(&r);
+	CHECK(ink > 50);
+	int margin = pk_mm_to_px_x(&r.m, 4.0);
+	int right = 0;
+	for (int yy = line.y; yy < line.y + line.h; yy++)
+		for (int xx = margin + 3 * r.ui.home.text_px / 2; xx < line.w; xx++)
+			right += *pk_fb_at(pk_display_front(r.d), xx, yy) != pk_rgb(0xf4, 0xf4, 0xf0);
+	CHECK_EQ(right, 0);
+	CHECK(strcmp(r.ui.home.text, "a") == 0);
+	rig_close(&r);
+}
+
 int main(void)
 {
 	test_zones();
 	test_font();
 	test_layout();
 	test_typing();
+	test_timelog();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;
