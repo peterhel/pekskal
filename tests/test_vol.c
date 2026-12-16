@@ -1350,7 +1350,13 @@ static void test_audio_module(void)
 	CHECK_EQ(system(cmd), 0);
 }
 
+static void fake_proc2(const char *root, int pid, const char *comm, int pgrp, int sid, const char *fd_target);
 static void fake_proc(const char *root, int pid, const char *comm, int sid, const char *fd_target)
+{
+	fake_proc2(root, pid, comm, sid, sid, fd_target);
+}
+
+static void fake_proc2(const char *root, int pid, const char *comm, int pgrp, int sid, const char *fd_target)
 {
 	char path[256];
 	snprintf(path, sizeof(path), "%s/%d", root, pid);
@@ -1358,7 +1364,7 @@ static void fake_proc(const char *root, int pid, const char *comm, int sid, cons
 	snprintf(path, sizeof(path), "%s/%d/fd", root, pid);
 	mkdir(path, 0700);
 	char text[128];
-	snprintf(text, sizeof(text), "%d (%s) S 1 %d %d 0 -1 4194560\n", pid, comm, sid, sid);
+	snprintf(text, sizeof(text), "%d (%s) S 1 %d %d 0 -1 4194560\n", pid, comm, pgrp, sid);
 	snprintf(path, sizeof(path), "%s/%d/stat", root, pid);
 	write_file(path, text);
 	snprintf(path, sizeof(path), "%s/%d/fd/0", root, pid);
@@ -1380,21 +1386,25 @@ static void test_audio_holders(void)
 	fake_proc(root, 40, "pulseaudio", 40, "/dev/snd/pcmC0D0p");   /* rörs inte */
 	fake_proc(root, 50, "foot", 25, "/dev/pts/0");                /* håller inget */
 	fake_proc(root, 60, "my (pkspelare) x", 60, "/dev/snd/pcmC0D0c"); /* namn med ')' */
+	fake_proc2(root, 70, "scummvm-ljud", 71, 25, "/dev/snd/pcmC0D0p"); /* annan grupp, appens session */
 	write_file("proc_dummy", "");
 	struct pk_audio_holder h[8];
 	pid_t apps[] = { 0, 25 };
 	FILE *log = fopen("/dev/null", "w");
 	int n = pk_audio_holders(root, 10, apps, 2, h, 8, log);
-	CHECK_EQ(n, 2);
-	bool spelare = false, app = false;
+	CHECK_EQ(n, 3);
+	bool spelare = false, app = false, other = false;
 	for (int i = 0; i < n && i < 8; i++) {
-		if (h[i].pid == 20 && h[i].group == 0)
+		if (h[i].pid == 20 && h[i].pgrp == 0)
 			spelare = true;
-		if (h[i].pid == 30 && h[i].group == 25)
+		if (h[i].pid == 30 && h[i].pgrp == 25)
 			app = true;
+		if (h[i].pid == 70 && h[i].pgrp == 71) /* hållarens egen grupp, inte appens */
+			other = true;
 	}
 	CHECK(spelare);
 	CHECK(app);
+	CHECK(other);
 	/* Ingen app: bara pkspelare. max 0: räknas inte in. */
 	CHECK_EQ(pk_audio_holders(root, 10, NULL, 0, h, 8, NULL), 1);
 	CHECK_EQ(pk_audio_holders(root, 10, NULL, 0, h, 0, NULL), 0);

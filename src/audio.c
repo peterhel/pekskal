@@ -409,17 +409,17 @@ int pk_audio_holders(const char *proc, pid_t self, const pid_t *apps, int napps,
 			continue;
 		*rp = 0;
 		const char *comm = lp + 1;
-		pid_t group = 0;
+		/* Ägarskapet avgörs av sessionen (appen startas med setsid), signalen går till gruppen. */
+		bool app = false;
 		for (int i = 0; i < napps; i++)
-			if (apps[i] > 1 && sid == apps[i])
-				group = sid;
-		if (!group && strcmp(comm, "pkspelare")) {
+			app |= apps[i] > 1 && sid == apps[i];
+		if (!app && strcmp(comm, "pkspelare")) {
 			if (log)
 				fprintf(log, "pekskal: ljudet: %s (pid %ld) håller ljudkortet, rörs inte\n", comm, pid);
 			continue;
 		}
 		if (n < max)
-			out[n++] = (struct pk_audio_holder){ (pid_t)pid, group };
+			out[n++] = (struct pk_audio_holder){ (pid_t)pid, app && pgrp > 1 ? pgrp : 0 };
 	}
 	closedir(d);
 	return n;

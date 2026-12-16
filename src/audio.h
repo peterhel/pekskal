@@ -131,9 +131,10 @@ bool pk_audio_child(struct pk_audio *a, pid_t pid, int status, uint64_t now_us);
 uint64_t pk_audio_deadline(const struct pk_audio *a);
 void pk_audio_tick(struct pk_audio *a, uint64_t now_us);
 
-/* En process som håller ljudkortet; group > 0 = en app i egen session: döda hela gruppen. */
+/* En process som håller ljudkortet; pgrp > 0 = den hör till en app (appens session): signalen går
+ * till dess processgrupp (som kan vara en annan än appens) och till pid:en själv. */
 struct pk_audio_holder {
-	pid_t pid, group;
+	pid_t pid, pgrp;
 };
 /*
  * Leta i proc (/proc) efter processer med en fd mot /dev/snd/pcm*. Får dödas: de vars session är

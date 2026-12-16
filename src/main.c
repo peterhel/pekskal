@@ -465,8 +465,8 @@ static void audio_release(void *data)
 		pk_app_release_audio(s->app.audio_sock);
 }
 
-/* Skalets appar (deras sessioner) och pkspelare som håller ljudkortet; sig till dem (en app: hela
- * gruppen). */
+/* Skalets appar (deras sessioner) och pkspelare som håller ljudkortet; sig till dem (en app: också
+ * hållarens processgrupp). */
 static int audio_holders(void *data, int sig)
 {
 	struct shell *s = data;
@@ -476,8 +476,13 @@ static int audio_holders(void *data, int sig)
 		apps[i] = s->app.e[i].used ? s->app.e[i].pid : 0;
 	int n = pk_audio_holders("/proc", getpid(), apps, PK_APP_MAX, h, 16, sig ? stderr : NULL);
 	for (int i = 0; sig && i < n && i < 16; i++) {
-		fprintf(stderr, "pekskal: ljudet: signal %d till pid %d%s\n", sig, (int)h[i].pid, h[i].group ? " (appens grupp)" : "");
-		kill(h[i].group ? -h[i].group : h[i].pid, sig);
+		fprintf(stderr, "pekskal: ljudet: signal %d till pid %d", sig, (int)h[i].pid);
+		if (h[i].pgrp > 1) {
+			fprintf(stderr, " och grupp %d", (int)h[i].pgrp);
+			kill(-h[i].pgrp, sig);
+		}
+		fprintf(stderr, "\n");
+		kill(h[i].pid, sig);
 	}
 	return n;
 }
