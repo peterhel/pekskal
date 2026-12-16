@@ -80,6 +80,7 @@ struct shell {
 	const char *apps, *app_cmd, *app_user; /* --apps, --app, --app-user: som vid start */
 	struct pk_audio audio; /* ljudvakten: hängd DSP, Starta om ljudet */
 	const char *card_id, *keys, *jack; /* --card-id, --keys, --jack: mixern öppnas igen efter omstart */
+	const char *audio_module; /* --audio-module, NULL = härleds ur sysfs */
 };
 
 #define LOOP_STATS 100
@@ -413,6 +414,27 @@ static void open_volume(struct shell *s, bool verbose)
 
 /* ---- Ljudvakten: omstartens steg mot skalets mixer, appar och barn ---- */
 
+/* Vakten på mixerns kort, och modulen som laddas om: --audio-module, annars kortets i sysfs. */
+static void set_audio_card(struct shell *s)
+{
+	char dir[48], mod[PK_AUDIO_MODULE_MAX];
+	snprintf(dir, sizeof(dir), "/proc/asound/card%d", s->vol.mx.card);
+	pk_audio_set_card(&s->audio, dir, pk_now_us());
+	const char *how = "--audio-module";
+	if (s->audio_module) {
+		snprintf(mod, sizeof(mod), "%s", s->audio_module);
+	} else {
+		snprintf(dir, sizeof(dir), "/sys/class/sound/card%d", s->vol.mx.card);
+		how = "kortets drivrutin";
+		if (pk_audio_find_module(dir, mod, sizeof(mod))) {
+			snprintf(mod, sizeof(mod), "%s", PK_AUDIO_MODULE);
+			how = "standard, drivrutinen syns inte i sysfs";
+		}
+	}
+	snprintf(s->audio.module, sizeof(s->audio.module), "%s", mod);
+	fprintf(stderr, "pekskal: ljudvakten på kort %d, modul %s (%s)\n", s->vol.mx.card, s->audio.module, how);
+}
+
 static void audio_mixer_close(void *data)
 {
 	struct shell *s = data;
@@ -433,9 +455,7 @@ static void audio_mixer_open(void *data)
 		pk_loop_add(&s->loop, s->keys_fd, on_vol_input, s);
 	if (s->jack_fd >= 0 && s->jack_fd != jack)
 		pk_loop_add(&s->loop, s->jack_fd, on_vol_input, s);
-	char dir[32];
-	snprintf(dir, sizeof(dir), "/proc/asound/card%d", s->vol.mx.card);
-	pk_audio_set_card(&s->audio, dir, pk_now_us());
+	set_audio_card(s);
 }
 
 static void audio_release(void *data)
@@ -552,7 +572,8 @@ static void usage(void)
 			"                [--swap-xy] [--invert-x] [--invert-y]\n"
 			"                [--card-id ID (rt5640)] [--keys DEV] [--jack DEV] [--verbose]\n"
 			"                [--nice N (-10)] [--ctl SÖKVÄG (/run/pekskal/ctl, \"\" = av)]\n"
-			"                [--power DEV (\"\" = rör inte strömknappen)]\n");
+			"                [--power DEV (\"\" = rör inte strömknappen)]\n"
+			"                [--audio-module NAMN (ljudprocessorns, ur sysfs; annars " PK_AUDIO_MODULE ")]\n");
 }
 
 /* Appanvändarens lista: som root i dess hem, annars i vårt eget. false om sökvägen inte finns. */
@@ -626,7 +647,7 @@ int main(int argc, char **argv)
 	const char *app_cmd = NULL, *apps = NULL, *app_user = PK_APP_DEFAULT_USER;
 	int flag_w_mm = 0, flag_h_mm = 0;
 	unsigned touch_flags = 0;
-	const char *card_id = PK_MIXER_CARD_ID, *keys = NULL, *jack = NULL, *power = NULL;
+	const char *card_id = PK_MIXER_CARD_ID, *keys = NULL, *jack = NULL, *power = NULL, *audio_module = NULL;
 	bool verbose = false;
 	int nice = PK_PRIO_DEFAULT_NICE;
 	const char *ctl = PK_CTL_DEFAULT;
@@ -651,6 +672,7 @@ int main(int argc, char **argv)
 		{ "nice", required_argument, NULL, 'n' },
 		{ "ctl", required_argument, NULL, 'S' },
 		{ "power", required_argument, NULL, 'P' },
+		{ "audio-module", required_argument, NULL, 'M' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
@@ -670,6 +692,15 @@ int main(int argc, char **argv)
 		case 'v': verbose = true; break;
 		case 'S': ctl = optarg; break;
 		case 'P': power = optarg; break;
+		case 'M':
+			/* Ett modulnamn, inget som modprobe kan läsa som en flagga eller sökväg. */
+			if (!*optarg || *optarg == '-' || strlen(optarg) >= PK_AUDIO_MODULE_MAX ||
+			    strspn(optarg, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(optarg)) {
+				usage();
+				return 2;
+			}
+			audio_module = optarg;
+			break;
 		case 'n':
 			if (sscanf(optarg, "%d", &nice) != 1 || nice < -20 || nice > 19) {
 				usage();
@@ -800,10 +831,11 @@ int main(int argc, char **argv)
 	s.jack = jack;
 	open_volume(&s, verbose);
 	pk_audio_init(&s.audio, &audio_ops, &s, stderr);
+	s.audio_module = audio_module;
+	if (audio_module)
+		snprintf(s.audio.module, sizeof(s.audio.module), "%s", audio_module);
 	if (s.vol.mx.card >= 0) {
-		char dir[32];
-		snprintf(dir, sizeof(dir), "/proc/asound/card%d", s.vol.mx.card);
-		pk_audio_set_card(&s.audio, dir, pk_now_us());
+		set_audio_card(&s);
 	} else {
 		fprintf(stderr, "pekskal: inget ljudkort: ingen ljudvakt\n");
 	}
