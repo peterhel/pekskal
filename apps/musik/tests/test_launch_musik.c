@@ -2,6 +2,9 @@
  * pkmusik startad som skalet gör det: en applista 'Musik|exec …/pkmusik …', tryck på rutan i
  * headless (wl_app/wl_launch, WAYLAND_SOCKET). Appen startar dold och visas när den mappat.
  * Krav: den visas inom 2 s; Hem och ett andra tryck på rutan visar den igen (stänger inte).
+ * pkspelare är ett skript som startar långsamt (sover) och aldrig lyssnar: pkmusik startar det
+ * (med riktiga unix-socketar; i en sandlåda går socketen inte att skapa och inget startas) och
+ * ska ändå visas direkt.
  * argv[1] = pkmusik (absolut sökväg eller relativ till katalogen testet körs i).
  * MUSIK_TRACE=client skriver pkmusiks Wayland-protokoll (WAYLAND_DEBUG) på stderr.
  */
@@ -10,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -139,7 +143,23 @@ int main(int argc, char **argv)
 	sigaddset(&chld, SIGCHLD);
 	sigprocmask(SIG_BLOCK, &chld, &old);
 
-	snprintf(line, sizeof(line), "Musik|WAYLAND_DEBUG=$MUSIK_TRACE exec %s --conf %s --font %s --ao null\n", bin, conf, FONT);
+	/* En långsam pkspelare som aldrig lyssnar (se test_overlev för en riktig). Sökvägarna via
+	 * miljön (sh -c i appen ser den): raden får inte bli för lång. */
+	char nosock[300], slow[300], marker[320];
+	snprintf(nosock, sizeof(nosock), "%s/pkspelare", tmp);
+	snprintf(slow, sizeof(slow), "%s/seg-pkspelare", tmp);
+	snprintf(marker, sizeof(marker), "%s.startad", slow);
+	f = fopen(slow, "w");
+	fprintf(f, "#!/bin/sh\ntouch \"$0.startad\"\nsleep 2\n");
+	fclose(f);
+	chmod(slow, 0700);
+	setenv("MUSIK_BIN", bin, 1);
+	setenv("MUSIK_CONF", conf, 1);
+	setenv("MUSIK_SOCK", nosock, 1);
+	setenv("MUSIK_SPELARE", slow, 1);
+	snprintf(line, sizeof(line),
+		 "Musik|WAYLAND_DEBUG=$MUSIK_TRACE exec \"$MUSIK_BIN\" --conf \"$MUSIK_CONF\" --font %s "
+		 "--socket \"$MUSIK_SOCK\" --spelare \"$MUSIK_SPELARE\" --ao null\n", FONT);
 	struct pk_applist l = { .n = 0 };
 	CHECK(pk_applist_parse(&l, line, "test", stderr) == 1);
 	CHECK(pk_app_set_apps(&S.app, &l, "phablet") == 0);
@@ -175,6 +195,14 @@ int main(int argc, char **argv)
 	run(500);
 	CHECK(S.app.e[0].pid == pid); /* lever kvar */
 	CHECK(px(hx, hy) == 0x262626);
+
+	int probe = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	if (probe >= 0) {
+		close(probe);
+		CHECK(access(marker, F_OK) == 0); /* pkmusik startade den långsamma pkspelare */
+	} else {
+		printf("test_launch_musik: unix-socketar går inte att skapa (sandlåda?): pkspelare startas inte\n");
+	}
 
 	/* × stänger: pkmusik lyder xdg_toplevel.close. */
 	pk_app_close(&S.app, 0);

@@ -1,6 +1,7 @@
 /*
  * Värdtester för pkmusik: konfig, Jellyfin-svar (inspelade, påhittade id:n), lokala mappar,
- * tryck mot drag, layout, vyernas logik och rendering. Inget nät, ingen Wayland, ingen mpv.
+ * tryck mot drag, layout, vyernas logik och rendering, pkspelares protokoll. Inget nät, ingen
+ * Wayland, ingen mpv.
  * argv[1] = katalogen med fixtures/. Vyerna dumpas som PPM i build/.
  */
 #include <stdio.h>
@@ -14,6 +15,7 @@
 #include "gesture.h"
 #include "jf.h"
 #include "localdir.h"
+#include "proto.h"
 #include "ui.h"
 
 #define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -400,7 +402,7 @@ static struct {
 	int fetches, cancels, plays, toggles, prevs, nexts, seeks;
 	unsigned gen;
 	char url[1024], hdr[256];
-	char *urls[16];
+	char *urls[16], *srcs[16];
 	int n, start;
 	double frac;
 	bool play_fails;
@@ -417,15 +419,17 @@ static void f_fetch(void *d, unsigned gen, const char *url, const char *hdr)
 
 static void f_cancel(void *d) { (void)d; rec.cancels++; }
 
-static int f_play(void *d, char *const *urls, int n, int start)
+static int f_play(void *d, const struct mu_playlist *l, int start)
 {
 	(void)d;
 	rec.plays++;
 	for (int i = 0; i < 16; i++) {
 		free(rec.urls[i]);
-		rec.urls[i] = i < n ? strdup(urls[i]) : NULL;
+		free(rec.srcs[i]);
+		rec.urls[i] = i < l->n ? strdup(l->v[i].url) : NULL;
+		rec.srcs[i] = i < l->n ? strdup(l->v[i].src) : NULL;
 	}
-	rec.n = n;
+	rec.n = l->n;
 	rec.start = start;
 	return rec.play_fails ? -1 : 0;
 }
@@ -514,10 +518,12 @@ static void test_app(void)
 	CHECK_EQ(rec.n, 3);
 	CHECK_EQ(rec.start, 1);
 	CHECK(rec.urls[1] && strstr(rec.urls[1], "/A-album/02 Två.flac"));
+	CHECK_STR(rec.srcs[1], "local");
 	CHECK(ui.active);
 	CHECK_STR(ui.now_title, "02 Två");
-	/* mpv: spelar spår 2 med artist i taggarna; tidslinjen och knapparna. */
-	struct mu_now now = { .pos = 1, .dur = 200, .artist = "Artisten" };
+	/* pkspelare: spelar spår 2 med artist i taggarna; tidslinjen och knapparna. */
+	struct mu_state now = { .index = 1, .dur = 200, .title = "02 Två", .sub = "", .src = "local",
+				.artist = "Artisten" };
 	mu_app_player(&a, &now);
 	CHECK_STR(ui.now_sub, "Artisten");
 	mu_app_time(&a, 50);
@@ -564,7 +570,8 @@ static void test_app(void)
 	CHECK_EQ(rec.n, 2);
 	CHECK_EQ(rec.start, 1);
 	CHECK_STR(rec.urls[1], "https://r/p2");
-	now = (struct mu_now){ .pos = 1, .dur = 0, .media_title = "Låt - Artist" };
+	CHECK_STR(rec.srcs[1], "radio");
+	now = (struct mu_state){ .index = 1, .dur = 0, .title = "P2", .src = "radio", .media_title = "Låt - Artist" };
 	mu_app_player(&a, &now);
 	CHECK_STR(ui.now_title, "P2");
 	CHECK_STR(ui.now_sub, "Låt - Artist");
@@ -572,26 +579,32 @@ static void test_app(void)
 	CHECK_EQ(rec.seeks, 3);
 	dump(&ui, "musik_radio.ppm");
 	/* Slut på spellistan. */
-	now = (struct mu_now){ .pos = -1, .idle = true };
+	now = (struct mu_state){ .index = -1 };
 	mu_app_player(&a, &now);
 	CHECK(!ui.active);
 	CHECK_STR(ui.now_title, "");
-	/* libmpv saknas: spelaren förblir inaktiv och säger varför; knapparna gör inget. */
+	/* pkspelare nås inte: spelaren förblir inaktiv och säger varför; knapparna gör inget. */
 	rec.play_fails = true;
 	int toggles = rec.toggles;
 	tap_row(&a, 0);
 	CHECK(!ui.active);
 	CHECK_STR(ui.now_title, MU_CANT_PLAY);
-	CHECK(strstr(ui.now_sub, "libmpv") != NULL);
-	CHECK_EQ(a.qpos, -1);
+	CHECK(strstr(ui.now_sub, "svarar inte") != NULL);
 	tap_zone(&a, MU_HIT_PLAY);
 	CHECK_EQ(rec.toggles, toggles);
-	/* Ett sent besked från mpv om en spellista visar inget gammalt. */
-	now = (struct mu_now){ .pos = 1, .dur = 10 };
-	mu_app_player(&a, &now);
-	CHECK(!ui.active);
 	dump(&ui, "musik_kan_inte_spela.ppm");
 	rec.play_fails = false;
+	/* Förbindelsen bryts medan något spelar: raden säger det, spelaren blir inaktiv. */
+	now = (struct mu_state){ .index = 0, .dur = 10, .title = "P1", .src = "radio" };
+	mu_app_player(&a, &now);
+	CHECK(ui.active);
+	mu_app_lost(&a);
+	CHECK(!ui.active);
+	CHECK_STR(ui.now_title, MU_NO_PLAYER);
+	/* Och tillbaka: det pkspelare säger gäller igen. */
+	mu_app_player(&a, &now);
+	CHECK(ui.active);
+	CHECK_STR(ui.now_title, "P1");
 	tap_zone(&a, MU_HIT_BACK);
 	mu_app_finish(&a);
 	mu_conf_free(&c);
@@ -647,8 +660,9 @@ static void test_app(void)
 	tap_row(&a, 2);
 	CHECK_EQ(rec.start, 2);
 	CHECK(!strncmp(rec.urls[0], "http://jf/Audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1/universal?", 59));
-	now = (struct mu_now){ .pos = 2, .dur = 125 };
+	now = (struct mu_state){ .index = 2, .dur = 125, .title = "3. Maxwell", .src = "jellyfin" };
 	mu_app_player(&a, &now);
+	CHECK_STR(rec.srcs[0], "jellyfin");
 	mu_app_time(&a, 61);
 	dump(&ui, "musik_jellyfin_spar.ppm");
 	/* Nätfel visas i listan. */
@@ -662,7 +676,8 @@ static void test_app(void)
 	mu_conf_free(&c);
 	for (int i = 0; i < 16; i++) {
 		free(rec.urls[i]);
-		rec.urls[i] = NULL;
+		free(rec.srcs[i]);
+		rec.urls[i] = rec.srcs[i] = NULL;
 	}
 	free(px);
 }
@@ -697,11 +712,12 @@ static void test_play_error(void)
 	tap_row(&a, 1);
 	tap_row(&a, 1);
 	tap_row(&a, 0);
-	struct mu_now now = { .pos = 0, .dur = 100 };
+	struct mu_state now = { .index = 0, .dur = 100, .title = "01 Ett", .src = "local" };
 	mu_app_player(&a, &now);
 	CHECK_STR(ui.now_title, "01 Ett");
 	CHECK(!mu_app_error_shown(&a));
-	now = (struct mu_now){ .pos = 2, .dur = 100, .error = "loading failed", .error_pos = 1 };
+	now = (struct mu_state){ .index = 2, .dur = 100, .title = "10 Tio", .src = "local", .error = "loading failed",
+				 .error_title = "02 Två" };
 	mu_app_player(&a, &now);
 	CHECK(mu_app_error_shown(&a));
 	CHECK_STR(ui.now_title, MU_ERROR_PREFIX "loading failed");
@@ -722,7 +738,7 @@ static void test_play_error(void)
 	/* Radio: strömmen går inte att öppna och mpv blir stilla. Felet står kvar, spelaren inaktiv. */
 	tap_row(&a, 2);
 	tap_row(&a, 0);
-	now = (struct mu_now){ .pos = -1, .idle = true, .error = "audio output initialization failed", .error_pos = 0 };
+	now = (struct mu_state){ .index = -1, .error = "audio output initialization failed", .error_title = "P1" };
 	mu_app_player(&a, &now);
 	CHECK(!ui.active);
 	CHECK_STR(ui.now_title, MU_ERROR_PREFIX "audio output initialization failed");
@@ -751,7 +767,8 @@ static void test_play_error(void)
 	mu_conf_free(&c);
 	for (int i = 0; i < 16; i++) {
 		free(rec.urls[i]);
-		rec.urls[i] = NULL;
+		free(rec.srcs[i]);
+		rec.urls[i] = rec.srcs[i] = NULL;
 	}
 	free(px);
 }
@@ -818,6 +835,158 @@ static void test_scroll_render(void)
 	free(p);
 }
 
+/* ---- pkspelares protokoll ---- */
+
+static void test_proto(void)
+{
+	struct mu_playlist l = { 0 };
+	CHECK_EQ(mu_playlist_add(&l, "Låt \"ett\"", "A\\B", "http://jf/Audio/1?api_key=K", "jellyfin"), 0);
+	CHECK_EQ(mu_playlist_add(&l, "Två", NULL, "/hem/Musik/två.mp3", "local"), 0);
+	char *js = mu_playlist_json(&l);
+	CHECK_STR(js, "[{\"name\":\"Låt \\\"ett\\\"\",\"sub\":\"A\\\\B\",\"url\":\"http://jf/Audio/1?api_key=K\","
+		      "\"src\":\"jellyfin\"},{\"name\":\"Två\",\"sub\":\"\",\"url\":\"/hem/Musik/två.mp3\",\"src\":\"local\"}]");
+	struct mu_playlist back = { 0 };
+	CHECK_EQ(mu_playlist_parse(js, strlen(js), &back), 0);
+	CHECK_EQ(back.n, 2);
+	CHECK_STR(back.v[0].name, "Låt \"ett\"");
+	CHECK_STR(back.v[0].sub, "A\\B");
+	CHECK_STR(back.v[0].url, "http://jf/Audio/1?api_key=K");
+	CHECK_STR(back.v[1].src, "local");
+	mu_playlist_clear(&back);
+	free(js);
+	/* Styrtecken skrivs som \u00XX och läses som mellanslag. */
+	struct mu_playlist ctl = { 0 };
+	mu_playlist_add(&ctl, "a\nb\tc", "", "u", "");
+	js = mu_playlist_json(&ctl);
+	CHECK(strstr(js, "a\\u000ab\\u0009c") != NULL);
+	CHECK_EQ(mu_playlist_parse(js, strlen(js), &back), 0);
+	CHECK_STR(back.v[0].name, "a b c");
+	mu_playlist_clear(&back);
+	mu_playlist_clear(&ctl);
+	free(js);
+	/* Rad utan url, eller inte en array: fel. */
+	static const char *const bad_lists[] = { "[{\"name\":\"x\"}]", "[{\"name\":\"x\",\"url\":\"\"}]",
+						 "{\"name\":\"x\",\"url\":\"u\"}", "[{\"url\":\"u\"}]", "[", "" };
+	for (size_t i = 0; i < sizeof(bad_lists) / sizeof(bad_lists[0]); i++) {
+		CHECK_EQ(mu_playlist_parse(bad_lists[i], strlen(bad_lists[i]), &back), -1);
+		mu_playlist_clear(&back);
+	}
+
+	/* Kommandon. */
+	struct mu_cmd c;
+	const char *err = NULL;
+	static const struct {
+		const char *line;
+		enum mu_op op;
+	} simple[] = {
+		{ "pause", MU_OP_PAUSE }, { "resume", MU_OP_RESUME }, { "toggle", MU_OP_TOGGLE },
+		{ "next", MU_OP_NEXT },   { "prev", MU_OP_PREV },     { "stop", MU_OP_STOP },
+		{ "state", MU_OP_STATE }, { "subscribe", MU_OP_SUBSCRIBE },
+	};
+	for (size_t i = 0; i < sizeof(simple) / sizeof(simple[0]); i++) {
+		CHECK_EQ(mu_cmd_parse(simple[i].line, &c, &err), 0);
+		CHECK_EQ(c.op, simple[i].op);
+	}
+	CHECK_EQ(mu_cmd_parse("seek 12.5", &c, &err), 0);
+	CHECK_EQ(c.op, MU_OP_SEEK);
+	CHECK(c.num == 12.5);
+	CHECK_EQ(mu_cmd_parse("volume 70", &c, &err), 0);
+	CHECK(c.op == MU_OP_VOLUME && c.num == 70);
+	static const char *const bad[] = {
+		"", "spela", "pausex", "pause nu", "seek", "seek x", "seek -1", "seek 1x", "seek nan",
+		"volume 101", "play", "play [] 0", "play [{\"name\":\"a\",\"url\":\"u\"}] 1",
+		"play [{\"name\":\"a\",\"url\":\"u\"}] -1", "play [{\"name\":\"a\",\"url\":\"u\"}] 0.5",
+		"play [{\"name\":\"a\",\"url\":\"u\"}]", "play [{\"name\":\"a\"}] 0", "state  ",
+	};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		err = NULL;
+		int r = mu_cmd_parse(bad[i], &c, &err);
+		CHECK_EQ(r, -1);
+		CHECK(err != NULL);
+		if (r == 0)
+			fprintf(stderr, "  tolkades: '%s'\n", bad[i]);
+		mu_playlist_clear(&c.list);
+	}
+	/* play: det klienten skickar är det servern läser, också med mellanslag i namn och url. */
+	struct mu_playlist sp = { 0 };
+	mu_playlist_add(&sp, "Ett spår", "", "/a b/1 x.mp3", "local");
+	mu_playlist_add(&sp, "P1", "", "http://r/p1", "radio");
+	char *line = mu_cmd_play(&sp, 1);
+	CHECK(line && !strncmp(line, "play [", 6));
+	CHECK_EQ(mu_cmd_parse(line, &c, &err), 0);
+	CHECK_EQ(c.op, MU_OP_PLAY);
+	CHECK_EQ(c.index, 1);
+	CHECK_EQ(c.list.n, 2);
+	CHECK_STR(c.list.v[0].url, "/a b/1 x.mp3");
+	CHECK_STR(c.list.v[1].src, "radio");
+	mu_playlist_clear(&c.list);
+	free(line);
+
+	/* Tillståndet fram och tillbaka; utan fel finns inga felnycklar. */
+	struct mu_state st = { .index = 1, .count = 2, .paused = true, .dur = 0, .pos = 12.25, .volume = 80,
+			       .title = "P1", .sub = "", .src = "radio", .media_title = "Låt - \"Artist\"" };
+	char *sj = mu_state_json(&st);
+	CHECK(sj && !strstr(sj, "error") && !strchr(sj, '\n'));
+	CHECK(strstr(sj, "\"artist\":null") != NULL);
+	struct mu_state rs;
+	CHECK_EQ(mu_state_parse(sj, strlen(sj), &rs), 0);
+	CHECK_EQ(rs.index, 1);
+	CHECK_EQ(rs.count, 2);
+	CHECK(rs.paused);
+	CHECK(rs.pos == 12.25);
+	CHECK_EQ(rs.volume, 80);
+	CHECK_STR(rs.title, "P1");
+	CHECK_STR(rs.src, "radio");
+	CHECK_STR(rs.media_title, "Låt - \"Artist\"");
+	CHECK(rs.artist == NULL && rs.error == NULL);
+	mu_state_clear(&rs);
+	free(sj);
+	st = (struct mu_state){ .index = -1, .error = "loading failed", .error_title = "P1" };
+	sj = mu_state_json(&st);
+	CHECK_EQ(mu_state_parse(sj, strlen(sj), &rs), 0);
+	CHECK_EQ(rs.index, -1);
+	CHECK(rs.title == NULL);
+	CHECK_STR(rs.error, "loading failed");
+	CHECK_STR(rs.error_title, "P1");
+	mu_state_clear(&rs);
+	free(sj);
+	CHECK_EQ(mu_state_parse("ok", 2, &rs), -1);
+	CHECK_EQ(mu_state_parse("[1]", 3, &rs), -1);
+	mu_state_clear(&rs);
+
+	/* Tillståndsfilen. */
+	char *saved = mu_saved_json(&sp, 1, 0);
+	struct mu_playlist sl = { 0 };
+	int si = -1;
+	double spos = -1;
+	CHECK_EQ(mu_saved_parse(saved, strlen(saved), &sl, &si, &spos), 0);
+	CHECK_EQ(sl.n, 2);
+	CHECK_EQ(si, 1);
+	CHECK(spos == 0);
+	CHECK_STR(sl.v[1].url, "http://r/p1");
+	mu_playlist_clear(&sl);
+	free(saved);
+	saved = mu_saved_json(&sp, 2, 0); /* index utanför */
+	CHECK_EQ(mu_saved_parse(saved, strlen(saved), &sl, &si, &spos), -1);
+	CHECK_EQ(sl.n, 0);
+	free(saved);
+	CHECK_EQ(mu_saved_parse("{\"index\":0}", 11, &sl, &si, &spos), -1);
+	mu_playlist_clear(&sp);
+	mu_playlist_clear(&l);
+
+	/* Socketen. */
+	char path[256], *old = getenv("XDG_RUNTIME_DIR") ? strdup(getenv("XDG_RUNTIME_DIR")) : NULL;
+	setenv("XDG_RUNTIME_DIR", "/run/x", 1);
+	CHECK_EQ(mu_sock_path(path, sizeof(path)), 0);
+	CHECK_STR(path, "/run/x/pkspelare");
+	CHECK_EQ(mu_sock_path(path, 10), -1);
+	if (old)
+		setenv("XDG_RUNTIME_DIR", old, 1);
+	else
+		unsetenv("XDG_RUNTIME_DIR");
+	free(old);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1)
@@ -834,6 +1003,7 @@ int main(int argc, char **argv)
 	test_app();
 	test_play_error();
 	test_scroll_render();
+	test_proto();
 	rm_tmp();
 	pk_font_close(font);
 	printf("test_musik: %d kontroller, %d fel\n", checks, failed);

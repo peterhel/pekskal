@@ -4,7 +4,7 @@ TOP := ../..
 override CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Isrc -I$(TOP)/src -Ithird_party/jsmn \
 	$(shell pkg-config --cflags freetype2)
 APP_CFLAGS := $(shell pkg-config --cflags wayland-client mpv libcurl)
-# libmpv laddas med dlopen (player.c); bara dess headers behövs här.
+# libmpv laddas med dlopen (player.c, bara i pkspelare); bara dess headers behövs här.
 APP_LIBS := $(shell pkg-config --libs wayland-client libcurl)
 LDLIBS += $(shell pkg-config --libs freetype2) -lm
 WAYLAND_SCANNER ?= wayland-scanner
@@ -13,15 +13,20 @@ B := build
 # Från skalet, kompileras härifrån utan att ändras.
 PK := fb font mm zones
 # Det som går att testa på värden utan Wayland, mpv och curl.
-CORE := list conf jf localdir gesture ui app
+CORE := list conf json proto jf localdir gesture ui app
 PK_O := $(PK:%=$(B)/pk_%.o)
 CORE_O := $(CORE:%=$(B)/%.o)
-APP_O := $(B)/http.o $(B)/player.o $(B)/main.o $(B)/xdg-shell-protocol.o
+APP_O := $(B)/http.o $(B)/pclient.o $(B)/main.o $(B)/xdg-shell-protocol.o
 
-all: pkmusik
+all: pkmusik pkspelare
 
 pkmusik: $(PK_O) $(CORE_O) $(APP_O)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(APP_LIBS)
+
+# Uppspelningen: libmpv (dlopen), protokollet; ingen Wayland, ingen freetype.
+SPELARE_O := $(B)/spelare.o $(B)/player.o $(B)/proto.o $(B)/json.o
+pkspelare: $(SPELARE_O)
+	$(CC) $(CFLAGS) -o $@ $^
 
 $(B)/test_musik: $(PK_O) $(CORE_O) $(B)/test_musik.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
@@ -46,6 +51,13 @@ $(B)/test_wl_musik: $(SHELL_O) $(B)/test_wl_musik.o
 $(B)/test_launch_musik: $(SHELL_O) $(B)/test_launch_musik.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(SRV_LIBS)
 
+# Musiken överlever skalet: skalet, pkmusik och pkspelare ihop.
+$(B)/test_overlev: $(SHELL_O) $(B)/proto.o $(B)/json.o $(B)/test_overlev.o
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(SRV_LIBS)
+
+$(B)/test_overlev.o: tests/test_overlev.c $(TOP)/src/*.h src/proto.h | $(B)
+	$(CC) $(CFLAGS) $(SRV_CFLAGS) -c -o $@ $<
+
 $(B)/test_launch_musik.o: tests/test_launch_musik.c $(TOP)/src/*.h | $(B)
 	$(CC) $(CFLAGS) $(SRV_CFLAGS) -c -o $@ $<
 
@@ -58,10 +70,16 @@ $(B)/pk_%.o: $(TOP)/src/%.c $(TOP)/src/*.h $(SRV_H) | $(B)
 $(B)/main.o: src/main.c src/*.h $(B)/xdg-shell-client-protocol.h | $(B)
 	$(CC) $(CFLAGS) $(APP_CFLAGS) -I$(B) -c -o $@ $<
 
-$(B)/http.o $(B)/player.o: $(B)/%.o: src/%.c src/*.h | $(B)
+$(B)/http.o $(B)/player.o $(B)/spelare.o: $(B)/%.o: src/%.c src/*.h | $(B)
 	$(CC) $(CFLAGS) $(APP_CFLAGS) -c -o $@ $<
 
 $(B)/%.o: src/%.c src/*.h third_party/jsmn/jsmn.h | $(B)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(B)/test_spelare: $(B)/proto.o $(B)/json.o $(B)/test_spelare.o
+	$(CC) $(CFLAGS) -o $@ $^
+
+$(B)/test_spelare.o: tests/test_spelare.c src/proto.h | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(B)/test_http: $(B)/http.o $(B)/test_http.o
@@ -85,12 +103,24 @@ $(B)/%-protocol.o: $(B)/%-protocol.c
 $(B):
 	mkdir -p $@
 
-test: $(B)/test_musik $(B)/test_http $(B)/test_wl_musik $(B)/test_launch_musik pkmusik
-	cd $(B) && ./test_musik ../tests && ./test_http && ./test_wl_musik ../pkmusik && \
-		./test_launch_musik ../pkmusik
+test: $(B)/test_musik $(B)/test_http $(B)/test_spelare $(B)/test_wl_musik $(B)/test_launch_musik \
+		$(B)/test_overlev pkmusik pkspelare
+	@# Kontrollen av kvarlämnade processer körs också när ett test fallerar.
+	cd $(B) && ./test_musik ../tests && ./test_http && ./test_spelare ../pkspelare && \
+		./test_wl_musik ../pkmusik && ./test_launch_musik ../pkmusik && \
+		./test_overlev ../pkmusik ../pkspelare; st=$$?; $(MAKE) -s -C $(CURDIR) leftovers || st=1; exit $$st
+
+# Inget test får lämna en pkspelare eller pkmusik från den här katalogen kvar (de startas med
+# egen session och är inte make:s barn). Finns någon: visa, döda, och fel.
+leftovers:
+	@left=; for p in $$(pgrep -x pkspelare; pgrep -x pkmusik); do \
+		case "$$(readlink /proc/$$p/exe 2>/dev/null)" in $(CURDIR)/pkspelare|$(CURDIR)/pkmusik) left="$$left $$p";; esac; \
+	done; \
+	if [ -n "$$left" ]; then ps -o pid=,args= -p "$${left# }" | sed 's/^/kvar: /'; kill $$left; exit 1; fi
+	@echo "ok: ingen pkspelare eller pkmusik kvar"
 
 clean:
-	rm -rf $(B) pkmusik
+	rm -rf $(B) pkmusik pkspelare
 
-.PHONY: all test clean
+.PHONY: all test clean leftovers
 .SECONDARY:

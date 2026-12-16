@@ -1,0 +1,22 @@
+# pkspelare: musiken i pekskal, som egen tjänst så att den spelar vidare när skalet startas om.
+# Installera: binären i /usr/local/bin (bredvid pkmusik), den här filen i /etc/systemd/system/,
+# sedan systemctl daemon-reload && systemctl enable --now pkspelare.
+#
+# Socketen hamnar där skalet lägger appens XDG_RUNTIME_DIR: /run/user/UID om den finns och är
+# phablets, annars /tmp/pekskal-runtime-UID (därför ingen PrivateTmp). Kör tjänsten inte är
+# pkmusik den som startar pkspelare.
+[Unit]
+Description=pkspelare (musiken i pekskal)
+After=sound.target
+
+[Service]
+User=phablet
+SupplementaryGroups=audio
+ExecStart=/usr/local/bin/pkspelare
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

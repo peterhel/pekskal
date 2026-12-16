@@ -38,12 +38,12 @@ static int load(void)
 		return 0;
 	void *h = dlopen("libmpv.so.2", RTLD_NOW | RTLD_LOCAL);
 	if (!h) {
-		fprintf(stderr, "pkmusik: %s\n", dlerror());
+		fprintf(stderr, "pkspelare: %s\n", dlerror());
 		return -1;
 	}
 #define X(ret, name, args)                                                  \
 	if (!(*(void **)&M.name = dlsym(h, "mpv_" #name))) {                \
-		fprintf(stderr, "pkmusik: libmpv saknar mpv_%s\n", #name); \
+		fprintf(stderr, "pkspelare: libmpv saknar mpv_%s\n", #name); \
 		M.create = NULL;                                            \
 		return -1;                                                  \
 	}
@@ -60,6 +60,8 @@ struct mu_player {
 	int fd;
 	struct mu_now now;
 	char *title, *artist;
+	int volume;
+	double at; /* hoppa hit när nästa fil laddats (s, 0 = nej) */
 };
 
 struct mu_player *mu_player_new(const char *ao)
@@ -69,6 +71,7 @@ struct mu_player *mu_player_new(const char *ao)
 		return NULL;
 	p->ao = strdup(ao);
 	p->fd = -1;
+	p->volume = 100;
 	p->now = (struct mu_now){ .pos = -1, .idle = true };
 	if (!p->ao) {
 		free(p);
@@ -122,10 +125,13 @@ static int start(struct mu_player *p)
 	for (size_t i = 0; i < sizeof(opts) / sizeof(opts[0]); i++)
 		M.set_option_string(m, opts[i][0], opts[i][1]);
 	M.set_option_string(m, "ao", p->ao);
+	char vol[16];
+	snprintf(vol, sizeof(vol), "%d", p->volume);
+	M.set_option_string(m, "volume", vol);
 	if (!strcmp(p->ao, "alsa"))
 		M.set_option_string(m, "audio-device", "alsa/default");
 	if (M.initialize(m) < 0) {
-		fprintf(stderr, "pkmusik: mpv startar inte\n");
+		fprintf(stderr, "pkspelare: mpv startar inte\n");
 		M.terminate_destroy(m);
 		return -1;
 	}
@@ -148,7 +154,7 @@ static int cmd(struct mu_player *p, const char *a, const char *b, const char *c)
 	return M.command(p->mpv, args) < 0 ? -1 : 0;
 }
 
-int mu_player_play(struct mu_player *p, char *const *urls, int n, int first)
+int mu_player_play(struct mu_player *p, char *const *urls, int n, int first, double at)
 {
 	if (start(p))
 		return -1;
@@ -160,12 +166,19 @@ int mu_player_play(struct mu_player *p, char *const *urls, int n, int first)
 	if (!ok || M.set_property(p->mpv, "playlist-pos", MPV_FORMAT_INT64, &pos) < 0)
 		return -1;
 	M.set_property_string(p->mpv, "pause", "no");
+	p->at = at;
 	return 0;
 }
 
 void mu_player_toggle(struct mu_player *p)
 {
 	cmd(p, "cycle", "pause", NULL);
+}
+
+void mu_player_pause(struct mu_player *p, bool pause)
+{
+	if (p->mpv)
+		M.set_property_string(p->mpv, "pause", pause ? "yes" : "no");
 }
 
 void mu_player_prev(struct mu_player *p)
@@ -183,6 +196,28 @@ void mu_player_seek(struct mu_player *p, double frac)
 	char pct[32];
 	snprintf(pct, sizeof(pct), "%.2f", frac * 100);
 	cmd(p, "seek", pct, "absolute-percent");
+}
+
+void mu_player_seek_to(struct mu_player *p, double s)
+{
+	char sec[32];
+	snprintf(sec, sizeof(sec), "%.3f", s);
+	cmd(p, "seek", sec, "absolute");
+}
+
+void mu_player_stop(struct mu_player *p)
+{
+	p->at = 0;
+	cmd(p, "stop", NULL, NULL);
+}
+
+void mu_player_volume(struct mu_player *p, int vol)
+{
+	p->volume = vol;
+	if (p->mpv) {
+		double v = vol;
+		M.set_property(p->mpv, "volume", MPV_FORMAT_DOUBLE, &v);
+	}
 }
 
 static void set_str(char **dst, const mpv_event_property *e)
@@ -203,6 +238,11 @@ bool mu_player_events(struct mu_player *p, struct mu_now *now)
 		mpv_event *ev = M.wait_event(p->mpv, 0);
 		if (ev->event_id == MPV_EVENT_NONE)
 			break;
+		if (ev->event_id == MPV_EVENT_FILE_LOADED && p->at > 0) {
+			mu_player_seek_to(p, p->at);
+			p->at = 0;
+			continue;
+		}
 		if (ev->event_id == MPV_EVENT_END_FILE) {
 			mpv_event_end_file *ef = ev->data;
 			if (ef->reason == MPV_END_FILE_REASON_ERROR) {

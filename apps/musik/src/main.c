@@ -1,10 +1,13 @@
 /*
  * pkmusik: musikappen för pekskal. En Wayland-klient (wl_shm, xdg_shell, wl_touch) som ritar i
- * CPU. Loopen pollar Wayland, mpv, curl och en sekundtimer som bara går medan något spelas; i vila
- * vaknar processen inte alls.
+ * CPU. Uppspelningen sköts av pkspelare (en egen process, se spelare.c); pkmusik är
+ * fjärrkontrollen och visar det pkspelare rapporterar. Loopen pollar Wayland, pkspelare och curl;
+ * i vila vaknar processen inte alls (positionen kommer från pkspelare, en gång i sekunden medan
+ * något spelar).
  */
 #include <errno.h>
 #include <getopt.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,7 +23,8 @@
 #include "conf.h"
 #include "gesture.h"
 #include "http.h"
-#include "player.h"
+#include "pclient.h"
+#include "proto.h"
 #include "ui.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -33,13 +37,12 @@ struct musik {
 	struct mu_ui ui;
 	struct mu_app app;
 	struct mu_gesture g;
-	struct mu_player *player;
+	struct mu_pclient *pc;
+	double dur; /* spårets längd enligt pkspelare (för tryck i tidslinjen) */
 	struct mu_http *http;
 	struct pk_font *font;
 	struct pk_metrics m;
-	int timer;
 	int error_timer; /* engångs: tar bort ett uppspelningsfel från spelarens rad */
-	bool ticking;
 
 	struct wl_display *dpy;
 	struct wl_compositor *comp;
@@ -99,41 +102,52 @@ static void op_cancel(void *data)
 		mu_http_cancel_all(mu->http);
 }
 
-static int op_play(void *data, char *const *urls, int n, int start)
+static int op_play(void *data, const struct mu_playlist *l, int start)
 {
-	return mu_player_play(((struct musik *)data)->player, urls, n, start);
+	struct musik *mu = data;
+	char *line = mu_cmd_play(l, start);
+	int r = line && mu->pc ? mu_pclient_send(mu->pc, line) : -1;
+	free(line);
+	return r;
 }
 
-static void op_toggle(void *data) { mu_player_toggle(((struct musik *)data)->player); }
-static void op_prev(void *data) { mu_player_prev(((struct musik *)data)->player); }
-static void op_next(void *data) { mu_player_next(((struct musik *)data)->player); }
-static void op_seek(void *data, double f) { mu_player_seek(((struct musik *)data)->player, f); }
-
-/* Sekundtimern går bara medan något spelas. */
-static void set_ticking(struct musik *mu)
+static void say(struct musik *mu, const char *line)
 {
-	bool on = mu->ui.active && !mu->ui.paused;
-	if (on == mu->ticking)
+	if (mu->pc)
+		mu_pclient_send(mu->pc, line);
+}
+
+static void op_toggle(void *data) { say(data, "toggle"); }
+static void op_prev(void *data) { say(data, "prev"); }
+static void op_next(void *data) { say(data, "next"); }
+
+static void op_seek(void *data, double f)
+{
+	struct musik *mu = data;
+	char line[64];
+	if (mu->dur <= 0)
 		return;
-	struct itimerspec it = { 0 };
-	if (on)
-		it.it_interval.tv_sec = it.it_value.tv_sec = 1;
-	timerfd_settime(mu->timer, 0, &it, NULL);
-	mu->ticking = on;
+	snprintf(line, sizeof(line), "seek %.3f", f * mu->dur);
+	say(mu, line);
 }
 
-static void player_events(struct musik *mu)
+static void on_state(void *data, const struct mu_state *s)
 {
-	struct mu_now now;
-	if (mu_player_events(mu->player, &now)) {
-		mu_app_player(&mu->app, &now);
-		if (now.error) {
-			struct itimerspec it = { .it_value.tv_sec = MU_ERROR_HOLD_S };
-			timerfd_settime(mu->error_timer, 0, &it, NULL);
-		}
-		mu_app_time(&mu->app, mu_player_time(mu->player));
-		set_ticking(mu);
+	struct musik *mu = data;
+	mu->dur = s->dur;
+	mu_app_player(&mu->app, s);
+	if (s->error) {
+		struct itimerspec it = { .it_value.tv_sec = MU_ERROR_HOLD_S };
+		timerfd_settime(mu->error_timer, 0, &it, NULL);
 	}
+	mu_app_time(&mu->app, s->pos);
+}
+
+static void on_lost(void *data)
+{
+	struct musik *mu = data;
+	mu->dur = 0;
+	mu_app_lost(&mu->app);
 }
 
 /* ---- Wayland ---- */
@@ -234,10 +248,8 @@ static void touch_up(void *data, struct wl_touch *t, uint32_t serial, uint32_t t
 {
 	(void)t, (void)serial, (void)time;
 	struct musik *mu = data;
-	if (mu_gesture_up(&mu->g, id) == MU_G_TAP && mu->laid_out) {
+	if (mu_gesture_up(&mu->g, id) == MU_G_TAP && mu->laid_out)
 		mu_app_tap(&mu->app, (int)mu->g.x0, (int)mu->g.y0);
-		set_ticking(mu);
-	}
 }
 
 static void touch_cancel(void *data, struct wl_touch *t)
@@ -386,8 +398,8 @@ static int run_wayland(struct musik *mu)
 		}
 		int n = 0, timeout = -1;
 		fds[n++] = (struct pollfd){ .fd = wl_display_get_fd(mu->dpy), .events = POLLIN };
-		fds[n++] = (struct pollfd){ .fd = mu_player_fd(mu->player), .events = POLLIN };
-		fds[n++] = (struct pollfd){ .fd = mu->timer, .events = POLLIN };
+		fds[n++] = (struct pollfd){ .fd = mu_pclient_fd(mu->pc), .events = POLLIN };
+		fds[n++] = (struct pollfd){ .fd = mu_pclient_timer_fd(mu->pc), .events = POLLIN };
 		fds[n++] = (struct pollfd){ .fd = mu->error_timer, .events = POLLIN };
 		int nhttp = mu->http ? mu_http_fds(mu->http, fds + n, MAXFD - n, &timeout) : 0;
 		n += nhttp;
@@ -403,13 +415,8 @@ static int run_wayland(struct musik *mu)
 		}
 		if (wl_display_dispatch_pending(mu->dpy) < 0)
 			break;
-		if (fds[1].revents & POLLIN)
-			player_events(mu);
-		if (fds[2].revents & POLLIN) {
-			uint64_t ticks;
-			if (read(mu->timer, &ticks, sizeof(ticks)) > 0)
-				mu_app_time(&mu->app, mu_player_time(mu->player));
-		}
+		if ((fds[1].revents | fds[2].revents) & (POLLIN | POLLHUP | POLLERR))
+			mu_pclient_dispatch(mu->pc);
 		if (fds[3].revents & POLLIN) {
 			uint64_t ticks;
 			if (read(mu->error_timer, &ticks, sizeof(ticks)) > 0)
@@ -423,23 +430,7 @@ static int run_wayland(struct musik *mu)
 
 /* ---- utan Wayland: rita till PPM och mät minnet ---- */
 
-static void wait_player(struct musik *mu, int ms)
-{
-	struct timespec t0, t;
-	clock_gettime(CLOCK_MONOTONIC, &t0);
-	for (;;) {
-		clock_gettime(CLOCK_MONOTONIC, &t);
-		int left = ms - (int)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
-		if (left <= 0)
-			break;
-		struct pollfd p = { .fd = mu_player_fd(mu->player), .events = POLLIN };
-		poll(&p, 1, left);
-		player_events(mu);
-	}
-	mu_app_time(&mu->app, mu_player_time(mu->player));
-}
-
-static int run_headless(struct musik *mu, const char *dump, const char *play, int seconds)
+static int run_headless(struct musik *mu, const char *dump)
 {
 	int w = DEFAULT_W, h = DEFAULT_H;
 	uint32_t *px = calloc((size_t)w * h, 4);
@@ -449,42 +440,46 @@ static int run_headless(struct musik *mu, const char *dump, const char *play, in
 	mu_app_show(&mu->app);
 	mu_ui_render(&mu->ui, &mu->fb);
 	printf("RSS i vila: %ld kB\n", rss_kb());
-	if (play) {
-		char *urls[] = { (char *)play };
-		mu_list_clear(&mu->app.queue);
-		mu_list_add(&mu->app.queue, play, "", "");
-		if (mu_player_play(mu->player, urls, 1, 0)) {
-			fprintf(stderr, "pkmusik: kan inte spela %s\n", play);
-			free(px);
-			return 1;
-		}
-		wait_player(mu, seconds * 1000);
-		mu_ui_render(&mu->ui, &mu->fb);
-		printf("RSS under uppspelning (%d s, %s, %s): %ld kB\n", seconds,
-		       mu->ui.active ? "spelar" : "spelar inte", mu->ui.now_sub, rss_kb());
-	}
 	if (dump && pk_fb_write_ppm(&mu->fb, dump))
 		fprintf(stderr, "pkmusik: kan inte skriva %s\n", dump);
 	free(px);
 	return 0;
 }
 
+/* pkspelare bredvid den här binären. */
+static char *sibling(const char *name)
+{
+	char exe[PATH_MAX];
+	ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	if (n <= 0)
+		return NULL;
+	exe[n] = 0;
+	char *slash = strrchr(exe, '/'), *out;
+	if (!slash)
+		return NULL;
+	*slash = 0;
+	return asprintf(&out, "%s/%s", exe, name) < 0 ? NULL : out;
+}
+
 static void usage(void)
 {
-	fprintf(stderr, "användning: pkmusik [--font TTF] [--conf FIL] [--ao alsa|null]\n"
-			"                    [--headless [--dump FIL.ppm] [--play FIL|URL] [--seconds N]]\n");
+	fprintf(stderr, "användning: pkmusik [--font TTF] [--conf FIL]\n"
+			"               [--socket SÖKVÄG ($XDG_RUNTIME_DIR/pkspelare)]\n"
+			"               [--spelare PKSPELARE (bredvid pkmusik), \"\" = starta inte]\n"
+			"               [--ao alsa|null (till pkspelare om pkmusik startar den)]\n"
+			"               [--headless [--dump FIL.ppm]]\n");
 }
 
 int main(int argc, char **argv)
 {
-	const char *font = DEFAULT_FONT, *conf = NULL, *ao = "alsa", *dump = NULL, *play = NULL;
+	const char *font = DEFAULT_FONT, *conf = NULL, *ao = "alsa", *dump = NULL;
+	const char *sock = NULL, *spelare = NULL;
 	bool headless = false;
-	int seconds = 5;
 	static const struct option opts[] = {
-		{ "font", required_argument, NULL, 'f' },  { "conf", required_argument, NULL, 'c' },
-		{ "ao", required_argument, NULL, 'a' },    { "headless", no_argument, NULL, 'H' },
-		{ "dump", required_argument, NULL, 'd' },  { "play", required_argument, NULL, 'p' },
-		{ "seconds", required_argument, NULL, 's' }, { "help", no_argument, NULL, 'h' },
+		{ "font", required_argument, NULL, 'f' },   { "conf", required_argument, NULL, 'c' },
+		{ "ao", required_argument, NULL, 'a' },     { "headless", no_argument, NULL, 'H' },
+		{ "dump", required_argument, NULL, 'd' },   { "socket", required_argument, NULL, 's' },
+		{ "spelare", required_argument, NULL, 'p' }, { "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
 	for (int c; (c = getopt_long(argc, argv, "", opts, NULL)) != -1;) {
@@ -494,8 +489,8 @@ int main(int argc, char **argv)
 		case 'a': ao = optarg; break;
 		case 'H': headless = true; break;
 		case 'd': dump = optarg; break;
-		case 'p': play = optarg; break;
-		case 's': seconds = atoi(optarg); break;
+		case 's': sock = optarg; break;
+		case 'p': spelare = optarg; break;
 		default: usage(); return c == 'h' ? 0 : 2;
 		}
 	}
@@ -514,22 +509,33 @@ int main(int argc, char **argv)
 	if (!mu.font)
 		return 1;
 	mu.m = (struct pk_metrics){ 800, 1280, PK_DEFAULT_W_MM, PK_DEFAULT_H_MM };
-	mu.timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	mu.error_timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-	mu.player = mu_player_new(ao);
 	if (!headless)
 		mu.http = mu_http_new(on_fetched, &mu);
 	struct mu_ops ops = { &mu, op_fetch, op_cancel, op_play, op_toggle, op_prev, op_next, op_seek };
-	if (mu.timer < 0 || mu.error_timer < 0 || !mu.player || (!headless && !mu.http) ||
-	    mu_app_init(&mu.app, &mu.conf, &mu.ui, ops)) {
+	if (mu.error_timer < 0 || (!headless && !mu.http) || mu_app_init(&mu.app, &mu.conf, &mu.ui, ops)) {
 		fprintf(stderr, "pkmusik: kan inte starta\n");
 		return 1;
 	}
+	if (!headless) {
+		char path[108];
+		char *own = spelare ? NULL : sibling("pkspelare");
+		if (!sock && mu_sock_path(path, sizeof(path)) == 0)
+			sock = path;
+		if (sock)
+			mu.pc = mu_pclient_new(sock, spelare ? (*spelare ? spelare : NULL) : own, ao,
+					       (struct mu_pclient_cb){ &mu, on_state, on_lost });
+		free(own);
+		if (!mu.pc) {
+			fprintf(stderr, "pkmusik: ingen socket för pkspelare (XDG_RUNTIME_DIR)\n");
+			return 1;
+		}
+	}
 
-	int r = headless ? run_headless(&mu, dump, play, seconds) : run_wayland(&mu);
+	int r = headless ? run_headless(&mu, dump) : run_wayland(&mu);
 
 	mu_http_free(mu.http);
-	mu_player_free(mu.player);
+	mu_pclient_free(mu.pc);
 	mu_app_finish(&mu.app);
 	pk_font_close(mu.font);
 	mu_conf_free(&mu.conf);

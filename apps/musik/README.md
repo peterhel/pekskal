@@ -1,32 +1,65 @@
 # pkmusik
 
-Musikappen för pekskal: Jellyfin, lokala filer och webbradio. En egen Wayland-klient (wl_shm,
-xdg_shell, wl_touch) som ritar i CPU med skalets fb- och font-kod. Uppspelning via libmpv
-(bara ljud, ALSA `default`), listor från Jellyfin via libcurl i appens egen loop.
+Musikappen för pekskal: Jellyfin, lokala filer och webbradio, i två processer:
+
+- **pkspelare** spelar. Ingen Wayland: äger libmpv (bara ljud, ALSA `default`), spellistan,
+  positionen, pausen och volymen. Lever vidare när skalet eller pkmusik startas om eller dör.
+- **pkmusik** är fjärrkontrollen: en egen Wayland-klient (wl_shm, xdg_shell, wl_touch) som ritar i
+  CPU med skalets fb- och font-kod, hämtar listor från Jellyfin via libcurl i sin egen loop och
+  styr pkspelare över en unix-socket.
 
 ## Bygga
 
-    make          # ./pkmusik
+    make          # ./pkmusik ./pkspelare
     make test     # värdtester; inget nät, ingen Jellyfin, ingen ljudenhet
 
-Kräver dev-paketen för freetype2, wayland-client, libcurl och libmpv (bara headern: libmpv laddas
-med dlopen vid första uppspelningen), samt wayland-scanner. Testerna bygger också skalets
-Wayland-server (libdrm, wayland-server) och kör pkmusik mot den headless.
+Kräver dev-paketen för freetype2, wayland-client, libcurl och libmpv (bara headern: pkspelare
+laddar libmpv med dlopen vid första uppspelningen), samt wayland-scanner. Testerna bygger också
+skalets Wayland-server (libdrm, wayland-server) och kör pkmusik mot den headless:
+
+- `test_spelare`: pkspelare med riktig mpv (ao=null) mot en WAV som testet skriver.
+- `test_wl_musik`: pkmusik mot en falsk pkspelare (testet själv).
+- `test_overlev`: skal, pkmusik och pkspelare ihop; skalet och pkmusik dödas, musiken spelar
+  vidare, och en ny pkmusik i ett nytt skal visar samma låt.
+
+Går unix-socketar inte att skapa (sandlåda) använder testerna socketpairs (`pkspelare --fd`,
+`PKSPELARE_SOCKET`) och säger det; det som hör till själva socketen (0600, en andra pkspelare,
+pkmusik som startar pkspelare via skalets appstart) provas då inte.
 
 Valfritt i `build/`:
 
-    MUSIK_MP3=fil.mp3 ./test_wl_musik ../pkmusik          # spela via mpv (ao=null)
     MUSIK_JF_URL=http://127.0.0.1:8000 ./test_wl_musik ../pkmusik   # albumlista via curl
 
 ## Köra
 
 Från skalet: `pekskal --app /väg/till/pkmusik`. Appen ansluter via `WAYLAND_SOCKET` eller
-`WAYLAND_DISPLAY`.
+`WAYLAND_DISPLAY`, och till pkspelare på `$XDG_RUNTIME_DIR/pkspelare`.
 
-    pkmusik [--font TTF] [--conf FIL] [--ao alsa|null]
-    pkmusik --headless [--dump FIL.ppm] [--play FIL|URL] [--seconds N] [--ao null]
+    pkmusik [--font TTF] [--conf FIL] [--socket SÖKVÄG] [--spelare PKSPELARE] [--ao alsa|null]
+    pkmusik --headless [--dump FIL.ppm]
 
-`--headless` ritar källvyn i minnet, spelar ev. `--play` i N sekunder och skriver RSS.
+Svarar ingen på socketen startar pkmusik pkspelare själv (`--spelare`, standard: bredvid
+pkmusik; `""` = starta inte), med `--ao`. Den får en egen session och är varken pkmusiks eller
+skalets barn, så × på appen och ett nytt skal når den inte. Bryts förbindelsen står
+"Spelaren svarar inte" på spelarens rad, och pkmusik försöker igen (startar pkspelare högst var
+5:e sekund). `--headless` ritar källvyn i minnet och skriver RSS.
+
+    pkspelare [--socket SÖKVÄG] [--state FIL] [--ao alsa|null] [--fd N …]
+
+Helst som tjänst: `pkspelare.service` (system, `User=phablet`; installation i filen). Socketen
+är `$XDG_RUNTIME_DIR/pkspelare`, och utan XDG_RUNTIME_DIR samma katalog som skalet ger appen
+(`/run/user/UID` om den är användarens, annars `/tmp/pekskal-runtime-UID`). Den är 0600, och bara
+samma användare släpps in (SO_PEERCRED). Kör redan en pkspelare på socketen avslutar en ny direkt.
+
+Senaste spellistan och spåret sparas i `~/.local/state/pkspelare.json` (0600; Jellyfins adresser
+med nyckeln står där), positionen också utom för radio. En ny pkspelare läser in den pausad:
+"spela" fortsätter där den slutade, och libmpv laddas först då.
+
+Protokollet (en rad per kommando, ett svar per kommando) står i `src/proto.h`: `play LISTA INDEX`,
+`pause`, `resume`, `toggle`, `next`, `prev`, `seek SEK`, `stop`, `volume N`, `state` och
+`subscribe` (tillståndet som JSON vid varje ändring, positionen högst en gång i sekunden).
+Adresserna skickas till pkspelare men aldrig tillbaka, och loggas inte: fel loggas med spårets
+namn.
 
 ## Konfig
 
@@ -51,15 +84,17 @@ tidslinjen (tryck = hoppa dit), titel och artist (för radio: låten ur strömme
 föregående / spela-paus / nästa. Listor rullas med fingret; rör sig fingret mer än 3 mm är det
 ett drag, annars ett tryck.
 
-Bara det som ändrats ritas om. I vila finns ingen timer; medan något spelar uppdateras
-tidslinjen en gång i sekunden.
+Bara det som ändrats ritas om. pkmusik har ingen egen timer för tidslinjen: den ritas om när
+pkspelare rapporterar, en gång i sekunden medan något spelar. I vila vaknar ingen av dem.
 
 ## Uppmätt på värden (x86_64, 800x840, 2026-12-16)
 
 | | RSS |
 |---|---|
-| I vila (Wayland, headless-servern) | ~15 MB |
-| Under uppspelning (libmpv + ffmpeg laddade) | ~60–63 MB |
+| pkmusik i vila (Wayland, headless-servern) | ~14 MB |
+| pkmusik under uppspelning (ingen libmpv i appen) | ~11–14 MB |
+| pkspelare i vila (libmpv inte laddad) | ~2 MB |
+| pkspelare under uppspelning (libmpv + ffmpeg laddade, WAV, ao=null) | ~54 MB |
 
 ## Tredjepartskod
 
