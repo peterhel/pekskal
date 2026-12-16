@@ -17,14 +17,17 @@ Kräver dev-paketen för freetype2, wayland-client, libcurl och libmpv (bara hea
 laddar libmpv med dlopen vid första uppspelningen), samt wayland-scanner. Testerna bygger också
 skalets Wayland-server (libdrm, wayland-server) och kör pkmusik mot den headless:
 
-- `test_spelare`: pkspelare med riktig mpv (ao=null) mot en WAV som testet skriver.
+- `test_spelare`: pkspelare med riktig mpv (ao=null) mot en WAV som testet skriver, och
+  socketaktivering (testet är systemd: fd 3, LISTEN_PID/LISTEN_FDS, omstart med en anslutning i
+  kön, en andra pkspelare som avslutar).
 - `test_wl_musik`: pkmusik mot en falsk pkspelare (testet själv).
 - `test_overlev`: skal, pkmusik och pkspelare ihop; skalet och pkmusik dödas, musiken spelar
   vidare, och en ny pkmusik i ett nytt skal visar samma låt.
 
 Går unix-socketar inte att skapa (sandlåda) använder testerna socketpairs (`pkspelare --fd`,
 `PKSPELARE_SOCKET`) och säger det; det som hör till själva socketen (0600, en andra pkspelare,
-pkmusik som startar pkspelare via skalets appstart) provas då inte.
+pkmusik som startar pkspelare via skalets appstart, socketaktivering med en riktig socket) provas
+då inte.
 
 Valfritt i `build/`:
 
@@ -33,23 +36,35 @@ Valfritt i `build/`:
 ## Köra
 
 Från skalet: `pekskal --app /väg/till/pkmusik`. Appen ansluter via `WAYLAND_SOCKET` eller
-`WAYLAND_DISPLAY`, och till pkspelare på `$XDG_RUNTIME_DIR/pkspelare`.
+`WAYLAND_DISPLAY`, och till pkspelare på `/run/pekskal/pkspelare` om pkspelare.socket finns
+(se nedan), annars `$XDG_RUNTIME_DIR/pkspelare`.
 
     pkmusik [--font TTF] [--conf FIL] [--socket SÖKVÄG] [--spelare PKSPELARE] [--ao alsa|null]
     pkmusik --headless [--dump FIL.ppm]
 
 Svarar ingen på socketen startar pkmusik pkspelare själv (`--spelare`, standard: bredvid
-pkmusik; `""` = starta inte), med `--ao`. Den får en egen session och är varken pkmusiks eller
+pkmusik; `""` = starta inte), med `--ao`. Det är bara en reserv för när ingen tjänst finns: är
+pkspelare.socket installerad (`/etc/systemd/system/pkspelare.socket`) eller lyssnar
+`/run/pekskal/pkspelare`, eller står `spelare_start = nej` i konfigen, startar pkmusik aldrig
+någon egen (gäller när `--socket` inte är angiven). Den får en egen session och är varken pkmusiks eller
 skalets barn, så × på appen och ett nytt skal når den inte. Bryts förbindelsen står
 "Spelaren svarar inte" på spelarens rad, och pkmusik försöker igen (startar pkspelare högst var
 5:e sekund). `--headless` ritar källvyn i minnet och skriver RSS.
 
     pkspelare [--socket SÖKVÄG] [--state FIL] [--ao alsa|null] [--fd N …]
 
-Helst som tjänst: `pkspelare.service` (system, `User=phablet`; installation i filen). Socketen
-är `$XDG_RUNTIME_DIR/pkspelare`, och utan XDG_RUNTIME_DIR samma katalog som skalet ger appen
-(`/run/user/UID` om den är användarens, annars `/tmp/pekskal-runtime-UID`). Den är 0600, och bara
-samma användare släpps in (SO_PEERCRED). Kör redan en pkspelare på socketen avslutar en ny direkt.
+Helst som tjänst, socketaktiverad: `pkspelare.socket` och `pkspelare.service` (system,
+`User=phablet`, lever utan inloggning; installation i filerna, `systemctl enable --now
+pkspelare.socket`). systemd håller `/run/pekskal/pkspelare` (0600, phablets) och startar tjänsten
+vid första anslutningen; pkspelare tar socketen som fd 3 (`LISTEN_PID`/`LISTEN_FDS`, ingen
+libsystemd). Socketen finns kvar när tjänsten startas om, och en anslutning under tiden väntar i
+kön tills den nya pkspelare tar den, så pkmusik ser aldrig en tom sökväg. Inte `/run/user/UID`:
+den katalogen skapar och tar bort logind vid in- och utloggning.
+
+Utan aktivering är socketen `$XDG_RUNTIME_DIR/pkspelare` (`--socket`), och utan XDG_RUNTIME_DIR
+samma katalog som skalet ger appen (`/run/user/UID` om den är användarens, annars
+`/tmp/pekskal-runtime-UID`). Den är 0600, och bara samma användare släpps in (SO_PEERCRED). Kör
+redan en pkspelare på socketen (också systemds) avslutar en ny direkt, så två kör aldrig samtidigt.
 
 Senaste spellistan och spåret sparas i `~/.local/state/pkspelare.json` (0600; Jellyfins adresser
 med nyckeln står där), positionen också utom för radio. En ny pkspelare läser in den pausad:
@@ -70,6 +85,7 @@ namn.
     jellyfin_token = <API-nyckel>
     music_dir = ~/Musik
     radio = Sveriges Radio P1|https://live1.sr.se/p1-mp3-192
+    spelare_start = nej      # pkmusik startar aldrig pkspelare själv
 
 Rader som börjar med `#` är kommentarer; `#` längre in hör till värdet.
 Filen kan innehålla en API-nyckel: är den läsbar för grupp eller andra varnar pkmusik på stderr

@@ -10,6 +10,10 @@
 # Lokala filer: en mapp per album. Standard är ~/Musik.
 # music_dir = ~/Musik
 
+# pkspelare: pkmusik startar den själv om ingen svarar på socketen. Med pkspelare.socket
+# (systemd) gör den det aldrig; nej stänger av självstarten också utan den.
+# spelare_start = nej
+
 # Webbradio: radio = Namn|URL, i den ordning de ska visas.
 radio = Sveriges Radio P1|https://live1.sr.se/p1-mp3-192
 radio = Sveriges Radio P2|https://live1.sr.se/p2-mp3-192

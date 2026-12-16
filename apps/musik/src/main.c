@@ -465,7 +465,8 @@ static void usage(void)
 {
 	fprintf(stderr, "användning: pkmusik [--font TTF] [--conf FIL]\n"
 			"               [--socket SÖKVÄG ($XDG_RUNTIME_DIR/pkspelare)]\n"
-			"               [--spelare PKSPELARE (bredvid pkmusik), \"\" = starta inte]\n"
+			"               [--spelare PKSPELARE (bredvid pkmusik), \"\" = starta inte;\n"
+			"                aldrig med pkspelare.socket eller spelare_start = nej]\n"
 			"               [--ao alsa|null (till pkspelare om pkmusik startar den)]\n"
 			"               [--headless [--dump FIL.ppm]]\n");
 }
@@ -520,11 +521,20 @@ int main(int argc, char **argv)
 	if (!headless) {
 		char path[108];
 		char *own = spelare ? NULL : sibling("pkspelare");
+		const char *start = spelare ? (*spelare ? spelare : NULL) : own;
+		/* Med pkspelare.socket startar systemd pkspelare: aldrig en egen bredvid. */
+		bool unit = !sock && mu_unit_present(MU_UNIT_FILE, MU_UNIT_SOCK);
+		if (unit) {
+			sock = MU_UNIT_SOCK;
+			start = NULL;
+			fprintf(stderr, "pkmusik: pkspelare.socket finns: %s, startar ingen egen pkspelare\n", sock);
+		} else if (mu.conf.no_spawn) {
+			start = NULL;
+		}
 		if (!sock && mu_sock_path(path, sizeof(path)) == 0)
 			sock = path;
 		if (sock)
-			mu.pc = mu_pclient_new(sock, spelare ? (*spelare ? spelare : NULL) : own, ao,
-					       (struct mu_pclient_cb){ &mu, on_state, on_lost });
+			mu.pc = mu_pclient_new(sock, start, ao, (struct mu_pclient_cb){ &mu, on_state, on_lost });
 		free(own);
 		if (!mu.pc) {
 			fprintf(stderr, "pkmusik: ingen socket för pkspelare (XDG_RUNTIME_DIR)\n");

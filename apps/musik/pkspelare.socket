@@ -1,0 +1,22 @@
+# pkspelares socket: systemd håller den, och startar pkspelare.service vid första anslutningen.
+# Socketen finns kvar när tjänsten startas om, så pkmusik ser aldrig en tom sökväg och startar
+# aldrig en egen pkspelare; anslutningar under omstarten väntar i kön.
+#
+# Installera: den här filen och pkspelare.service i /etc/systemd/system/, sedan
+# systemctl daemon-reload && systemctl enable --now pkspelare.socket.
+#
+# /run/pekskal, inte /run/user/UID: den katalogen skapar och tar bort logind vid in- och
+# utloggning (en tmpfs ovanpå), och socketen ska leva utan inloggning.
+[Unit]
+Description=pkspelares socket (musiken i pekskal)
+
+[Socket]
+ListenSequentialPacket=/run/pekskal/pkspelare
+SocketUser=phablet
+SocketGroup=phablet
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
