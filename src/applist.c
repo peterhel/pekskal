@@ -66,18 +66,24 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 		return "för långt kommando";
 	if (!d.cmd[0])
 		return "tomt kommando";
-	/* Resten: fält med '|' emellan, en färg och/eller 'landscape', i valfri ordning. */
+	/* Resten: fält med '|' emellan, en färg, 'landscape' och 'icon=VÄRDE' i valfri ordning. */
 	for (const char *f = bar2; f;) {
 		const char *next = memchr(f + 1, '|', e - f - 1);
-		char opt[16];
+		char opt[PK_APP_ICON_MAX + 8];
 		if (!copy_trimmed(opt, sizeof(opt), f + 1, next ? next : e))
-			return "fälten efter kommandot ska vara #rrggbb eller landscape";
-		if (!strcmp(opt, "landscape"))
+			return "för långt fält efter kommandot";
+		if (!strcmp(opt, "landscape")) {
 			d.landscape = true;
-		else if (parse_color(opt, &d.color))
+		} else if (!strncmp(opt, "icon=", 5)) {
+			if (!copy_trimmed(d.icon, sizeof(d.icon), opt + 5, opt + strlen(opt)))
+				return "för lång ikon";
+			if (!d.icon[0])
+				return "tom ikon (icon=)";
+		} else if (parse_color(opt, &d.color)) {
 			d.has_color = true;
-		else
-			return "fälten efter kommandot ska vara #rrggbb eller landscape";
+		} else {
+			return "fälten efter kommandot ska vara #rrggbb, landscape eller icon=…";
+		}
 		f = next;
 	}
 	if (!add(l, &d))
