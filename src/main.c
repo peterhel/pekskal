@@ -563,6 +563,13 @@ static void on_signal_handler(int sig)
 	sig_shell->loop.quit = 1;
 }
 
+/* SIGCHLD utan signalfd: bara att poll() avbryts, så att prepare skördar barnet (pk_app_reap) och
+ * ljudets omstart går vidare direkt i stället för efter PK_AUDIO_EXEC_MS. */
+static void on_sigchld_handler(int sig)
+{
+	(void)sig;
+}
+
 static void usage(void)
 {
 	fprintf(stderr, "användning: pekskal [--card /dev/dri/card1] [--input /dev/input/event0]\n"
@@ -775,6 +782,9 @@ int main(int argc, char **argv)
 		sigaction(SIGINT, &sa, NULL);
 		sigaction(SIGTERM, &sa, NULL);
 		sigaction(SIGHUP, &sa, NULL);
+		struct sigaction chld = { .sa_handler = on_sigchld_handler, .sa_flags = SA_NOCLDSTOP };
+		sigemptyset(&chld.sa_mask);
+		sigaction(SIGCHLD, &chld, NULL);
 		sigprocmask(SIG_UNBLOCK, &mask, NULL);
 	}
 
