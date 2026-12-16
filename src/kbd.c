@@ -204,7 +204,7 @@ bool pk_kbd_touch(struct pk_kbd *k, const struct pk_touch_event *ev)
 		*p = -1;
 		draw_key(k, i);
 	}
-	const struct pk_zone *z = pk_zones_hit(&k->zones, ev->x, ev->y);
+	const struct pk_zone *z = k->comp->surf[PK_SURF_KBD].visible ? pk_zones_hit(&k->zones, ev->x, ev->y) : NULL;
 	if (!z)
 		return false;
 	if (!k->keys[z->id].txt[k->layer])
