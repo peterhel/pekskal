@@ -6,6 +6,10 @@
  * Senaste spellistan och indexet sparas i ~/.local/state/pkspelare.json (0600), positionen också
  * utom för radio. Vid start läses den in pausad: inget spelar förrän någon säger resume/toggle,
  * och mpv laddas först då.
+ *
+ * Pausad håller pkspelare inte ljudkortet (andra program väntar annars i open på det): paus
+ * stoppar mpv, så att ljudutgången stängs, och resume laddar spåret igen från positionen. Radio
+ * börjar om strömmen, en direktsändning kan ändå inte fortsätta där den var.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -35,6 +39,7 @@ struct spelare {
 	struct mu_playlist list;
 	int index;       /* spåret som spelar eller väntar, -1 = inget */
 	bool started;    /* mpv har listan */
+	bool parked;     /* inte startad efter en paus: now (längd, titel) gäller fortfarande */
 	double at;       /* inte startad: position att börja från */
 	struct mu_now now; /* senaste från mpv */
 	int volume;
@@ -145,10 +150,11 @@ static void build(struct spelare *s, struct mu_state *st, const struct mu_now *n
 		st->sub = e->sub;
 		st->src = e->src;
 		st->paused = s->started ? now->paused : true;
+		bool live = s->started || s->parked;
 		/* Radio: mpv:s längd är det buffrade och växer; en direktsändning har ingen längd. */
-		st->dur = s->started && !radio(s) ? now->dur : 0;
+		st->dur = live && !radio(s) ? now->dur : 0;
 		st->pos = position(s);
-		if (s->started) {
+		if (live) {
 			/* Utan taggar är mpv:s titel filnamnet ur adressen, och där kan nyckeln stå. */
 			const char *mt = now->media_title;
 			st->media_title = mt && !strstr(e->url, mt) ? (char *)mt : NULL;
@@ -275,6 +281,7 @@ static int start(struct spelare *s, int index, double at)
 	int r = mu_player_play(s->player, urls, s->list.n, index, at);
 	free(urls);
 	s->started = r == 0;
+	s->parked = false;
 	s->begin_index = s->index = index;
 	s->begin_at = at;
 	s->at = 0;
@@ -287,6 +294,21 @@ static int start(struct spelare *s, int index, double at)
 		fprintf(stderr, "pkspelare: kan inte spela: %s\n", s->now.error);
 	}
 	return r;
+}
+
+/* Paus: stoppa mpv, så att ljudkortet släpps, och stå kvar på spåret och positionen. */
+static void park(struct spelare *s)
+{
+	double at = radio(s) ? 0 : position(s);
+	if (at <= 0 && !radio(s) && s->index == s->begin_index)
+		at = s->begin_at; /* pausad innan spåret laddats: dit det skulle */
+	mu_player_stop(s->player);
+	s->started = false;
+	s->parked = true;
+	s->at = at;
+	s->now.paused = true;
+	s->now.error = NULL;
+	save(s);
 }
 
 /* ---- kommandon ---- */
@@ -314,7 +336,10 @@ static void command(struct spelare *s, int i, const char *line)
 	case MU_OP_RESUME:
 	case MU_OP_TOGGLE:
 		if (s->started) {
-			c.op == MU_OP_TOGGLE ? mu_player_toggle(s->player) : mu_player_pause(s->player, false);
+			if (c.op == MU_OP_TOGGLE && !s->now.paused)
+				park(s);
+			else
+				mu_player_pause(s->player, false);
 		} else if (have) {
 			clear_stall(s); /* faller ljudutgången igen kommer felet direkt */
 			start(s, s->index, s->at);
@@ -324,8 +349,10 @@ static void command(struct spelare *s, int i, const char *line)
 		break;
 	case MU_OP_PAUSE:
 		retry_in(s, 0); /* pausad efter ett ljudfel: inga fler försök */
-		mu_player_pause(s->player, true);
-		changed = false; /* mpv rapporterar pausen */
+		if (s->started)
+			park(s);
+		else
+			changed = false;
 		break;
 	case MU_OP_NEXT:
 	case MU_OP_PREV:
@@ -338,6 +365,7 @@ static void command(struct spelare *s, int i, const char *line)
 			if (to >= 0 && to < s->list.n) {
 				s->index = to;
 				s->at = 0;
+				s->parked = false;
 				save(s);
 			}
 		}
@@ -355,6 +383,7 @@ static void command(struct spelare *s, int i, const char *line)
 		mu_player_stop(s->player);
 		mu_playlist_clear(&s->list);
 		s->started = false;
+		s->parked = false;
 		s->index = -1;
 		s->at = 0;
 		s->now = (struct mu_now){ .pos = -1, .idle = true, .error_pos = -1 };

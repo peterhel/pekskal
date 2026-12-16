@@ -422,6 +422,130 @@ static void test_ao_busy(const char *fakedir)
 		printf("pkspelare stderr (hela):\n%s", log);
 }
 
+/* "öppningar öppen" ur fake_mpv.c:s $FAKE_MPV_AO. */
+static void ao_read(const char *path, int *opens, int *open)
+{
+	*opens = *open = -1;
+	FILE *f = fopen(path, "r");
+	if (f) {
+		if (fscanf(f, "%d %d", opens, open) != 2)
+			*opens = *open = -1;
+		fclose(f);
+	}
+}
+
+static bool paused_0(const struct mu_state *s) { return s->index == 0 && s->paused; }
+
+/* Pausad håller pkspelare inte ljudkortet: paus stänger ljudutgången, resume öppnar den igen
+ * och fortsätter från samma position. Tillståndet utåt är som förut: pausad, samma spår, titel,
+ * position och längd. Radio börjar om strömmen. */
+static void test_pause_releases_ao(const char *fakedir)
+{
+	char dir[PATH_MAX], aof[300];
+	if (!realpath(fakedir, dir)) {
+		printf("test_spelare: ingen falsk libmpv i %s\n", fakedir);
+		failed++;
+		return;
+	}
+	snprintf(aof, sizeof(aof), "%s/ao", tmp);
+	unlink(aof);
+	setenv("LD_LIBRARY_PATH", dir, 1);
+	setenv("FAKE_MPV_AO", aof, 1);
+	int conn[2];
+	pid_t pid = start_spelare(conn, 2);
+	unsetenv("LD_LIBRARY_PATH");
+	unsetenv("FAKE_MPV_AO");
+	int fd = conn[0], sub = conn[1];
+	CHECK(fd >= 0 && sub >= 0);
+	if (fd < 0 || sub < 0)
+		return;
+	CHECK(!strncmp(ask(sub, "subscribe"), "{", 1));
+
+	struct mu_playlist l = { 0 };
+	mu_playlist_add(&l, "Ett", "Artisten", "/finns/inte/1.flac", "local");
+	mu_playlist_add(&l, "Två", "", "/finns/inte/2.flac", "local");
+	char *play = mu_cmd_play(&l, 0);
+	CHECK(!strcmp(ask(fd, play), "ok"));
+	free(play);
+	mu_playlist_clear(&l);
+	struct mu_state s = { 0 };
+	CHECK(wait_state(sub, &s, plays_0, 5000) == 0);
+	mu_state_clear(&s);
+	int opens, open;
+	ao_read(aof, &opens, &open);
+	CHECK(opens == 1 && open == 1);
+
+	/* pause: ljudutgången stängd, tillståndet pausat på samma ställe. */
+	CHECK(!strcmp(ask(fd, "pause"), "ok"));
+	CHECK(wait_state(sub, &s, paused_0, 2000) == 0);
+	double p0 = s.pos;
+	CHECK(p0 >= 2 && p0 < 5);
+	CHECK(s.dur > 39 && s.dur < 41);
+	CHECK(s.title && !strcmp(s.title, "Ett") && s.sub && !strcmp(s.sub, "Artisten"));
+	mu_state_clear(&s);
+	ao_read(aof, &opens, &open);
+	CHECK(opens == 1 && open == 0);
+	if (open)
+		printf("test_spelare: pausad, ljudutgången: %d öppningar, öppen %d\n", opens, open);
+	usleep(1200000);
+	CHECK(ask_state(fd, &s) == 0 && paused_0(&s) && s.pos - p0 < 0.1 && s.pos - p0 > -0.1);
+	CHECK(s.dur > 39 && s.dur < 41 && s.count == 2);
+	mu_state_clear(&s);
+
+	/* resume: öppen igen, från samma position. */
+	CHECK(!strcmp(ask(fd, "resume"), "ok"));
+	CHECK(wait_state(sub, &s, plays_0, 3000) == 0);
+	CHECK(s.pos >= p0 - 0.1 && s.pos < p0 + 3);
+	mu_state_clear(&s);
+	ao_read(aof, &opens, &open);
+	CHECK(opens == 2 && open == 1);
+
+	/* toggle gör samma sak. */
+	CHECK(!strcmp(ask(fd, "toggle"), "ok"));
+	CHECK(wait_state(sub, &s, paused_0, 2000) == 0);
+	p0 = s.pos;
+	mu_state_clear(&s);
+	ao_read(aof, &opens, &open);
+	CHECK(opens == 2 && open == 0);
+	CHECK(!strcmp(ask(fd, "toggle"), "ok"));
+	CHECK(wait_state(sub, &s, plays_0, 3000) == 0);
+	CHECK(s.pos >= p0 - 0.1);
+	mu_state_clear(&s);
+	ao_read(aof, &opens, &open);
+	CHECK(opens == 3 && open == 1);
+
+	/* Radio: paus stänger, resume startar strömmen igen. */
+	struct mu_playlist rl = { 0 };
+	mu_playlist_add(&rl, "P3", "", "/finns/inte/p3", "radio");
+	play = mu_cmd_play(&rl, 0);
+	CHECK(!strcmp(ask(fd, play), "ok"));
+	free(play);
+	mu_playlist_clear(&rl);
+	CHECK(wait_state(sub, &s, plays_0, 5000) == 0);
+	mu_state_clear(&s);
+	CHECK(!strcmp(ask(fd, "pause"), "ok"));
+	CHECK(wait_state(sub, &s, paused_0, 2000) == 0);
+	CHECK(s.title && !strcmp(s.title, "P3") && s.src && !strcmp(s.src, "radio") && s.dur == 0);
+	mu_state_clear(&s);
+	ao_read(aof, &opens, &open);
+	CHECK(open == 0);
+	CHECK(!strcmp(ask(fd, "resume"), "ok"));
+	CHECK(wait_state(sub, &s, playing_1s, 3000) == 0);
+	mu_state_clear(&s);
+	ao_read(aof, &opens, &open);
+	CHECK(open == 1);
+
+	CHECK(!strcmp(ask(fd, "stop"), "ok"));
+	ao_read(aof, &opens, &open);
+	CHECK(open == 0);
+	kill(pid, SIGTERM);
+	int wst;
+	waitpid(pid, &wst, 0);
+	CHECK(exited_ok(wst, "pkspelare med falsk libmpv (paus)"));
+	close(fd);
+	close(sub);
+}
+
 int main(int argc, char **argv)
 {
 	bin = argc > 1 ? argv[1] : "../pkspelare";
@@ -584,8 +708,10 @@ int main(int argc, char **argv)
 	CHECK(!strstr(all, "HEMLIG") && !strstr(all, "api_key"));
 	mu_playlist_clear(&l);
 
-	if (argc > 2)
+	if (argc > 2) {
 		test_ao_busy(argv[2]);
+		test_pause_releases_ao(argv[2]);
+	}
 
 	int failed_before = failed;
 	test_activation();
