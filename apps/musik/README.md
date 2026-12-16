@@ -47,9 +47,9 @@ pkmusik; `""` = starta inte), med `--ao`. Det är bara en reserv för när ingen
 pkspelare.socket installerad (`/etc/systemd/system/pkspelare.socket`) eller lyssnar
 `/run/pkspelare.sock`, eller står `spelare_start = nej` i konfigen, startar pkmusik aldrig
 någon egen (gäller när `--socket` inte är angiven). Den får en egen session och är varken pkmusiks eller
-skalets barn, så × på appen och ett nytt skal når den inte. Bryts förbindelsen står
-"Spelaren svarar inte" på spelarens rad, och pkmusik försöker igen (startar pkspelare högst var
-5:e sekund). `--headless` ritar källvyn i minnet och skriver RSS.
+skalets barn, så × på appen och ett nytt skal når den inte. Bryts förbindelsen ansluter
+pkmusik igen direkt (startar pkspelare högst var 5:e sekund); går det inte står "Spelaren svarar
+inte" på spelarens rad, och pkmusik fortsätter försöka. `--headless` ritar källvyn i minnet och skriver RSS.
 
     pkspelare [--socket SÖKVÄG] [--state FIL] [--ao alsa|null] [--fd N …] [--release-after SEK]
 

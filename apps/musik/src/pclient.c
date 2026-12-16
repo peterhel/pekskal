@@ -132,8 +132,9 @@ static void disconnect(struct mu_pclient *c)
 	if (c->fd >= 0)
 		close(c->fd);
 	c->fd = -1;
-	fprintf(stderr, "pkmusik: förbindelsen med pkspelare bröts\n");
-	report_lost(c);
+	/* Inte rapporterat än: pkspelare avslutar sig (release, tomgång) och en ny tar socketen.
+	 * Först om ett nytt försök inte når någon sägs spelaren inte svara (try_connect). */
+	fprintf(stderr, "pkmusik: förbindelsen med pkspelare bröts, ansluter igen\n");
 	arm(c, RETRY_FAST_MS); /* inte härifrån: send → disconnect → connect → send … */
 }
 
