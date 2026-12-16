@@ -5,17 +5,16 @@
 # Installera: den här filen och pkspelare.service i /etc/systemd/system/, sedan
 # systemctl daemon-reload && systemctl enable --now pkspelare.socket.
 #
-# /run/pekskal, inte /run/user/UID: den katalogen skapar och tar bort logind vid in- och
-# utloggning (en tmpfs ovanpå), och socketen ska leva utan inloggning.
+# Direkt i /run: /run/pekskal är skalets kontrollkatalog (0700 root), och /run/user/UID skapar
+# och tar bort logind vid in- och utloggning (en tmpfs ovanpå); socketen ska leva utan inloggning.
 [Unit]
 Description=pkspelares socket (musiken i pekskal)
 
 [Socket]
-ListenSequentialPacket=/run/pekskal/pkspelare
+ListenSequentialPacket=/run/pkspelare.sock
 SocketUser=phablet
 SocketGroup=phablet
 SocketMode=0600
-DirectoryMode=0755
 RemoveOnStop=yes
 
 [Install]

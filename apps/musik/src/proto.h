@@ -23,7 +23,7 @@
 
 #define MU_SOCK_NAME "pkspelare"
 /* pkspelare.socket (systemd): socketen och enhetsfilen. */
-#define MU_UNIT_SOCK "/run/pekskal/pkspelare"
+#define MU_UNIT_SOCK "/run/pkspelare.sock"
 #define MU_UNIT_FILE "/etc/systemd/system/pkspelare.socket"
 #define MU_MSG_MAX (1 << 20) /* största paket (en lång spellista) */
 

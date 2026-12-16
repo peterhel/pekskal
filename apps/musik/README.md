@@ -36,7 +36,7 @@ Valfritt i `build/`:
 ## Köra
 
 Från skalet: `pekskal --app /väg/till/pkmusik`. Appen ansluter via `WAYLAND_SOCKET` eller
-`WAYLAND_DISPLAY`, och till pkspelare på `/run/pekskal/pkspelare` om pkspelare.socket finns
+`WAYLAND_DISPLAY`, och till pkspelare på `/run/pkspelare.sock` om pkspelare.socket finns
 (se nedan), annars `$XDG_RUNTIME_DIR/pkspelare`.
 
     pkmusik [--font TTF] [--conf FIL] [--socket SÖKVÄG] [--spelare PKSPELARE] [--ao alsa|null]
@@ -45,7 +45,7 @@ Från skalet: `pekskal --app /väg/till/pkmusik`. Appen ansluter via `WAYLAND_SO
 Svarar ingen på socketen startar pkmusik pkspelare själv (`--spelare`, standard: bredvid
 pkmusik; `""` = starta inte), med `--ao`. Det är bara en reserv för när ingen tjänst finns: är
 pkspelare.socket installerad (`/etc/systemd/system/pkspelare.socket`) eller lyssnar
-`/run/pekskal/pkspelare`, eller står `spelare_start = nej` i konfigen, startar pkmusik aldrig
+`/run/pkspelare.sock`, eller står `spelare_start = nej` i konfigen, startar pkmusik aldrig
 någon egen (gäller när `--socket` inte är angiven). Den får en egen session och är varken pkmusiks eller
 skalets barn, så × på appen och ett nytt skal når den inte. Bryts förbindelsen står
 "Spelaren svarar inte" på spelarens rad, och pkmusik försöker igen (startar pkspelare högst var
@@ -55,11 +55,12 @@ skalets barn, så × på appen och ett nytt skal når den inte. Bryts förbindel
 
 Helst som tjänst, socketaktiverad: `pkspelare.socket` och `pkspelare.service` (system,
 `User=phablet`, lever utan inloggning; installation i filerna, `systemctl enable --now
-pkspelare.socket`). systemd håller `/run/pekskal/pkspelare` (0600, phablets) och startar tjänsten
+pkspelare.socket`). systemd håller `/run/pkspelare.sock` (0600, phablets) och startar tjänsten
 vid första anslutningen; pkspelare tar socketen som fd 3 (`LISTEN_PID`/`LISTEN_FDS`, ingen
 libsystemd). Socketen finns kvar när tjänsten startas om, och en anslutning under tiden väntar i
-kön tills den nya pkspelare tar den, så pkmusik ser aldrig en tom sökväg. Inte `/run/user/UID`:
-den katalogen skapar och tar bort logind vid in- och utloggning.
+kön tills den nya pkspelare tar den, så pkmusik ser aldrig en tom sökväg. Inte i `/run/pekskal`
+(skalets kontrollkatalog, 0700 root) och inte i `/run/user/UID` (den skapar och tar bort logind
+vid in- och utloggning).
 
 Utan aktivering är socketen `$XDG_RUNTIME_DIR/pkspelare` (`--socket`), och utan XDG_RUNTIME_DIR
 samma katalog som skalet ger appen (`/run/user/UID` om den är användarens, annars

@@ -200,7 +200,8 @@ static pid_t start_activated(int lfd, pid_t pid, const char *other)
 		int err = open(errlog, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
 		if (err >= 0)
 			dup2(err, 2);
-		if (dup2(lfd, 3) != 3)
+		/* dup2 på sig själv rensar inte FD_CLOEXEC: är lfd redan 3 måste det göras här. */
+		if (lfd == 3 ? fcntl(3, F_SETFD, 0) : dup2(lfd, 3) != 3)
 			_exit(126);
 		char p[16];
 		snprintf(p, sizeof(p), "%d", pid ? (int)pid : (int)getpid());
@@ -222,6 +223,16 @@ static int dial_path(const char *path)
 		fd = -1;
 	}
 	return fd;
+}
+
+/* Avslutades pkspelare med status 0? Annars: hur, så att det syns utanför sandlådan. */
+static bool exited_ok(int wst, const char *what)
+{
+	if (WIFEXITED(wst) && WEXITSTATUS(wst) == 0)
+		return true;
+	printf("test_spelare: %s: %s %d\n", what, WIFEXITED(wst) ? "status" : "signal",
+	       WIFEXITED(wst) ? WEXITSTATUS(wst) : WTERMSIG(wst));
+	return false;
 }
 
 /* Socketaktivering: systemd (testet) äger den lyssnande socketen. Anslutningar som görs medan
@@ -265,6 +276,8 @@ static void test_activation(void)
 	pid_t p1 = start_activated(lfd, 0, other);
 	struct mu_state s;
 	CHECK(ask_state(early, &s) == 0 && s.index == -1);
+	if (failed)
+		printf("test_spelare: aktiverad, svar på state: \"%s\"\n", reply);
 	mu_state_clear(&s);
 	CHECK(peer_pid(early) == getpid()); /* socketen är testets (systemds), inte pkspelares */
 	CHECK(access(other, F_OK) != 0);
@@ -278,23 +291,27 @@ static void test_activation(void)
 		_exit(127);
 	}
 	waitpid(p2, &wst, 0);
-	CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	CHECK(exited_ok(wst, "andra pkspelare"));
 	CHECK(!strcmp(ask(early, "volume 40"), "ok")); /* den första svarar fortfarande */
+	if (strcmp(reply, "ok"))
+		printf("test_spelare: aktiverad efter en andra pkspelare, svar på volume: \"%s\"\n", reply);
 
 	/* Omstart: socketen blir kvar, och en anslutning under tiden besvaras av nästa. */
 	kill(p1, SIGTERM);
 	waitpid(p1, &wst, 0);
-	CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	CHECK(exited_ok(wst, "aktiverad pkspelare"));
 	CHECK(access(asock, F_OK) == 0);
 	close(early);
 	int during = dial_path(asock);
 	CHECK(during >= 0);
 	pid_t p3 = start_activated(lfd, 0, other);
 	CHECK(ask_state(during, &s) == 0 && s.volume == 100); /* en ny process */
+	if (s.volume != 100)
+		printf("test_spelare: efter omstart, svar på state: \"%s\"\n", reply);
 	mu_state_clear(&s);
 	kill(p3, SIGTERM);
 	waitpid(p3, &wst, 0);
-	CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	CHECK(exited_ok(wst, "aktiverad pkspelare efter omstart"));
 	close(during);
 	close(lfd);
 	unlink(asock);
@@ -462,7 +479,17 @@ int main(int argc, char **argv)
 	CHECK(!strstr(all, "HEMLIG") && !strstr(all, "api_key"));
 	mu_playlist_clear(&l);
 
+	int failed_before = failed;
 	test_activation();
+	if (failed > failed_before) {
+		/* pkspelares stderr under aktiveringen (efter det som skrevs ut ovan). */
+		lf = fopen(errlog, "r");
+		n = lf ? fread(log, 1, sizeof(log) - 1, lf) : 0;
+		log[n] = 0;
+		if (lf)
+			fclose(lf);
+		printf("pkspelare stderr (hela):\n%s", log);
+	}
 
 	char cmd[300];
 	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", tmp);
