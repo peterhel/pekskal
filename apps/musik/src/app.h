@@ -40,7 +40,15 @@ struct mu_now {
 	double dur;
 	const char *media_title; /* NULL om okänd; för radio är det låtens namn ur strömmen */
 	const char *artist;
+	/* Ett spår kunde inte spelas (mpv:s END_FILE med fel): felet som text och spårets index.
+	 * Bara i den rapport där det hände, annars NULL. */
+	const char *error;
+	int error_pos;
 };
+
+/* Så länge ett uppspelningsfel står kvar på spelarens rad (main tar bort det). */
+#define MU_ERROR_HOLD_S 5
+#define MU_ERROR_PREFIX "Kunde inte spela: "
 
 struct mu_app {
 	const struct mu_conf *conf;
@@ -56,6 +64,9 @@ struct mu_app {
 	struct mu_list queue; /* det som spelas: rubriker, underrader */
 	bool queue_radio;
 	int qpos;
+	/* Det spelarens rad visar när inget fel står där. */
+	char now_title[256], now_sub[256];
+	bool error_shown;
 };
 
 int mu_app_init(struct mu_app *a, const struct mu_conf *conf, struct mu_ui *ui, struct mu_ops ops);
@@ -67,5 +78,8 @@ void mu_app_tap(struct mu_app *a, int x, int y);
 void mu_app_fetched(struct mu_app *a, unsigned gen, const char *body, size_t len, const char *err);
 void mu_app_player(struct mu_app *a, const struct mu_now *now);
 void mu_app_time(struct mu_app *a, double pos);
+/* Står ett uppspelningsfel på spelarens rad? Ta bort det (efter MU_ERROR_HOLD_S). */
+bool mu_app_error_shown(const struct mu_app *a);
+void mu_app_clear_error(struct mu_app *a);
 
 #endif
