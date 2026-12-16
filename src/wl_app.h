@@ -19,6 +19,8 @@
  *   Meny Ctrl+F5 till appen (ScummVM). Ett andra tryck medan raden syns = Hem;
  * - Windows-knappen när en stående app visas = Hem; på hemmet gör den inget. Tangenten går aldrig
  *   till appen;
+ * - en app med '|mus' får pek som mus (pk_wl_set_mouse): tryck = vänsterklick, långt tryck =
+ *   högerklick, drag = vänster nere; ändras flaggan i listan gäller det direkt;
  * - när en app med '|ljud' startas (inte när en som redan kör visas) får pkspelare 'release' på
  *   audio_sock: den släpper ljudkortet och avslutar sig, så att libmpv och ffmpeg (~54 MB) går
  *   tillbaka. Skalet väntar inte på svaret; ett fel (ingen pkspelare) blir en rad på stderr.
@@ -54,6 +56,7 @@ struct pk_app_entry {
 	uint32_t color;
 	bool landscape;           /* '|landscape' i applistan */
 	bool audio;               /* '|ljud' i applistan */
+	bool mouse;               /* '|mus' i applistan */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */
 	bool launching;           /* startad men har inte visat något än */

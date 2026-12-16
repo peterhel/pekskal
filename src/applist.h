@@ -1,7 +1,8 @@
 /*
  * Applistan: en app per rad, 'Namn|kommando' med valfria fält efter, i valfri ordning: '|#rrggbb'
  * (rutans färg), '|landscape' (appen visas liggande, se pk_wl_set_landscape), '|ljud' (appen vill
- * ha ljudkortet: pkspelare släpps när den startas, se wl_app.h) och '|icon=VÄRDE' (en PNG-sökväg
+ * ha ljudkortet: pkspelare släpps när den startas, se wl_app.h), '|mus' (pek blir mus, se
+ * pk_wl_set_mouse) och '|icon=VÄRDE' (en PNG-sökväg
  * eller ett ikonnamn, se icon.h).
  * Tomma rader och rader som börjar med '#' hoppas över tyst; felaktiga rader hoppas över med en
  * rad på stderr. Läses från /etc/pekskal/apps.conf och sedan appanvändarens
@@ -30,6 +31,7 @@ struct pk_app_def {
 	uint32_t color; /* 0xrrggbb */
 	bool landscape;
 	bool audio; /* '|ljud' */
+	bool mouse; /* '|mus' */
 	char icon[PK_APP_ICON_MAX]; /* "" = ingen ikon */
 };
 

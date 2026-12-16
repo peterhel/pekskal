@@ -208,6 +208,7 @@ static void launch(struct pk_app_entry *e)
 	}
 	e->client = c;
 	pk_wl_set_landscape(a->wl, c, e->landscape);
+	pk_wl_set_mouse(a->wl, c, e->mouse);
 	if (e->audio && a->audio_sock)
 		release_audio(a->audio_sock);
 	pid_t pid = pk_launch(e->cmd, &a->user, sv[1]);
@@ -335,6 +336,9 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->color = color;
 	e->landscape = d->landscape;
 	e->audio = d->audio;
+	e->mouse = d->mouse;
+	if (e->client)
+		pk_wl_set_mouse(a->wl, e->client, e->mouse);
 	if (same)
 		return;
 	pk_home_set_tile(h, i, e->name, e->color);

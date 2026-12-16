@@ -1032,10 +1032,15 @@ static void test_applist(void)
 			   "Ikon2|ikon2|landscape|icon=foot\n"
 			   "Ikon3|ikon3|icon=\n"
 			   "Ikon4|ikon4|icon\n"
-			   "Alla|alla|icon=alla|ljud|#010203|landscape";
-	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 10);
+			   "Alla|alla|icon=alla|ljud|#010203|landscape\n"
+			   "Mus|mus| mus |landscape\n"
+			   "Mus2|mus2|Mus";
+	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 11);
 	fclose(err);
-	CHECK_EQ(l.n, 10);
+	CHECK_EQ(l.n, 11);
+	CHECK(l.a[10].mouse && l.a[10].landscape && !l.a[10].audio && !strcmp(l.a[10].cmd, "mus"));
+	for (int i = 0; i < 10; i++)
+		CHECK(!l.a[i].mouse);
 	CHECK(l.a[5].audio && !l.a[5].landscape && !l.a[5].has_color && !strcmp(l.a[5].cmd, "film"));
 	CHECK(l.a[6].audio && l.a[6].landscape && l.a[6].has_color && l.a[6].color == 0x0000ff);
 	CHECK(!l.a[0].audio && !l.a[3].audio && !l.a[4].audio);
@@ -1054,24 +1059,25 @@ static void test_applist(void)
 	int lines = 0;
 	for (size_t i = 0; i < errlen; i++)
 		lines += errbuf[i] == '\n';
-	CHECK_EQ(lines, 10);
+	CHECK_EQ(lines, 11);
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, ljud eller icon=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus eller icon=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
 	CHECK(strstr(errbuf, "test.conf:17: fälten")); /* 'Ljud': bara gemener, som landscape */
+	CHECK(strstr(errbuf, "test.conf:24: fälten")); /* 'Mus' likaså */
 	CHECK(strstr(errbuf, "test.conf:20: tom ikon"));
 	CHECK(strstr(errbuf, "test.conf:21: fälten"));
 	free(errbuf);
 
 	/* Användarens fil efter systemets: samma namn ersätts på sin plats, nya sist. */
 	CHECK_EQ(pk_applist_parse(&l, "Webb|firefox\nNy|ny|#ffffff\n", "user.conf", NULL), 2);
-	CHECK_EQ(l.n, 11);
+	CHECK_EQ(l.n, 12);
 	CHECK(!strcmp(l.a[1].name, "Webb") && !strcmp(l.a[1].cmd, "firefox") && !l.a[1].has_color);
-	CHECK(!strcmp(l.a[10].name, "Ny"));
+	CHECK(!strcmp(l.a[11].name, "Ny"));
 
 	/* För långa fält, och en full lista. */
 	char longline[400];

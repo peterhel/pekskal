@@ -3,7 +3,7 @@
  * fd:er, signalmask, WAYLAND_SOCKET, XDG_RUNTIME_DIR, nice, ioprio), ansluter via WAYLAND_SOCKET och visar ett
  * enfärgat fönster i den storlek configure säger; ritar om vid varje configure. Lägger sedan
  * till en rad i RAPPORT per händelse: enter, leave, key (och 'keycode K mods M'), close,
- * 'touch X Y' (wl_touch down), 'configure B H'.
+ * 'touch X Y' (wl_touch down), 'configure B H', 'caps C' (wl_seat.capabilities).
  *
  *   launch_client [-c RRGGBB] [-m] [-i] [-t] [-e] [RAPPORT]
  *   -c  färgen (2468ac)
@@ -143,10 +143,18 @@ static const struct wl_touch_listener touch_l = {
 static void caps(void *d, struct wl_seat *s, uint32_t c)
 {
 	(void)d;
-	if (c & WL_SEAT_CAPABILITY_KEYBOARD)
+	static int kbd, touch; /* capabilities kan komma igen (musläge): ett av varje */
+	char line[32];
+	snprintf(line, sizeof(line), "caps %u", c);
+	event(line);
+	if ((c & WL_SEAT_CAPABILITY_KEYBOARD) && !kbd) {
+		kbd = 1;
 		wl_keyboard_add_listener(wl_seat_get_keyboard(s), &kbd_l, NULL);
-	if (c & WL_SEAT_CAPABILITY_TOUCH)
+	}
+	if ((c & WL_SEAT_CAPABILITY_TOUCH) && !touch) {
+		touch = 1;
 		wl_touch_add_listener(wl_seat_get_touch(s), &touch_l, NULL);
+	}
 }
 
 static const struct wl_seat_listener seat_l = { .capabilities = caps, .name = nop };

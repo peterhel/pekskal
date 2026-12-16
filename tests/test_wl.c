@@ -1916,6 +1916,18 @@ static char *slurp(const char *path)
 	return buf;
 }
 
+/* Finns needle i filen (de första 64 kB)? */
+static bool file_has(const char *path, const char *needle)
+{
+	static char buf[65536];
+	FILE *f = fopen(path, "r");
+	size_t n = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+	buf[n] = 0;
+	if (f)
+		fclose(f);
+	return strstr(buf, needle) != NULL;
+}
+
 /* App-rutan startar appen när ingen klient finns: WAYLAND_SOCKET, inga ärvda fd:er, tom
  * signalmask, rätt användare; den visas när den mappar och skördas när den avslutas. */
 static void test_launch(void)
@@ -2781,7 +2793,7 @@ static void test_orphan_process(void)
  * Applistan ändras medan skalet kör, i en egen katalog med bevakningen som i main: nya appar får
  * rutor, en borttagen app som kör står kvar som okänd tills den stängts, ändrade flaggor och
  * kommandon gäller (kommandot vid nästa start), och en oförändrad lista ritar inget. '+' efter
- * en app i reload_write: färg och kommando 112233, landscape och ljud.
+ * en app i reload_write: färg och kommando 112233, landscape, ljud och mus.
  */
 static char reload_conf[200], reload_cwd[256], reload_rep[3][160];
 
@@ -2791,7 +2803,7 @@ static void reload_write(const char *apps)
 	for (const char *p = apps; *p; p++) {
 		int i = *p == 'R' ? 0 : *p == 'G' ? 1 : 2;
 		const char *name[] = { "Röd", "Grön", "Blå" }, *col[] = { "ff0000", "00ff00", "0000ff" };
-		const char *extra = p[1] == '+' ? "|#112233|landscape|ljud" : "";
+		const char *extra = p[1] == '+' ? "|#112233|landscape|ljud|mus" : "";
 		snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s|exec %s/launch_client -c %s %s%s%s\n",
 			 name[i], reload_cwd, p[1] == '+' ? "112233" : col[i], reload_rep[i], p[1] == '+' ? " " : "", extra);
 		if (p[1] == '+')
@@ -2861,12 +2873,13 @@ static void test_apps_reload(void)
 	CHECK_EQ(S.app.cur, 1);
 	tap_at(area.x + 10, line.y + 5);
 
-	/* Flaggor ändras på Blå (som inte kör): färg, landscape, ljud. */
+	/* Flaggor ändras på Blå (som inte kör): färg, landscape, ljud, mus. */
 	reload_write("B+R");
 	reload(&w);
 	CHECK_EQ(S.app.e[0].color, 0x112233);
 	CHECK_EQ(h->tile[0].color, 0x112233);
-	CHECK(S.app.e[0].landscape && S.app.e[0].audio);
+	CHECK(S.app.e[0].landscape && S.app.e[0].audio && S.app.e[0].mouse);
+	CHECK(!S.app.e[2].mouse);
 	CHECK(S.app.e[1].unknown && S.app.e[1].pid == green);
 
 	/* Samma lista igen: inget ritas om. */
@@ -2892,8 +2905,13 @@ static void test_apps_reload(void)
 	CHECK(red > 0);
 	RUN_UNTIL(S.app.cur == 1, 3000);
 	tap_at(area.x + 10, line.y + 5);
+	CHECK(file_has(reload_rep[0], "caps 7\n")); /* pekare, tangentbord, pek */
 	reload_write("BR+");
 	reload(&w);
+	/* '|mus' gäller direkt för en app som kör: sätet utan wl_touch. */
+	CHECK(S.app.e[1].mouse);
+	RUN_UNTIL(file_has(reload_rep[0], "caps 3\n"), 2000);
+	CHECK(file_has(reload_rep[0], "caps 3\n"));
 	CHECK_EQ(S.app.e[1].pid, red);
 	CHECK(!S.app.e[1].unknown);
 	CHECK(strstr(S.app.e[1].cmd, "|") == NULL && strstr(S.app.e[1].cmd, "-c 112233"));
