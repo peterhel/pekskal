@@ -1,6 +1,6 @@
 /*
- * Värdtester för pkmusik: konfig, Jellyfin-svar (inspelade, påhittade id:n), lokala mappar och
- * tryck mot drag. Inget nät, ingen Wayland, ingen mpv.
+ * Värdtester för pkmusik: konfig, Jellyfin-svar (inspelade, påhittade id:n), lokala mappar,
+ * tryck mot drag, layout, vyernas logik och rendering. Inget nät, ingen Wayland, ingen mpv.
  * argv[1] = katalogen med fixtures/. Vyerna dumpas som PPM i build/.
  */
 #include <stdio.h>
@@ -9,10 +9,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "app.h"
 #include "conf.h"
 #include "gesture.h"
 #include "jf.h"
 #include "localdir.h"
+#include "ui.h"
+
+#define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 static int failed, checks;
 static const char *testdir = "../tests";
@@ -303,16 +307,381 @@ static void test_gesture(void)
 	CHECK_EQ(mu_gesture_up(&g, 1), MU_G_NONE);
 }
 
+/* ---- layout ---- */
+
+static bool overlaps(struct pk_rect a, struct pk_rect b)
+{
+	return !pk_rect_empty(pk_rect_intersect(a, b));
+}
+
+static struct pk_font *font;
+
+static void check_layout(struct pk_metrics m, int w, int h)
+{
+	struct mu_ui ui = { 0 };
+	CHECK_EQ(mu_ui_layout(&ui, &m, font, w, h), 0);
+	struct pk_rect all = { 0, 0, w, h };
+	struct pk_rect parts[] = { ui.header, ui.list, ui.seek, ui.info, ui.ctrl };
+	int sum = 0;
+	for (int i = 0; i < 5; i++) {
+		CHECK(pk_rect_contains(all, parts[i]));
+		CHECK_EQ(parts[i].w, w);
+		sum += parts[i].h;
+		for (int j = 0; j < i; j++)
+			CHECK(!overlaps(parts[i], parts[j]));
+	}
+	CHECK_EQ(sum, h); /* delarna täcker ytan utan glapp */
+	CHECK_EQ(ui.ctrl.y + ui.ctrl.h, h);  /* spelaren längst ned */
+	double ppm_y = (double)m.h_px / m.h_mm;
+	CHECK(ui.row_h >= 10.0 * ppm_y - 0.5);
+	CHECK(ui.list.h >= 2 * ui.row_h - 1);
+	CHECK_EQ(ui.zones.n, 5);
+	for (int i = 0; i < ui.zones.n; i++) {
+		const struct pk_zone *z = &ui.zones.z[i];
+		CHECK(z->w_mm >= PK_ZONE_MIN_MM && z->h_mm >= PK_ZONE_MIN_MM);
+		CHECK(pk_rect_contains(all, z->px));
+		for (int j = 0; j < i; j++)
+			CHECK(!overlaps(z->px, ui.zones.z[j].px));
+	}
+	/* Texten ryms på höjden i en rad och i spelarens inforad. */
+	int asc, desc, sasc, sdesc;
+	pk_font_vmetrics(font, ui.text_px, &asc, &desc);
+	pk_font_vmetrics(font, ui.sub_px, &sasc, &sdesc);
+	CHECK(asc + desc + sasc + sdesc <= ui.row_h);
+	CHECK(asc + desc + sasc + sdesc <= ui.info.h);
+}
+
+static void test_layout(void)
+{
+	struct pk_metrics tablet = { 800, 1280, 107, 172 }, def = { 800, 1280, PK_DEFAULT_W_MM, PK_DEFAULT_H_MM };
+	check_layout(tablet, 800, 840);
+	check_layout(tablet, 800, 1280);
+	check_layout(def, 800, 840);
+	check_layout(def, 800, 560); /* 66 mm: precis över MU_MIN_H_MM */
+	check_layout(def, 400, 600);
+	struct mu_ui ui = { 0 };
+	CHECK_EQ(mu_ui_layout(&ui, &def, font, 800, 540), -1);
+	CHECK_EQ(mu_ui_layout(&ui, &def, font, 300, 840), -1);
+}
+
+/* ---- vyerna ---- */
+
+static struct {
+	int fetches, plays, toggles, prevs, nexts, seeks;
+	unsigned gen;
+	char url[1024], hdr[256];
+	char *urls[16];
+	int n, start;
+	double frac;
+} rec;
+
+static void f_fetch(void *d, unsigned gen, const char *url, const char *hdr)
+{
+	(void)d;
+	rec.fetches++;
+	rec.gen = gen;
+	snprintf(rec.url, sizeof(rec.url), "%s", url);
+	snprintf(rec.hdr, sizeof(rec.hdr), "%s", hdr);
+}
+
+static void f_play(void *d, char *const *urls, int n, int start)
+{
+	(void)d;
+	rec.plays++;
+	for (int i = 0; i < 16; i++) {
+		free(rec.urls[i]);
+		rec.urls[i] = i < n ? strdup(urls[i]) : NULL;
+	}
+	rec.n = n;
+	rec.start = start;
+}
+
+static void f_toggle(void *d) { (void)d; rec.toggles++; }
+static void f_prev(void *d) { (void)d; rec.prevs++; }
+static void f_next(void *d) { (void)d; rec.nexts++; }
+static void f_seek(void *d, double f) { (void)d; rec.seeks++; rec.frac = f; }
+
+static const struct mu_ops fake = { NULL, f_fetch, f_play, f_toggle, f_prev, f_next, f_seek };
+
+static int cx(struct pk_rect r) { return r.x + r.w / 2; }
+static int cy(struct pk_rect r) { return r.y + r.h / 2; }
+
+static void tap_row(struct mu_app *a, int i)
+{
+	struct mu_ui *ui = a->ui;
+	mu_app_tap(a, ui->list.x + 20, ui->list.y + i * ui->row_h - ui->scroll + ui->row_h / 2);
+}
+
+static void tap_zone(struct mu_app *a, int id)
+{
+	for (int i = 0; i < a->ui->zones.n; i++)
+		if (a->ui->zones.z[i].id == id)
+			mu_app_tap(a, cx(a->ui->zones.z[i].px), cy(a->ui->zones.z[i].px));
+}
+
+static uint32_t *px;
+static struct pk_fb fb;
+
+static void dump(struct mu_ui *ui, const char *name)
+{
+	mu_ui_render(ui, &fb);
+	ui->damage = (struct pk_rect){ 0 };
+	CHECK_EQ(pk_fb_write_ppm(&fb, name), 0);
+}
+
+static void test_app(void)
+{
+	struct pk_metrics m = { 800, 1280, 107, 172 };
+	enum { W = 800, H = 840 };
+	px = calloc(W * H, 4);
+	fb = (struct pk_fb){ px, W, H, W };
+
+	char text[512];
+	snprintf(text, sizeof(text), "music_dir=%s/Musik\nradio=P1|https://r/p1\nradio=P2|https://r/p2\n", tmp);
+	struct mu_conf c = { 0 };
+	mu_conf_parse(&c, text, "/h");
+	struct mu_ui ui = { 0 };
+	CHECK_EQ(mu_ui_layout(&ui, &m, font, W, H), 0);
+	struct mu_app a;
+	CHECK_EQ(mu_app_init(&a, &c, &ui, fake), 0);
+	mu_app_show(&a);
+	CHECK_EQ(a.view, MU_V_SOURCES);
+	CHECK_EQ(ui.items->n, 3);
+	CHECK(!ui.back);
+	dump(&ui, "musik_kallor.ppm");
+
+	/* Ingen Tillbaka-knapp i källvyn; inget spelas: spelarknapparna gör inget. */
+	tap_zone(&a, MU_HIT_BACK);
+	tap_zone(&a, MU_HIT_PLAY);
+	tap_zone(&a, MU_HIT_NEXT);
+	tap_zone(&a, MU_HIT_SEEK);
+	CHECK_EQ(a.view, MU_V_SOURCES);
+	CHECK_EQ(rec.toggles + rec.nexts + rec.seeks, 0);
+
+	/* Jellyfin utan konfig. */
+	tap_row(&a, 0);
+	CHECK_EQ(a.view, MU_V_ALBUMS);
+	CHECK_EQ(rec.fetches, 0);
+	CHECK(strstr(ui.status, "inte konfigurerad") != NULL);
+	dump(&ui, "musik_ej_konfigurerad.ppm");
+	tap_zone(&a, MU_HIT_BACK);
+	CHECK_EQ(a.view, MU_V_SOURCES);
+
+	/* Lokalt: album → spår → spela från spår 2. */
+	tap_row(&a, 1);
+	CHECK_EQ(a.view, MU_V_ALBUMS);
+	CHECK_EQ(ui.items->n, 3);
+	tap_row(&a, 1);
+	CHECK_EQ(a.view, MU_V_TRACKS);
+	CHECK_STR(ui.title, "A-album");
+	CHECK_EQ(ui.items->n, 3);
+	tap_row(&a, 1);
+	CHECK_EQ(rec.plays, 1);
+	CHECK_EQ(rec.n, 3);
+	CHECK_EQ(rec.start, 1);
+	CHECK(rec.urls[1] && strstr(rec.urls[1], "/A-album/02 Två.flac"));
+	CHECK(ui.active);
+	CHECK_STR(ui.now_title, "02 Två");
+	/* mpv: spelar spår 2 med artist i taggarna; tidslinjen och knapparna. */
+	struct mu_now now = { .pos = 1, .dur = 200, .artist = "Artisten" };
+	mu_app_player(&a, &now);
+	CHECK_STR(ui.now_sub, "Artisten");
+	mu_app_time(&a, 50);
+	mu_ui_render(&ui, &fb);
+	ui.damage = (struct pk_rect){ 0 };
+	mu_app_time(&a, 50.05); /* samma sekund, samma stapel: ingen skada */
+	CHECK(pk_rect_empty(ui.damage));
+	mu_app_time(&a, 51);
+	CHECK(pk_rect_contains(ui.seek, ui.damage) && !pk_rect_empty(ui.damage));
+	dump(&ui, "musik_spar.ppm");
+	tap_zone(&a, MU_HIT_PLAY);
+	tap_zone(&a, MU_HIT_NEXT);
+	tap_zone(&a, MU_HIT_PREV);
+	CHECK_EQ(rec.toggles, 1);
+	CHECK_EQ(rec.nexts, 1);
+	CHECK_EQ(rec.prevs, 1);
+	/* Tidslinjen: vänstra kanten av stapeln = 0, högra = 1, mitten ~ 0.5. */
+	mu_app_tap(&a, 1, cy(ui.seek));
+	CHECK_EQ(rec.seeks, 1);
+	CHECK(rec.frac == 0);
+	mu_app_tap(&a, W - 1, cy(ui.seek));
+	CHECK(rec.frac == 1);
+	mu_app_tap(&a, W / 2, cy(ui.seek));
+	CHECK(rec.frac > 0.49 && rec.frac < 0.51);
+	/* Paus: knappen byts (bara kontrollraden skadas). */
+	mu_ui_render(&ui, &fb);
+	ui.damage = (struct pk_rect){ 0 };
+	now.paused = true;
+	mu_app_player(&a, &now);
+	CHECK(ui.paused);
+	CHECK(pk_rect_contains(ui.ctrl, ui.damage));
+
+	/* Tillbaka till albumen, med samma rullning. */
+	tap_zone(&a, MU_HIT_BACK);
+	CHECK_EQ(a.view, MU_V_ALBUMS);
+	tap_zone(&a, MU_HIT_BACK);
+	CHECK_EQ(a.view, MU_V_SOURCES);
+
+	/* Radio: tryck spelar kanalen, låten ur strömmen som underrad. */
+	tap_row(&a, 2);
+	CHECK_EQ(a.view, MU_V_TRACKS);
+	CHECK_EQ(ui.items->n, 2);
+	tap_row(&a, 1);
+	CHECK_EQ(rec.n, 2);
+	CHECK_EQ(rec.start, 1);
+	CHECK_STR(rec.urls[1], "https://r/p2");
+	now = (struct mu_now){ .pos = 1, .dur = 0, .media_title = "Låt - Artist" };
+	mu_app_player(&a, &now);
+	CHECK_STR(ui.now_title, "P2");
+	CHECK_STR(ui.now_sub, "Låt - Artist");
+	mu_app_tap(&a, W / 2, cy(ui.seek)); /* radio: ingen tidslinje att trycka i */
+	CHECK_EQ(rec.seeks, 3);
+	dump(&ui, "musik_radio.ppm");
+	/* Slut på spellistan. */
+	now = (struct mu_now){ .pos = -1, .idle = true };
+	mu_app_player(&a, &now);
+	CHECK(!ui.active);
+	CHECK_STR(ui.now_title, "");
+	tap_zone(&a, MU_HIT_BACK);
+	mu_app_finish(&a);
+	mu_conf_free(&c);
+
+	/* Jellyfin med konfig och inspelade svar. */
+	mu_conf_parse(&c, "jellyfin_url=http://jf\njellyfin_user_id=u\njellyfin_token=t", "/h");
+	CHECK_EQ(mu_ui_layout(&ui, &m, font, W, H), 0);
+	CHECK_EQ(mu_app_init(&a, &c, &ui, fake), 0);
+	mu_app_show(&a);
+	tap_row(&a, 0);
+	CHECK_EQ(rec.fetches, 1);
+	CHECK(strstr(rec.url, "IncludeItemTypes=MusicAlbum") != NULL);
+	CHECK(strstr(rec.hdr, "Token=\"t\"") != NULL);
+	CHECK(strstr(ui.status, "Laddar") != NULL);
+	dump(&ui, "musik_laddar.ppm");
+	unsigned albums_gen = rec.gen;
+	size_t len;
+	char *js = slurp("jf_albums.json", &len);
+	mu_app_fetched(&a, albums_gen + 7, js, len, NULL); /* fel gen: ignoreras */
+	CHECK_EQ(a.albums.n, 0);
+	mu_app_fetched(&a, albums_gen, js, len, NULL);
+	free(js);
+	CHECK_EQ(ui.items->n, 3);
+	dump(&ui, "musik_album.ppm");
+	tap_row(&a, 0);
+	CHECK_EQ(rec.fetches, 2);
+	CHECK(strstr(rec.url, "ParentId=a1b2c3d4e5f60718293a4b5c6d7e8f90&") != NULL);
+	CHECK_STR(ui.title, "Abbey Road");
+	/* Tillbaka innan svaret kom: det sena svaret får inte skriva över albumen. */
+	unsigned tracks_gen = rec.gen;
+	tap_zone(&a, MU_HIT_BACK);
+	js = slurp("jf_tracks.json", &len);
+	mu_app_fetched(&a, tracks_gen, js, len, NULL);
+	CHECK_EQ(a.view, MU_V_ALBUMS);
+	CHECK_EQ(ui.items->n, 3);
+	tap_row(&a, 0);
+	mu_app_fetched(&a, rec.gen, js, len, NULL);
+	free(js);
+	CHECK_EQ(ui.items->n, 3);
+	CHECK_STR(ui.items->v[1].title, "2. Something");
+	tap_row(&a, 2);
+	CHECK_EQ(rec.start, 2);
+	CHECK(!strncmp(rec.urls[0], "http://jf/Audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1/universal?", 59));
+	now = (struct mu_now){ .pos = 2, .dur = 125 };
+	mu_app_player(&a, &now);
+	mu_app_time(&a, 61);
+	dump(&ui, "musik_jellyfin_spar.ppm");
+	/* Nätfel visas i listan. */
+	tap_zone(&a, MU_HIT_BACK);
+	tap_row(&a, 1);
+	mu_app_fetched(&a, rec.gen, NULL, 0, "HTTP 401");
+	CHECK(strstr(ui.status, "HTTP 401") != NULL);
+	CHECK_EQ(ui.items->n, 0);
+	dump(&ui, "musik_fel.ppm");
+	mu_app_finish(&a);
+	mu_conf_free(&c);
+	for (int i = 0; i < 16; i++)
+		free(rec.urls[i]);
+	free(px);
+}
+
+/* ---- rullning och rendering ---- */
+
+static void test_scroll_render(void)
+{
+	struct pk_metrics m = { 800, 1280, 107, 172 };
+	enum { W = 800, H = 840 };
+	uint32_t *p = calloc(W * H, 4);
+	struct pk_fb f = { p, W, H, W };
+	struct mu_ui ui = { 0 };
+	CHECK_EQ(mu_ui_layout(&ui, &m, font, W, H), 0);
+	struct mu_list l = { 0 };
+	for (int i = 0; i < 40; i++) {
+		char t[64];
+		snprintf(t, sizeof(t), "Album %02d med ett namn som är alldeles för långt för en rad", i);
+		mu_list_add(&l, t, i % 2 ? "Artist" : "", "x");
+	}
+	mu_ui_set_list(&ui, "Lång lista", true, &l, "", 0);
+	mu_ui_render(&ui, &f);
+	ui.damage = (struct pk_rect){ 0 };
+
+	/* Uppåt förbi början: ingenting händer. Nedåt: bara listan skadas. */
+	mu_ui_scroll(&ui, 50);
+	CHECK_EQ(ui.scroll, 0);
+	CHECK(pk_rect_empty(ui.damage));
+	mu_ui_scroll(&ui, -3 * ui.row_h - 5);
+	CHECK_EQ(ui.scroll, 3 * ui.row_h + 5);
+	CHECK(!memcmp(&ui.damage, &ui.list, sizeof(ui.list)));
+	int row, hit;
+	double frac;
+	hit = mu_ui_hit(&ui, 10, ui.list.y + 1, &row, &frac);
+	CHECK_EQ(hit, MU_HIT_ROW);
+	CHECK_EQ(row, 3);
+	mu_ui_scroll(&ui, -100000);
+	CHECK_EQ(ui.scroll, 40 * ui.row_h - ui.list.h);
+	hit = mu_ui_hit(&ui, 10, ui.list.y + ui.list.h - 1, &row, &frac);
+	CHECK_EQ(row, 39);
+
+	/* Bara listan ritas om: rubriken (som en markör) lämnas orörd. */
+	p[ui.header.y * W + 5] = 0x123456;
+	mu_ui_render(&ui, &f);
+	CHECK_EQ(p[ui.header.y * W + 5], 0x123456);
+	ui.damage = (struct pk_rect){ 0 };
+	CHECK_EQ(pk_fb_write_ppm(&f, "musik_rullad.ppm"), 0);
+	/* Långa rader kortas: inget tecken ritas i högermarginalen. */
+	int pad = pk_mm_to_px_x(&m, MU_PAD_MM), stray = 0;
+	for (int y = ui.list.y; y < ui.list.y + ui.list.h; y++)
+		for (int x = W - pad + 1; x < W; x++)
+			stray += p[y * W + x] != p[ui.list.y * W + W - 1];
+	CHECK_EQ(stray, 0);
+	/* Tom lista visar statusraderna. */
+	struct mu_list empty = { 0 };
+	mu_ui_set_list(&ui, "Tom", true, &empty, "Rad ett\nRad två", 0);
+	mu_ui_render(&ui, &f);
+	int text = 0;
+	for (int y = ui.list.y; y < ui.list.y + ui.list.h; y++)
+		for (int x = 0; x < W; x++)
+			text += p[y * W + x] != p[ui.list.y * W];
+	CHECK(text > 0);
+	mu_list_clear(&l);
+	free(p);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1)
 		testdir = argv[1];
+	font = pk_font_open(FONT);
+	if (!font)
+		return 2;
 	make_tmp();
 	test_conf();
 	test_jf();
 	test_local();
 	test_gesture();
+	test_layout();
+	test_app();
+	test_scroll_render();
 	rm_tmp();
+	pk_font_close(font);
 	printf("test_musik: %d kontroller, %d fel\n", checks, failed);
 	return failed ? 1 : 0;
 }

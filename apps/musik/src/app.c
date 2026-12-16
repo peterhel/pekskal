@@ -1,0 +1,227 @@
+#include "app.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "jf.h"
+#include "localdir.h"
+
+#define NOT_CONFIGURED "Jellyfin är inte konfigurerad\nse ~/.config/pekskal/musik.conf"
+
+static void show_sources(struct mu_app *a)
+{
+	a->view = MU_V_SOURCES;
+	a->gen++;
+	a->loading = false;
+	mu_ui_set_list(a->ui, "Musik", false, &a->sources, "", 0);
+}
+
+static void show_albums(struct mu_app *a, const char *status, int scroll)
+{
+	mu_ui_set_list(a->ui, a->src == MU_SRC_JELLYFIN ? "Jellyfin" : "Lokalt", true, &a->albums,
+		       status, scroll);
+}
+
+static void show_tracks(struct mu_app *a, const char *status)
+{
+	if (a->src == MU_SRC_RADIO)
+		mu_ui_set_list(a->ui, "Radio", true, &a->conf->radio, "Inga kanaler i musik.conf", 0);
+	else
+		mu_ui_set_list(a->ui, a->album_title, true, &a->tracks, status, 0);
+}
+
+int mu_app_init(struct mu_app *a, const struct mu_conf *conf, struct mu_ui *ui, struct mu_ops ops)
+{
+	*a = (struct mu_app){ .conf = conf, .ui = ui, .ops = ops, .qpos = -1 };
+	char radio[64];
+	snprintf(radio, sizeof(radio), "%d kanaler", conf->radio.n);
+	if (mu_list_add(&a->sources, "Jellyfin",
+			mu_conf_jellyfin_ok(conf) ? conf->jellyfin_url : "ej konfigurerad", "") ||
+	    mu_list_add(&a->sources, "Lokalt", conf->music_dir, "") ||
+	    mu_list_add(&a->sources, "Radio", radio, ""))
+		return -1;
+	return 0;
+}
+
+void mu_app_finish(struct mu_app *a)
+{
+	mu_list_clear(&a->sources);
+	mu_list_clear(&a->albums);
+	mu_list_clear(&a->tracks);
+	mu_list_clear(&a->queue);
+}
+
+void mu_app_show(struct mu_app *a)
+{
+	int s = a->ui->scroll;
+	switch (a->view) {
+	case MU_V_SOURCES: mu_ui_set_list(a->ui, "Musik", false, &a->sources, "", s); break;
+	case MU_V_ALBUMS: show_albums(a, a->ui->status, s); break;
+	case MU_V_TRACKS: show_tracks(a, a->ui->status); break;
+	}
+}
+
+static void fetch(struct mu_app *a, char *url)
+{
+	char *hdr = mu_jf_auth_header(a->conf);
+	a->gen++;
+	a->loading = url && hdr;
+	if (a->loading)
+		a->ops.fetch(a->ops.data, a->gen, url, hdr);
+	free(url);
+	free(hdr);
+}
+
+static void open_source(struct mu_app *a, int i)
+{
+	mu_list_clear(&a->albums);
+	a->gen++;
+	if (i == 0) {
+		a->src = MU_SRC_JELLYFIN;
+		a->view = MU_V_ALBUMS;
+		if (!mu_conf_jellyfin_ok(a->conf)) {
+			show_albums(a, NOT_CONFIGURED, 0);
+			return;
+		}
+		fetch(a, mu_jf_albums_url(a->conf));
+		show_albums(a, a->loading ? "Laddar …" : "Slut på minne", 0);
+	} else if (i == 1) {
+		a->src = MU_SRC_LOCAL;
+		a->view = MU_V_ALBUMS;
+		char st[sizeof(a->ui->status)];
+		if (mu_local_albums(a->conf->music_dir, &a->albums))
+			snprintf(st, sizeof(st), "Hittar inte mappen\n%s", a->conf->music_dir);
+		else
+			snprintf(st, sizeof(st), "Inga album i\n%s", a->conf->music_dir);
+		show_albums(a, st, 0);
+	} else {
+		a->src = MU_SRC_RADIO;
+		a->view = MU_V_TRACKS;
+		show_tracks(a, "");
+	}
+}
+
+static void open_album(struct mu_app *a, int i)
+{
+	const struct mu_item *al = &a->albums.v[i];
+	a->album_scroll = a->ui->scroll;
+	snprintf(a->album_title, sizeof(a->album_title), "%s", al->title);
+	mu_list_clear(&a->tracks);
+	a->view = MU_V_TRACKS;
+	if (a->src == MU_SRC_JELLYFIN) {
+		fetch(a, mu_jf_tracks_url(a->conf, al->id));
+		show_tracks(a, a->loading ? "Laddar …" : "Slut på minne");
+	} else {
+		a->gen++;
+		show_tracks(a, mu_local_tracks(al->id, &a->tracks) ? "Kan inte läsa mappen" : "Inga ljudfiler här");
+	}
+}
+
+static void back(struct mu_app *a)
+{
+	if (a->view == MU_V_TRACKS && a->src != MU_SRC_RADIO) {
+		a->gen++;
+		a->loading = false;
+		a->view = MU_V_ALBUMS;
+		show_albums(a, "", a->album_scroll);
+	} else {
+		show_sources(a);
+	}
+}
+
+static void play(struct mu_app *a, int start)
+{
+	const struct mu_list *l = a->src == MU_SRC_RADIO ? &a->conf->radio : &a->tracks;
+	char **urls = calloc(l->n, sizeof(*urls));
+	if (!urls)
+		return;
+	mu_list_clear(&a->queue);
+	int ok = 1;
+	for (int i = 0; i < l->n && ok; i++) {
+		urls[i] = a->src == MU_SRC_JELLYFIN ? mu_jf_stream_url(a->conf, l->v[i].id) : strdup(l->v[i].id);
+		ok = urls[i] && !mu_list_add(&a->queue, l->v[i].title, l->v[i].sub, "");
+	}
+	if (ok) {
+		a->queue_radio = a->src == MU_SRC_RADIO;
+		a->qpos = start;
+		a->ops.play(a->ops.data, urls, l->n, start);
+		mu_ui_set_now(a->ui, a->queue.v[start].title, a->queue.v[start].sub);
+		mu_ui_set_state(a->ui, true, false, 0);
+		mu_ui_set_pos(a->ui, 0);
+	}
+	for (int i = 0; i < l->n; i++)
+		free(urls[i]);
+	free(urls);
+}
+
+void mu_app_tap(struct mu_app *a, int x, int y)
+{
+	int row = -1;
+	double frac = 0;
+	switch (mu_ui_hit(a->ui, x, y, &row, &frac)) {
+	case MU_HIT_NONE: break;
+	case MU_HIT_BACK: back(a); break;
+	case MU_HIT_ROW:
+		if (a->view == MU_V_SOURCES)
+			open_source(a, row);
+		else if (a->view == MU_V_ALBUMS)
+			open_album(a, row);
+		else
+			play(a, row);
+		break;
+	case MU_HIT_PLAY:
+		if (a->ui->active)
+			a->ops.toggle(a->ops.data);
+		break;
+	case MU_HIT_PREV: if (a->ui->active) a->ops.prev(a->ops.data); break;
+	case MU_HIT_NEXT: if (a->ui->active) a->ops.next(a->ops.data); break;
+	case MU_HIT_SEEK: a->ops.seek(a->ops.data, frac); break;
+	}
+}
+
+void mu_app_fetched(struct mu_app *a, unsigned gen, const char *body, size_t len, const char *err)
+{
+	if (gen != a->gen || !a->loading)
+		return;
+	a->loading = false;
+	char st[sizeof(a->ui->status)];
+	bool albums = a->view == MU_V_ALBUMS;
+	struct mu_list *l = albums ? &a->albums : &a->tracks;
+	if (err) {
+		snprintf(st, sizeof(st), "Kunde inte hämta\n%s", err);
+	} else if ((albums ? mu_jf_parse_albums : mu_jf_parse_tracks)(body, len, l)) {
+		mu_list_clear(l);
+		snprintf(st, sizeof(st), "Kunde inte läsa svaret");
+	} else {
+		snprintf(st, sizeof(st), albums ? "Inga album" : "Inga spår");
+	}
+	if (albums)
+		show_albums(a, st, 0);
+	else
+		show_tracks(a, st);
+}
+
+void mu_app_player(struct mu_app *a, const struct mu_now *now)
+{
+	if (now->idle || now->pos < 0 || now->pos >= a->queue.n) {
+		a->qpos = -1;
+		mu_ui_set_now(a->ui, "", "");
+		mu_ui_set_state(a->ui, false, false, 0);
+		return;
+	}
+	a->qpos = now->pos;
+	const struct mu_item *it = &a->queue.v[now->pos];
+	const char *sub = it->sub;
+	if (!sub[0])
+		sub = a->queue_radio ? now->media_title : now->artist;
+	if (sub && !strcmp(sub, it->title))
+		sub = NULL;
+	mu_ui_set_now(a->ui, it->title, sub);
+	mu_ui_set_state(a->ui, true, now->paused, now->dur);
+}
+
+void mu_app_time(struct mu_app *a, double pos)
+{
+	mu_ui_set_pos(a->ui, pos);
+}
