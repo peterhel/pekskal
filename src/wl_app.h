@@ -7,6 +7,8 @@
  *   gått; övriga rutor läggs ut i listans ordning;
  * - tryck på en ruta: kör appen visas den, annars startas den (rutan markerad tills den visar
  *   något, högst launch_ms) och visas när den mappar;
+ * - avkartar den visade appen sitt fönster står den kvar (svart) i remap_ms: mappar den igen
+ *   inom dess (ScummVM gör om sitt fönster) visas den vidare, annars Hem. Går klienten: Hem direkt;
  * - en app åt gången visas, i pk_ui_app_area mellan textraden och tangentbordet; textraden är
  *   då '< Hem   namn   ×'. Hem döljer appen, × stänger den: xdg_toplevel.close, SIGTERM till
  *   processgruppen efter close_ms om klienten inte gått, SIGKILL efter ytterligare term_ms;
@@ -19,6 +21,8 @@
  *   Meny Ctrl+F5 till appen (ScummVM). Ett andra tryck medan raden syns = Hem;
  * - Windows-knappen när en stående app visas = Hem; på hemmet gör den inget. Tangenten går aldrig
  *   till appen;
+ * - en app med '|mus' får pek som mus (pk_wl_set_mouse): tryck = vänsterklick, långt tryck =
+ *   högerklick, drag = vänster nere; ändras flaggan i listan gäller det direkt;
  * - när en app med '|ljud' startas (inte när en som redan kör visas) får pkspelare 'release' på
  *   audio_sock: den släpper ljudkortet och avslutar sig, så att libmpv och ffmpeg (~54 MB) går
  *   tillbaka. Skalet väntar inte på svaret; ett fel (ingen pkspelare) blir en rad på stderr.
@@ -38,6 +42,7 @@
 #define PK_APP_LAUNCH_MS 5000
 #define PK_APP_CLOSE_MS 3000
 #define PK_APP_TERM_MS 2000
+#define PK_APP_REMAP_MS 1000
 #define PK_APP_MAX PK_HOME_TILES_MAX
 #define PK_APP_UNKNOWN_NAME "okänd"
 #define PK_APP_AUDIO_SOCK "/run/pkspelare.sock" /* pkspelare.socket (apps/musik) */
@@ -54,6 +59,7 @@ struct pk_app_entry {
 	uint32_t color;
 	bool landscape;           /* '|landscape' i applistan */
 	bool audio;               /* '|ljud' i applistan */
+	bool mouse;               /* '|mus' i applistan */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */
 	bool launching;           /* startad men har inte visat något än */
@@ -73,7 +79,8 @@ struct pk_app {
 	struct pk_app_entry *adding; /* under launch: klienten som ansluter är den här appens */
 	struct pk_launch_user user;
 	const char *user_name; /* från pk_app_set_apps; ska leva lika länge som appen */
-	int launch_ms, close_ms, term_ms; /* PK_APP_*_MS; tester kortar dem */
+	int launch_ms, close_ms, term_ms, remap_ms; /* PK_APP_*_MS; tester kortar dem */
+	struct wl_event_source *remap_timer; /* den visade har avkartats: Hem när den löper ut */
 	const char *audio_sock; /* PK_APP_AUDIO_SOCK; NULL = skicka inget */
 	struct pk_bar bar;      /* raden över en liggande app */
 };

@@ -17,7 +17,7 @@
 #define TC_DMABUF_V3 2 /* bind zwp_linux_dmabuf_v1 version 3 (annars 4) */
 #define TC_POINTER 4   /* be om wl_pointer; dess händelser hamnar i touch[] som TC_P_* */
 
-/* TC_P_BUTTON: id = 1 nedtryckt, 0 släppt (bara BTN_LEFT räknas, andra knappar blir id -1). */
+/* TC_P_BUTTON: id = 1 nedtryckt, 0 släppt för BTN_LEFT; 3 och 2 för BTN_RIGHT; andra knappar -1. */
 enum { TC_DOWN, TC_MOTION, TC_UP, TC_FRAME, TC_CANCEL, TC_P_ENTER, TC_P_LEAVE, TC_P_MOTION, TC_P_BUTTON, TC_P_FRAME };
 
 /* Det klienten har sett. */
@@ -29,10 +29,11 @@ struct tc_state {
 	int configures;
 	int cfg_w, cfg_h;
 	bool activated; /* senaste toplevel-configure hade ACTIVATED */
+	bool fullscreen, maximized; /* … FULLSCREEN, MAXIMIZED */
 	int closes;     /* xdg_toplevel.close */
 	int frames_done;
 	int releases;
-	int out_w_mm, out_h_mm, mode_w, mode_h;
+	int out_w_mm, out_h_mm, mode_w, mode_h, out_done;
 	int keymap_size;
 	bool keymap_ok; /* kunde mappas och innehåller åäö */
 	int enters, leaves;
@@ -98,6 +99,8 @@ void tc_make_toplevel(struct tc *c);
 void tc_draw(struct tc *c, int w, int h, uint32_t argb, int x, int y, int dw, int dh);
 /* Samma buffert som senaste tc_draw igen (den får inte ha släppts), commit. */
 void tc_recommit(struct tc *c);
+/* xdg_toplevel.set_fullscreen (på klientens wl_output) eller unset_fullscreen. */
+void tc_fullscreen(struct tc *c, bool on);
 /* frame-callback och commit utan ny buffert. */
 void tc_frame_commit(struct tc *c);
 /* frame-callback utan commit. */

@@ -39,7 +39,7 @@ läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape][|ljud][|icon=VÄRDE]
+    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|icon=VÄRDE]
     Terminal|foot|icon=foot
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
@@ -56,7 +56,9 @@ Felaktiga rader hoppas över med en rad på stderr. Ett tryck på rutan startar 
 markering). Medan en app visas är raden överst `< Hem`, appens namn och `×`, som stänger appen:
 `xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till SIGKILL. Dolda appar får inga bilder
 kopierade och frame-callbacks en gång per sekund. En klient som ansluter via socketen blir en
-egen app, 'okänd'.
+egen app, 'okänd'. Avkartar den visade appen sitt fönster står den kvar (svart) i 1 s: gör
+den bara om fönstret (ScummVM, ny toplevel) visas den vidare, annars går skalet Hem. Går
+klienten går skalet Hem direkt.
 
 `|icon=VÄRDE` ger rutan en ikon i stället för bokstaven: en absolut sökväg till en PNG, eller ett
 namn som slås upp i `/usr/share/icons/hicolor/{256x256,…,48x48}/apps/NAMN.png` (största först)
@@ -71,6 +73,11 @@ Skalet vrider bilden 90° medurs när det kopierar den till skärmen (i CPU, bar
 plattan ska hållas vriden moturs; pek vrids tillbaka till appens koordinater. Läget väljs i listan,
 inte av appen: en Android-app med `screenOrientation="landscape"` eller `userLandscape` får raden
 när den läggs in (ATL behöver inget eget protokoll, den ritar bara i den storlek configure ger).
+
+Varje app ser en `wl_output` lika stor som sin appyta (liggande 1280 x 800, stående appytan mellan
+textraden och tangentbordet), med millimetrarna i samma proportion; byter appen läge skickas den
+om, med `done`. Fönster är alltid appytans storlek, MAXIMIZED; en app som ber om helskärm
+(`set_fullscreen`, SDL) får FULLSCREEN i stället, och MAXIMIZED igen efter `unset_fullscreen`.
 
 Vägen tillbaka är Windows-knappen. Medan en liggande app visas tar den fram en rad överst i det
 liggande läget (längs plattans högra långsida): `< Hem  Esc  Meny  namn  ×`. Raden göms efter 4 s;
@@ -90,6 +97,12 @@ ingen pkspelare blir det en rad på stderr.
 
 Sätet har `wl_pointer` för toolkits som kräver den. En app utan `wl_touch` men med `wl_pointer`
 får ett finger i taget som vänster musknapp: enter, knapp ned, motion, knapp upp, leave.
+
+`|mus` är för appar som vill ha en mus (ScummVM): sätet annonserar då ingen `wl_touch` till appen,
+och ett finger i taget blir pekaren. Ett kort tryck är ett vänsterklick där fingret gick ned (det
+får darra mindre än 3 mm), ett tryck som ligger still i 500 ms ett högerklick (direkt, medan
+fingret ligger kvar), och ett som rör sig 3 mm ett drag med vänster knapp nere. Ändras flaggan i
+listan gäller det direkt, även för en app som kör.
 
 GPU-renderade appar (EGL/Mesa) får `zwp_linux_dmabuf_v1` version 4 med kortets renderingsnod som
 main_device: bara XRGB8888, ARGB8888, XBGR8888 och ABGR8888 med modifier LINEAR. Ingen scanout:

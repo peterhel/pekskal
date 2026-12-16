@@ -83,6 +83,8 @@ void pk_app_show(struct pk_app *a, int i)
 	}
 	a->cur = e ? i : -1;
 	a->pending = -1; /* det som visas nu gäller, inte en start som ännu inte mappat */
+	if (a->remap_timer)
+		wl_event_source_timer_update(a->remap_timer, 0);
 	pk_bar_hide(&a->bar);
 	pk_wl_show(a->wl, e ? e->client : NULL);
 	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, e != NULL);
@@ -208,6 +210,7 @@ static void launch(struct pk_app_entry *e)
 	}
 	e->client = c;
 	pk_wl_set_landscape(a->wl, c, e->landscape);
+	pk_wl_set_mouse(a->wl, c, e->mouse);
 	if (e->audio && a->audio_sock)
 		release_audio(a->audio_sock);
 	pid_t pid = pk_launch(e->cmd, &a->user, sv[1]);
@@ -264,10 +267,25 @@ static void on_map(void *data, struct wl_client *c, bool mapped)
 		 * ingen annan app har tagit platsen: visa den. */
 		if (a->pending == i || (a->cur < 0 && pk_wl_shown(a->wl) == c))
 			pk_app_show(a, i);
+	} else if (a->cur == i && a->remap_timer) {
+		/* Kanske gör den bara om fönstret (ny toplevel): vänta innan Hem. */
+		wl_event_source_timer_update(a->remap_timer, a->remap_ms > 0 ? a->remap_ms : 1);
 	} else if (a->cur == i) {
 		pk_app_show(a, -1);
 	}
+	if (mapped && a->cur == i && a->remap_timer)
+		wl_event_source_timer_update(a->remap_timer, 0);
 	update_tile(e);
+}
+
+static int on_remap_timeout(void *data)
+{
+	struct pk_app *a = data;
+	if (a->cur >= 0 && !pk_wl_mapped(a->wl)) {
+		fprintf(stderr, "pekskal: %s har inget fönster efter %d ms, Hem\n", a->e[a->cur].name, a->remap_ms);
+		pk_app_show(a, -1);
+	}
+	return 0;
 }
 
 /* En klient som skalet inte startat blir en egen app (visas om inget annat visas); en klient som går släpps. */
@@ -335,6 +353,9 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->color = color;
 	e->landscape = d->landscape;
 	e->audio = d->audio;
+	e->mouse = d->mouse;
+	if (e->client)
+		pk_wl_set_mouse(a->wl, e->client, e->mouse);
 	if (same)
 		return;
 	pk_home_set_tile(h, i, e->name, e->color);
@@ -430,6 +451,9 @@ void pk_app_finish(struct pk_app *a)
 	}
 	if (!a->wl) /* main kom aldrig så långt som till pk_app_init */
 		return;
+	if (a->remap_timer)
+		wl_event_source_remove(a->remap_timer);
+	a->remap_timer = NULL;
 	pk_wl_set_map_cb(a->wl, NULL, NULL);
 	pk_wl_set_client_cb(a->wl, NULL, NULL);
 	pk_wl_set_commit_cb(a->wl, NULL, NULL);
@@ -469,7 +493,8 @@ static void on_commit(void *data, uint64_t t_us)
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log)
 {
 	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .pending = -1, .launch_ms = PK_APP_LAUNCH_MS,
-			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .audio_sock = PK_APP_AUDIO_SOCK };
+			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .remap_ms = PK_APP_REMAP_MS,
+			      .audio_sock = PK_APP_AUDIO_SOCK };
 	for (int i = 0; i < PK_APP_MAX; i++)
 		a->e[i].a = a;
 	struct pk_rect r = pk_ui_app_area(ui);
@@ -481,6 +506,7 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	pk_wl_configure(wl);
 	pk_kbd_set_on_key(&ui->kbd, on_key, a);
 	pk_home_set_on_app(&ui->home, on_app, a);
+	a->remap_timer = pk_wl_add_timer(wl, on_remap_timeout, a);
 	pk_wl_set_map_cb(wl, on_map, a);
 	pk_wl_set_client_cb(wl, on_client, a);
 	pk_wl_set_commit_cb(wl, on_commit, a);

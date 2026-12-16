@@ -1,8 +1,10 @@
 /*
  * Wayland-server i samma process för appytan (PK_SURF_APP). wl_compositor, wl_shm
- * (ARGB8888/XRGB8888), wl_output, xdg_wm_base med toplevels som alltid får appytans storlek,
+ * (ARGB8888/XRGB8888), wl_output, xdg_wm_base med toplevels som alltid får appytans storlek
+ * (MAXIMIZED, eller FULLSCREEN efter set_fullscreen),
  * wl_seat med wl_touch, wl_keyboard och wl_pointer (bara för klienter utan wl_touch: ett finger
- * blir vänster musknapp, med enter före och leave efter varje tryck), och zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
+ * blir vänster musknapp, med enter före och leave efter varje tryck; i musläge, pk_wl_set_mouse,
+ * klick, högerklick och drag), och zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
  *
  * Liggande läge per klient (pk_wl_set_landscape): visas en sådan klient blir appytan liggande i
  * pk_wl_set_landscape_area (bilden vrids 90° medurs i CPU vid kopian till skärmen, bara det
@@ -27,6 +29,11 @@
 #include "surface.h"
 #include "touch.h"
 
+/* Musläge: ett tryck som ligger still så här länge blir ett högerklick; ett som rör sig så här
+ * långt blir ett drag. */
+#define PK_WL_LONG_PRESS_MS 500
+#define PK_WL_SLOP_MM 3
+
 struct pk_wl;
 struct wl_client;
 
@@ -40,7 +47,8 @@ typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us);
 
 /*
  * Starta servern. Appytan i comp ska vara allokerad; dess storlek blir toplevelns.
- * w_mm x h_mm skickas i wl_output. NULL vid fel.
+ * w_mm x h_mm är panelens storlek; varje klient får en wl_output lika stor som sin appyta (liggande
+ * eller stående), med millimetrarna i samma proportion, och en ny när den ändras. NULL vid fel.
  */
 struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_mm, int h_mm);
 void pk_wl_destroy(struct pk_wl *wl);
@@ -106,6 +114,15 @@ void pk_wl_configure(struct pk_wl *wl);
 void pk_wl_set_landscape_area(struct pk_wl *wl, struct pk_rect r);
 /* Klienten c visas liggande (on) eller stående: ny configure, och visas den byts appytan. */
 void pk_wl_set_landscape(struct pk_wl *wl, struct wl_client *c, bool on);
+
+/*
+ * Klienten c i musläge (on, '|mus' i applistan) eller inte: i musläge annonseras ingen wl_touch
+ * (sätet skickar nya capabilities) och pek går till wl_pointer: ett kort tryck är ett
+ * vänsterklick där fingret gick ned, ett som ligger still PK_WL_LONG_PRESS_MS ett högerklick
+ * (direkt, fingret är fortfarande nere), och ett som rör sig PK_WL_SLOP_MM ett drag med vänster
+ * knapp nere. Enter och leave runt varje tryck som annars.
+ */
+void pk_wl_set_mouse(struct pk_wl *wl, struct wl_client *c, bool on);
 
 /*
  * Pek i skärmkoordinater. true = händelsen gick till klienten och skalet ska låta bli den.

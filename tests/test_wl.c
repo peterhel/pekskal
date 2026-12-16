@@ -327,10 +327,12 @@ static void test_client(void)
 		return;
 	pump(c, NULL);
 	CHECK(st.globals);
+	/* wl_output är appytan: 800x840, millimetrarna i samma proportion som skärmens. */
 	CHECK_EQ(st.out_w_mm, 107);
-	CHECK_EQ(st.out_h_mm, 172);
-	CHECK_EQ(st.mode_w, SCREEN_W);
-	CHECK_EQ(st.mode_h, SCREEN_H);
+	CHECK_EQ(st.out_h_mm, 172 * app_rect.h / SCREEN_H);
+	CHECK_EQ(st.mode_w, app_rect.w);
+	CHECK_EQ(st.mode_h, app_rect.h);
+	CHECK_EQ(st.out_done, 1);
 	CHECK(st.keymap_ok);
 	CHECK(st.keymap_size > 0);
 
@@ -979,6 +981,184 @@ static void test_pointer(void)
 	close_window(c);
 }
 
+/* set_fullscreen: configure med FULLSCREEN i stället för MAXIMIZED och appytans storlek (SDL slår
+ * annars av helskärmen igen); tillståndet står kvar när klienten döljs och visas; unset tillbaka. */
+static void test_fullscreen(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	struct wl_client *wc = last_client;
+	CHECK(st.maximized && !st.fullscreen);
+	int n = st.configures;
+	tc_fullscreen(c, true);
+	pump(c, NULL);
+	CHECK_EQ(st.configures, n + 1);
+	CHECK(st.fullscreen && !st.maximized && st.activated);
+	CHECK_EQ(st.cfg_w, app_rect.w);
+	CHECK_EQ(st.cfg_h, app_rect.h);
+	/* Igen: en configure till, fortfarande helskärm. */
+	tc_fullscreen(c, true);
+	pump(c, NULL);
+	CHECK_EQ(st.configures, n + 2);
+	CHECK(st.fullscreen);
+	pk_wl_show(S.wl, NULL);
+	pump(c, NULL);
+	CHECK(st.fullscreen && !st.activated);
+	pk_wl_show(S.wl, wc);
+	pump(c, NULL);
+	CHECK(st.fullscreen && st.activated);
+	tc_fullscreen(c, false);
+	pump(c, NULL);
+	CHECK(st.maximized && !st.fullscreen && st.activated);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
+/* Klientens pekarhändelser sedan n, som typ/id-par jämförda med want (id -2 = struntar i). */
+static bool ptr_seq(const struct tc_state *st, int n, const int *want, int nwant)
+{
+	if (st->ntouch - n != nwant / 2) {
+		fprintf(stderr, "  %d händelser, väntade %d:", st->ntouch - n, nwant / 2);
+		for (int i = n; i < st->ntouch; i++)
+			fprintf(stderr, " %d/%d", st->touch[i].type, st->touch[i].id);
+		fprintf(stderr, "\n");
+		return false;
+	}
+	for (int i = 0; i < nwant / 2; i++)
+		if (st->touch[n + i].type != want[2 * i] || (want[2 * i + 1] != -2 && st->touch[n + i].id != want[2 * i + 1]))
+			return false;
+	return true;
+}
+
+#define F TC_P_FRAME, -2
+#define PTR_SEQ(st, n, ...)                                                   \
+	do {                                                                    \
+		static const int w_[] = { __VA_ARGS__ };                        \
+		CHECK(ptr_seq(&(st), (n), w_, sizeof(w_) / sizeof(w_[0]))); \
+	} while (0)
+
+/* Musläge ('|mus'): ingen wl_touch i sätet; kort tryck = vänsterklick där fingret gick ned, långt
+ * (PK_WL_LONG_PRESS_MS, via händelsernas tid eller timern) = högerklick, drag (PK_WL_SLOP_MM) =
+ * vänster nere medan pekaren följer fingret. */
+static void test_mouse(void)
+{
+	struct tc_state st;
+	struct tc *c = connect_client_flags(&st, TC_POINTER);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	struct wl_client *wc = last_client;
+	pk_wl_set_mouse(S.wl, wc, true);
+	pump(c, NULL);
+	CHECK(st.seat_caps & WL_SEAT_CAPABILITY_POINTER);
+	CHECK(!(st.seat_caps & WL_SEAT_CAPABILITY_TOUCH));
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, app_rect.w, app_rect.h, 0xff0000ff, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	const int x0 = 100, y0 = app_rect.y + 100;
+	/* 3 mm på en 107 mm bred panel med 800 bildpunkter: 22 bildpunkter. */
+	const int slop = PK_WL_SLOP_MM * SCREEN_W / 107;
+
+	/* Kort tryck som darrar lite: vänsterklick i punkten där fingret gick ned. */
+	int n = st.ntouch = 0; /* TC_MAX_EV: räkna om från 0 för varje del */
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, x0, y0, 1000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + slop - 2, y0, 1100000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 1150000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_BUTTON, 1, F, TC_P_BUTTON, 0, F, TC_P_LEAVE, -1, F);
+	CHECK(st.touch[n].x == 100 && st.touch[n].y == 100);
+
+	/* Långt tryck (enligt händelsernas tid): högerklick, inget vänsterklick. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 2000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + 3, y0 + 3, 2000000 + PK_WL_LONG_PRESS_MS * 1000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us += 300000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_BUTTON, 3, F, TC_P_BUTTON, 2, F, TC_P_LEAVE, -1, F);
+
+	/* Långt tryck medan fingret ligger still: timern ger högerklicket innan fingret släpps. */
+	n = st.ntouch = 0;
+	uint64_t t0 = pk_now_us();
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, t0 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	while (st.ntouch < n + 6 && pk_now_us() - t0 < 2000000) {
+		tc_flush(c);
+		pk_loop_once(&S.loop, 20);
+		tc_read(c);
+	}
+	CHECK(pk_now_us() - t0 >= PK_WL_LONG_PRESS_MS * 1000ull);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_BUTTON, 3, F, TC_P_BUTTON, 2, F);
+	n = st.ntouch = 0;
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = pk_now_us();
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_LEAVE, -1, F);
+
+	/* Drag: inget under slop, sedan vänster ned (i punkten där fingret gick ned) och motion. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 3000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + 10, y0, 3050000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.x = x0 + 50;
+	ev.t_us = 3100000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.x = x0 + 60;
+	ev.t_us = 3900000; /* länge, men fingret har rört sig: inget högerklick */
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_BUTTON, 1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F, TC_P_BUTTON, 0,
+		F, TC_P_LEAVE, -1, F);
+	if (st.ntouch == n + 12)
+		CHECK(st.touch[n + 4].x == 150 && st.touch[n + 6].x == 160);
+
+	/* Utan musläge: sätet har wl_touch igen och klienten tar den. */
+	pk_wl_set_mouse(S.wl, wc, false);
+	pump(c, NULL);
+	CHECK(st.seat_caps & WL_SEAT_CAPABILITY_TOUCH);
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 4000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	CHECK_EQ(st.ntouch, n + 4);
+	CHECK_EQ(st.touch[n].type, TC_DOWN);
+
+	/* Musläge igen fast klienten har wl_touch: pek går ändå till pekaren. */
+	pk_wl_set_mouse(S.wl, wc, true);
+	pump(c, NULL);
+	CHECK(!(st.seat_caps & WL_SEAT_CAPABILITY_TOUCH));
+	n = st.ntouch = 0;
+	ev.type = PK_TOUCH_DOWN;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	/* Appen döljs mitt i trycket: bara leave, inget klick och ingen timer som slår till sedan. */
+	pk_wl_show(S.wl, NULL);
+	ev.type = PK_TOUCH_UP;
+	CHECK(!pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_LEAVE, -1, F);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
+#undef F
+
 /* Liggande klient: configure med bredd > höjd, bilden vriden medurs i den liggande appytan, pek
  * vridet tillbaka; en stående klient bredvid får sin egen storlek. */
 static void test_landscape(void)
@@ -992,8 +1172,17 @@ static void test_landscape(void)
 	if (!a)
 		return;
 	struct wl_client *wa = last_client;
+	pump(a, NULL);
+	CHECK_EQ(sa.mode_w, app_rect.w);
+	int done0 = sa.out_done;
 	pk_wl_set_landscape(S.wl, wa, true);
 	pump(a, NULL);
+	/* wl_output följer med: liggande appyta, millimetrarna vridna, ny done. */
+	CHECK_EQ(sa.mode_w, land.h);
+	CHECK_EQ(sa.mode_h, land.w);
+	CHECK_EQ(sa.out_w_mm, 172 * land.h / SCREEN_H);
+	CHECK_EQ(sa.out_h_mm, 107);
+	CHECK_EQ(sa.out_done, done0 + 1);
 	tc_make_toplevel(a);
 	pump(a, NULL);
 	CHECK_EQ(sa.cfg_w, land.h);
@@ -1037,6 +1226,9 @@ static void test_landscape(void)
 	pump(a, b);
 	CHECK_EQ(sb.cfg_w, app_rect.w);
 	CHECK_EQ(sb.cfg_h, app_rect.h);
+	CHECK_EQ(sb.mode_w, app_rect.w);
+	CHECK_EQ(sa.mode_w, land.h); /* den dolda liggande har kvar sin */
+	CHECK_EQ(sa.out_done, done0 + 1);
 	CHECK(!app->rot);
 	CHECK(pk_rect_contains(app->rect, app_rect) && pk_rect_contains(app_rect, app->rect));
 	CHECK(!sa.activated);
@@ -1066,6 +1258,9 @@ static void test_landscape(void)
 	CHECK(!app->rot);
 	CHECK_EQ(sa.cfg_w, app_rect.w);
 	CHECK_EQ(sa.cfg_h, app_rect.h);
+	CHECK_EQ(sa.mode_w, app_rect.w);
+	CHECK_EQ(sa.mode_h, app_rect.h);
+	CHECK_EQ(sa.out_done, done0 + 2);
 
 	tc_disconnect(b);
 	close_window(a);
@@ -1721,6 +1916,18 @@ static char *slurp(const char *path)
 	return buf;
 }
 
+/* Finns needle i filen (de första 64 kB)? */
+static bool file_has(const char *path, const char *needle)
+{
+	static char buf[65536];
+	FILE *f = fopen(path, "r");
+	size_t n = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+	buf[n] = 0;
+	if (f)
+		fclose(f);
+	return strstr(buf, needle) != NULL;
+}
+
 /* App-rutan startar appen när ingen klient finns: WAYLAND_SOCKET, inga ärvda fd:er, tom
  * signalmask, rätt användare; den visas när den mappar och skördas när den avslutas. */
 static void test_launch(void)
@@ -2328,6 +2535,69 @@ static void show_app(int i)
 }
 
 /*
+ * Den visade appen gör om sitt fönster (ScummVM: ny toplevel efter den gamla): den står kvar i
+ * remap_ms, och tryck under tiden går inte till hemmet under. Mappar den inte igen: Hem efter
+ * remap_ms. Går klienten: Hem direkt.
+ */
+static void test_app_remap(void)
+{
+	if (app_rig_open())
+		return;
+	CHECK_EQ(pk_app_set_command(&S.app, NULL, NULL), 0);
+	S.app.remap_ms = 300;
+	struct pk_rect area = pk_ui_app_area(&S.ui);
+	struct tc_state st;
+	struct tc *c = connect_client(&st);
+	pump(c, NULL);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, area.w, area.h, 0xff00ff00, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	CHECK_EQ(S.app.cur, 0);
+
+	/* Nytt fönster direkt efter det gamla: appen visas hela tiden, också efter remap_ms. */
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(S.comp.surf[PK_SURF_APP].visible && S.ui.home.app_shown);
+	tap_tile(0); /* under appytan: hemmets ruta får det inte */
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(S.app.e[0].closing, 0);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, area.w, area.h, 0xff0000ff, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	CHECK(pk_wl_mapped(S.wl));
+	uint64_t t0 = pk_now_us();
+	RUN_UNTIL(S.app.cur != 0, 2 * S.app.remap_ms);
+	CHECK(pk_now_us() - t0 >= 2000ull * S.app.remap_ms);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(screen_px(area.x + 20, area.y + 20), 0x0000ff);
+
+	/* Inget nytt fönster: Hem efter remap_ms, inte förr. */
+	tc_destroy_window(c);
+	t0 = pk_now_us();
+	pump(c, NULL);
+	CHECK_EQ(S.app.cur, 0);
+	RUN_UNTIL(S.app.cur != 0, 3 * S.app.remap_ms);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(pk_now_us() - t0 >= 1000ull * S.app.remap_ms);
+	CHECK(!S.ui.home.app_shown);
+
+	/* Klienten går medan den visas: Hem direkt. */
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, area.w, area.h, 0xff00ff00, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	show_app(0);
+	CHECK_EQ(S.app.cur, 0);
+	tc_disconnect(c);
+	pump(NULL, NULL);
+	CHECK_EQ(S.app.cur, -1);
+	app_rig_close();
+}
+
+/*
  * App i visas, helt: cur, textraden, läget (liggande: vriden appyta över hela skärmen, inget
  * tangentbord), bilden (det vita hörnet uppe till vänster i appens bild) och pek (vridet tillbaka
  * till appens koordinater).
@@ -2586,7 +2856,7 @@ static void test_orphan_process(void)
  * Applistan ändras medan skalet kör, i en egen katalog med bevakningen som i main: nya appar får
  * rutor, en borttagen app som kör står kvar som okänd tills den stängts, ändrade flaggor och
  * kommandon gäller (kommandot vid nästa start), och en oförändrad lista ritar inget. '+' efter
- * en app i reload_write: färg och kommando 112233, landscape och ljud.
+ * en app i reload_write: färg och kommando 112233, landscape, ljud och mus.
  */
 static char reload_conf[200], reload_cwd[256], reload_rep[3][160];
 
@@ -2596,7 +2866,7 @@ static void reload_write(const char *apps)
 	for (const char *p = apps; *p; p++) {
 		int i = *p == 'R' ? 0 : *p == 'G' ? 1 : 2;
 		const char *name[] = { "Röd", "Grön", "Blå" }, *col[] = { "ff0000", "00ff00", "0000ff" };
-		const char *extra = p[1] == '+' ? "|#112233|landscape|ljud" : "";
+		const char *extra = p[1] == '+' ? "|#112233|landscape|ljud|mus" : "";
 		snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s|exec %s/launch_client -c %s %s%s%s\n",
 			 name[i], reload_cwd, p[1] == '+' ? "112233" : col[i], reload_rep[i], p[1] == '+' ? " " : "", extra);
 		if (p[1] == '+')
@@ -2666,12 +2936,13 @@ static void test_apps_reload(void)
 	CHECK_EQ(S.app.cur, 1);
 	tap_at(area.x + 10, line.y + 5);
 
-	/* Flaggor ändras på Blå (som inte kör): färg, landscape, ljud. */
+	/* Flaggor ändras på Blå (som inte kör): färg, landscape, ljud, mus. */
 	reload_write("B+R");
 	reload(&w);
 	CHECK_EQ(S.app.e[0].color, 0x112233);
 	CHECK_EQ(h->tile[0].color, 0x112233);
-	CHECK(S.app.e[0].landscape && S.app.e[0].audio);
+	CHECK(S.app.e[0].landscape && S.app.e[0].audio && S.app.e[0].mouse);
+	CHECK(!S.app.e[2].mouse);
 	CHECK(S.app.e[1].unknown && S.app.e[1].pid == green);
 
 	/* Samma lista igen: inget ritas om. */
@@ -2697,8 +2968,13 @@ static void test_apps_reload(void)
 	CHECK(red > 0);
 	RUN_UNTIL(S.app.cur == 1, 3000);
 	tap_at(area.x + 10, line.y + 5);
+	CHECK(file_has(reload_rep[0], "caps 7\n")); /* pekare, tangentbord, pek */
 	reload_write("BR+");
 	reload(&w);
+	/* '|mus' gäller direkt för en app som kör: sätet utan wl_touch. */
+	CHECK(S.app.e[1].mouse);
+	RUN_UNTIL(file_has(reload_rep[0], "caps 3\n"), 2000);
+	CHECK(file_has(reload_rep[0], "caps 3\n"));
 	CHECK_EQ(S.app.e[1].pid, red);
 	CHECK(!S.app.e[1].unknown);
 	CHECK(strstr(S.app.e[1].cmd, "|") == NULL && strstr(S.app.e[1].cmd, "-c 112233"));
@@ -2754,6 +3030,8 @@ int main(void)
 	test_frames_on_destroyed_surface();
 	test_no_touch();
 	test_pointer();
+	test_fullscreen();
+	test_mouse();
 	test_landscape();
 	test_subsurface();
 	test_subsurface_review();
@@ -2769,6 +3047,7 @@ int main(void)
 	test_apps_audio();
 	test_apps_switch();
 	test_unknown_full();
+	test_app_remap();
 	test_orphan_process();
 	test_apps_reload();
 	test_listen_default();
