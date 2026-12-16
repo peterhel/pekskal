@@ -7,8 +7,10 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <drm_fourcc.h>
 #include <wayland-client.h>
 
+#include "linux-dmabuf-v1-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -39,6 +41,8 @@ struct tc {
 	struct xdg_surface *pxsurf;
 	struct xdg_popup *popup;
 	struct wl_buffer *last; /* senast ritade bufferten, NULL när den släppts */
+	struct zwp_linux_dmabuf_v1 *dmabuf;
+	struct tc_dmabuf pending; /* create: ritas när created kommer */
 };
 
 static void nop() {}
@@ -242,6 +246,69 @@ static const struct xdg_toplevel_listener top_listener = {
 	.wm_capabilities = nop,
 };
 
+/* ---- dmabuf ---- */
+
+static void dmabuf_modifier(void *d, struct zwp_linux_dmabuf_v1 *dm, uint32_t format, uint32_t hi, uint32_t lo)
+{
+	(void)dm, (void)format;
+	if (((uint64_t)hi << 32 | lo) == DRM_FORMAT_MOD_LINEAR)
+		((struct tc *)d)->st->dmabuf_modifiers++;
+}
+
+static const struct zwp_linux_dmabuf_v1_listener dmabuf_listener = { .format = nop, .modifier = dmabuf_modifier };
+
+static void fb_done(void *d, struct zwp_linux_dmabuf_feedback_v1 *fb)
+{
+	((struct tc *)d)->st->fb_done++;
+	zwp_linux_dmabuf_feedback_v1_destroy(fb);
+}
+
+static void fb_table(void *d, struct zwp_linux_dmabuf_feedback_v1 *fb, int32_t fd, uint32_t size)
+{
+	(void)fb;
+	struct tc_state *st = ((struct tc *)d)->st;
+	const struct {
+		uint32_t format, pad;
+		uint64_t modifier;
+	} *t = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+	st->fb_table_linear = 0;
+	st->fb_table_xrgb = false;
+	if (t != MAP_FAILED) {
+		for (uint32_t i = 0; i < size / sizeof(*t); i++) {
+			st->fb_table_linear += t[i].modifier == DRM_FORMAT_MOD_LINEAR;
+			st->fb_table_xrgb |= t[i].format == DRM_FORMAT_XRGB8888;
+		}
+		munmap((void *)t, size);
+	}
+	close(fd);
+}
+
+static void fb_main_device(void *d, struct zwp_linux_dmabuf_feedback_v1 *fb, struct wl_array *dev)
+{
+	(void)fb;
+	dev_t v;
+	if (dev->size == sizeof(v)) {
+		memcpy(&v, dev->data, sizeof(v));
+		((struct tc *)d)->st->fb_main_dev = v;
+	}
+}
+
+static void fb_tranche_formats(void *d, struct zwp_linux_dmabuf_feedback_v1 *fb, struct wl_array *idx)
+{
+	(void)fb;
+	((struct tc *)d)->st->fb_formats = idx->size / sizeof(uint16_t);
+}
+
+static const struct zwp_linux_dmabuf_feedback_v1_listener fb_listener = {
+	.done = fb_done,
+	.format_table = fb_table,
+	.main_device = fb_main_device,
+	.tranche_done = nop,
+	.tranche_target_device = nop,
+	.tranche_formats = fb_tranche_formats,
+	.tranche_flags = nop,
+};
+
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t version)
 {
 	struct tc *c = d;
@@ -264,6 +331,11 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 	} else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name)) {
 		c->decoman = wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
 		c->st->decoration_manager = true;
+	} else if (!strcmp(iface, zwp_linux_dmabuf_v1_interface.name)) {
+		int v = c->flags & TC_DMABUF_V3 ? 3 : 4;
+		c->st->dmabuf_version = (int)version < v ? (int)version : v;
+		c->dmabuf = wl_registry_bind(r, name, &zwp_linux_dmabuf_v1_interface, c->st->dmabuf_version);
+		zwp_linux_dmabuf_v1_add_listener(c->dmabuf, &dmabuf_listener, c);
 	} else if (!strcmp(iface, wl_output_interface.name)) {
 		c->out = wl_registry_bind(r, name, &wl_output_interface, 3);
 		wl_output_add_listener(c->out, &out_listener, c);
@@ -575,4 +647,88 @@ int tc_read(struct tc *c)
 int tc_error(struct tc *c)
 {
 	return wl_display_get_error(c->dpy);
+}
+
+void tc_dmabuf_feedback(struct tc *c, bool surface)
+{
+	struct zwp_linux_dmabuf_feedback_v1 *fb =
+		surface ? zwp_linux_dmabuf_v1_get_surface_feedback(c->dmabuf, c->win[c->cur].surf)
+			: zwp_linux_dmabuf_v1_get_default_feedback(c->dmabuf);
+	zwp_linux_dmabuf_feedback_v1_add_listener(fb, &fb_listener, c);
+}
+
+static void dmabuf_attach(struct tc *c, struct wl_buffer *b, const struct tc_dmabuf *d)
+{
+	wl_buffer_add_listener(b, &buf_listener, c);
+	c->last = b;
+	struct wl_surface *surf = d->sub ? c->sub_surf : c->win[c->cur].surf;
+	wl_surface_attach(surf, b, 0, 0);
+	if (d->dw)
+		wl_surface_damage_buffer(surf, d->dx, d->dy, d->dw, d->dh);
+	else
+		wl_surface_damage_buffer(surf, 0, 0, d->w, d->h);
+	wl_callback_add_listener(wl_surface_frame(surf), &frame_listener, c);
+	wl_surface_commit(surf);
+}
+
+static void params_created(void *d, struct zwp_linux_buffer_params_v1 *p, struct wl_buffer *b)
+{
+	struct tc *c = d;
+	c->st->dmabuf_created++;
+	zwp_linux_buffer_params_v1_destroy(p);
+	dmabuf_attach(c, b, &c->pending);
+}
+
+static void params_failed(void *d, struct zwp_linux_buffer_params_v1 *p)
+{
+	((struct tc *)d)->st->dmabuf_failed++;
+	zwp_linux_buffer_params_v1_destroy(p);
+}
+
+static const struct zwp_linux_buffer_params_v1_listener params_listener = {
+	.created = params_created,
+	.failed = params_failed,
+};
+
+void tc_dmabuf_draw(struct tc *c, const struct tc_dmabuf *d)
+{
+	long stride = d->stride ? d->stride : (long)d->w * 4;
+	long need = d->offset + stride * d->h, size = d->size ? d->size : need;
+	int fd = memfd_create("tc-dmabuf", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, size))
+		abort();
+	uint8_t *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (m == MAP_FAILED)
+		abort();
+	for (int y = 0; y < d->h; y++)
+		for (int x = 0; x < d->w; x++)
+			if (d->offset + y * stride + (x + 1) * 4 <= size)
+				memcpy(m + d->offset + y * stride + x * 4, &d->argb, 4); /* stride kan vara udda */
+	munmap(m, size);
+	struct zwp_linux_buffer_params_v1 *p = zwp_linux_dmabuf_v1_create_params(c->dmabuf);
+	zwp_linux_buffer_params_v1_add(p, fd, d->plane, d->offset, stride, d->modifier >> 32,
+				       d->modifier & 0xffffffff);
+	if (d->extra_plane)
+		zwp_linux_buffer_params_v1_add(p, fd, d->extra_plane - 1, d->offset, stride, d->modifier >> 32,
+					       d->modifier & 0xffffffff);
+	close(fd);
+	uint32_t format = d->format ? d->format : DRM_FORMAT_XRGB8888;
+	if (d->immed) {
+		struct wl_buffer *b = zwp_linux_buffer_params_v1_create_immed(p, d->w, d->h, format, d->flags);
+		zwp_linux_buffer_params_v1_destroy(p);
+		dmabuf_attach(c, b, d);
+	} else {
+		c->pending = *d;
+		zwp_linux_buffer_params_v1_add_listener(p, &params_listener, c);
+		zwp_linux_buffer_params_v1_create(p, d->w, d->h, format, d->flags);
+	}
+}
+
+uint32_t tc_protocol_error(struct tc *c, const char **iface)
+{
+	const struct wl_interface *i = NULL;
+	uint32_t id;
+	uint32_t code = wl_display_get_protocol_error(c->dpy, &i, &id);
+	*iface = i ? i->name : NULL;
+	return code;
 }

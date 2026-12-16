@@ -10,13 +10,16 @@
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <linux/input-event-codes.h>
 #include <linux/ioprio.h>
 
+#include <drm_fourcc.h>
 #include <wayland-server-core.h>
 
 #include "applist.h"
@@ -30,6 +33,8 @@
 #include "wl_keymap.h"
 #include "ui_shell.h"
 #include "wl_app.h"
+#include "wl_dmabuf.h"
+#include "linux-dmabuf-v1-server-protocol.h"
 #include "wl_server.h"
 
 static int failed, checks;
@@ -66,6 +71,7 @@ static struct srv {
 	struct pk_comp comp;
 	struct pk_loop loop;
 	struct pk_wl *wl;
+	struct pk_dmabuf_ctx *dma;
 	int flips, maps, unmaps;
 	/* Bara i test_integration: */
 	struct pk_ui ui;
@@ -141,6 +147,40 @@ static long rss_kb(void)
 	return status_kb("VmRSS");
 }
 
+/* ---- dmabuf ---- */
+
+/* Servers synk runt kopian: ordningen räknas, och fill skrivs i bufferten vid START (som om GPU:n
+ * blev klar först då), så att det syns att läsningen sker efter START. */
+static struct {
+	int starts, ends;
+	bool open, bad_order;
+	uint32_t fill;
+} SY;
+
+static int test_sync(void *data, int fd, bool start)
+{
+	(void)data;
+	if (start) {
+		SY.bad_order |= SY.open;
+		SY.open = true;
+		SY.starts++;
+		off_t n = lseek(fd, 0, SEEK_END);
+		uint32_t *m = SY.fill && n > 0 ? mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+		if (m != MAP_FAILED) {
+			for (off_t i = 0; i < n / 4; i++)
+				m[i] = SY.fill;
+			munmap(m, n);
+		}
+	} else {
+		SY.bad_order |= !SY.open;
+		SY.open = false;
+		SY.ends++;
+	}
+	return 0;
+}
+
+#define TEST_RENDER_DEV makedev(226, 128)
+
 static char rundir[64];
 
 static void srv_start(void)
@@ -158,6 +198,9 @@ static void srv_start(void)
 	if (!S.wl)
 		return;
 	pk_wl_set_map_cb(S.wl, srv_map, NULL);
+	S.dma = pk_wl_enable_dmabuf(S.wl, TEST_RENDER_DEV);
+	if (S.dma)
+		pk_dmabuf_set_sync(S.dma, test_sync, NULL);
 	pk_loop_init(&S.loop);
 	pk_loop_set_prepare(&S.loop, srv_prepare, NULL);
 	pk_loop_add(&S.loop, pk_wl_fd(S.wl), srv_wl, NULL);
@@ -944,6 +987,225 @@ static void test_subsurface_review(void)
 	close_window(c);
 }
 
+
+/* Globalen, feedback (v4) och modifier-händelserna (v3); bilder via create_immed och create
+ * hamnar i appytan med release och frame; delskador, ABGR, offset/stride, dold klient och
+ * underyta fungerar som för shm. */
+static void test_dmabuf(void)
+{
+	CHECK(S.dma != NULL);
+	struct tc_state st;
+	struct tc *c = S.dma ? open_window(&st, 0, 0xff0000ff) : NULL;
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	int y0 = app_rect.y, W = app_rect.w, H = app_rect.h;
+	CHECK_EQ(st.dmabuf_version, 4);
+	CHECK_EQ(st.dmabuf_modifiers, 0);
+	tc_dmabuf_feedback(c, false);
+	pump(c, NULL);
+	CHECK_EQ(st.fb_done, 1);
+	CHECK_EQ(st.fb_main_dev, TEST_RENDER_DEV);
+	CHECK_EQ(st.fb_formats, 4);
+	CHECK_EQ(st.fb_table_linear, 4);
+	CHECK(st.fb_table_xrgb);
+	tc_dmabuf_feedback(c, true);
+	pump(c, NULL);
+	CHECK_EQ(st.fb_done, 2);
+	CHECK_EQ(st.fb_formats, 4);
+
+	/* create_immed: hela bilden, synk runt kopian, release och frame som shm. */
+	memset(&SY, 0, sizeof(SY));
+	int rel = st.releases, fr = st.frames_done;
+	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff112233, .immed = true });
+	pump(c, NULL);
+	CHECK_EQ(tc_error(c), 0);
+	CHECK_EQ(screen_px(10, y0 + 10), 0x112233);
+	CHECK_EQ(screen_px(W - 1, kbd_rect.y - 1), 0x112233); /* tangentbordet ligger över resten */
+	CHECK_EQ(st.releases, rel + 1);
+	CHECK_EQ(st.frames_done, fr + 1);
+	CHECK_EQ(SY.starts, 1);
+	CHECK_EQ(SY.ends, 1);
+	CHECK(!SY.bad_order && !SY.open);
+
+	/* create (created-händelsen), bara det skadade kopieras. */
+	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff445566, .dx = 100, .dy = 100, .dw = 20, .dh = 10 });
+	pump(c, NULL);
+	CHECK_EQ(st.dmabuf_created, 1);
+	CHECK_EQ(st.dmabuf_failed, 0);
+	CHECK_EQ(screen_px(100, y0 + 100), 0x445566);
+	CHECK_EQ(screen_px(119, y0 + 109), 0x445566);
+	CHECK_EQ(screen_px(120, y0 + 100), 0x112233);
+	CHECK_EQ(st.releases, rel + 2);
+
+	/* ABGR: R och B byter plats; offset och stride med utfyllnad. */
+	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff332211, .format = DRM_FORMAT_ABGR8888,
+					       .immed = true });
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y0 + 10), 0x112233);
+	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff778899, .stride = W * 4 + 64,
+					       .offset = 4096, .immed = true });
+	pump(c, NULL);
+	CHECK_EQ(screen_px(0, y0), 0x778899);
+	CHECK_EQ(screen_px(W - 1, kbd_rect.y - 1), 0x778899);
+
+	/* Läsningen sker efter START: det synken skrev syns, inte det klienten skrev. */
+	SY.fill = 0xffabcdef;
+	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff000000, .immed = true });
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y0 + 10), 0xabcdef);
+	SY.fill = 0;
+
+	/* Flaggor vi inte kan (y_invert) via create: failed, klienten lever. */
+	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .flags = 1 });
+	pump(c, NULL);
+	CHECK_EQ(st.dmabuf_failed, 1);
+	CHECK_EQ(tc_error(c), 0);
+
+	/* Underyta med dmabuf. */
+	tc_sub_create(c);
+	tc_sub_position(c, 10, 10);
+	tc_commit(c);
+	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = 50, .h = 40, .argb = 0xffff0000, .immed = true, .sub = true });
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y0 + 10), 0xff0000);
+	CHECK_EQ(screen_px(59, y0 + 49), 0xff0000);
+	CHECK_EQ(screen_px(60, y0 + 10), 0xabcdef);
+	tc_sub_destroy(c);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y0 + 10), 0xabcdef);
+
+	/* Dold klient: bufferten hålls osläppt och läses inte förrän klienten visas. */
+	struct wl_client *wa = last_client;
+	struct tc_state sb;
+	struct tc *b = open_window(&sb, 0, 0xff00ff00);
+	CHECK(b != NULL);
+	if (b) {
+		pump(c, b);
+		CHECK_EQ(APP_PX(), 0x00ff00);
+		rel = st.releases;
+		int starts = SY.starts;
+		tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff123456, .immed = true });
+		pump(c, b);
+		CHECK_EQ(APP_PX(), 0x00ff00);
+		CHECK_EQ(st.releases, rel);
+		CHECK_EQ(SY.starts, starts);
+		pk_wl_show(S.wl, wa);
+		pump(c, b);
+		CHECK_EQ(APP_PX(), 0x123456);
+		CHECK_EQ(st.releases, rel + 1);
+		CHECK_EQ(SY.starts, starts + 1);
+		close_window(b);
+	}
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+
+	/* Version 3: formaten som modifier-händelser, ingen feedback. */
+	c = open_window(&st, TC_DMABUF_V3, 0xff0000ff);
+	CHECK(c != NULL);
+	if (c) {
+		CHECK_EQ(st.dmabuf_version, 3);
+		CHECK_EQ(st.dmabuf_modifiers, 4);
+		tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff010203, .immed = true });
+		pump(c, NULL);
+		CHECK_EQ(screen_px(10, y0 + 10), 0x010203);
+		CHECK_EQ(tc_error(c), 0);
+		close_window(c);
+	}
+}
+
+/* En ny klient med fönster ritar d och ska få protokollfelet code på buffer_params. */
+static void expect_dmabuf_error(int line, int flags, struct tc_dmabuf d, uint32_t code)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, flags, 0xff0000ff);
+	checks++;
+	if (!c) {
+		failed++;
+		return;
+	}
+	tc_dmabuf_draw(c, &d);
+	pump(c, NULL);
+	const char *iface;
+	uint32_t got = tc_protocol_error(c, &iface);
+	/* Efter create_immed har klienten (som Mesa) redan förstört sin params: felet kommer på ett
+	 * förstört objekt och gränssnittet syns inte. */
+	bool iface_ok = iface ? !strcmp(iface, "zwp_linux_buffer_params_v1") : d.immed;
+	if (!iface_ok || got != code || !tc_error(c)) {
+		failed++;
+		fprintf(stderr, "%s:%d: FEL: dmabuf-fel %s %u, väntade %u\n", __FILE__, line, iface ? iface : "inget",
+			got, code);
+	}
+	close_window(c);
+}
+
+#define EXPECT_DMABUF_ERROR(flags, code, ...) \
+	expect_dmabuf_error(__LINE__, flags, (struct tc_dmabuf){ .w = 64, .h = 32, __VA_ARGS__ }, code)
+
+static void test_dmabuf_errors(void)
+{
+	/* Fel stride, fel format, fel modifier (v4 vid add, v3 vid create), för liten fd. */
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_OUT_OF_BOUNDS, .stride = 63 * 4, .immed = true);
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_OUT_OF_BOUNDS, .stride = 64 * 4 + 2);
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT, .format = DRM_FORMAT_RGB565);
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT, .format = DRM_FORMAT_NV12,
+			    .immed = true);
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT, .modifier = I915_FORMAT_MOD_X_TILED);
+	EXPECT_DMABUF_ERROR(TC_DMABUF_V3, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT,
+			    .modifier = I915_FORMAT_MOD_X_TILED);
+	EXPECT_DMABUF_ERROR(TC_DMABUF_V3, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT,
+			    .modifier = DRM_FORMAT_MOD_INVALID, .immed = true);
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_OUT_OF_BOUNDS, .size = 64 * 4 * 31, .immed = true);
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_OUT_OF_BOUNDS, .offset = 4096, .size = 64 * 4 * 32);
+	/* Storlek och plan. */
+	expect_dmabuf_error(__LINE__, 0, (struct tc_dmabuf){ .w = 0, .h = 32, .size = 4096 },
+			    ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_DIMENSIONS);
+	expect_dmabuf_error(__LINE__, 0, (struct tc_dmabuf){ .w = 64, .h = -1, .size = 4096, .immed = true },
+			    ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_DIMENSIONS);
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_PLANE_IDX, .plane = 4);
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_PLANE_SET, .extra_plane = 1);
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INCOMPLETE, .extra_plane = 2);
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INCOMPLETE, .plane = 1);
+	/* Import som inte går (y_invert) via create_immed: invalid_wl_buffer. */
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_WL_BUFFER, .flags = 1, .immed = true);
+	/* Servern lever och tar nya klienter efter alla fel. */
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (c) {
+		CHECK_EQ(APP_PX(), 0x0000ff);
+		close_window(c);
+	}
+}
+
+/* Kopieringstiden per 800x893-bild (på värden: vanligt minne, inte WC som på plattan) och
+ * mätraden som --verbose ger. */
+static void test_dmabuf_copy_time(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	char *log = NULL;
+	size_t len = 0;
+	FILE *f = open_memstream(&log, &len);
+	pk_dmabuf_set_log(S.dma, f);
+	for (int i = 0; i < PK_DMABUF_STATS; i++) {
+		tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = 800, .h = 893, .argb = 0xff000000 | i, .immed = true });
+		pump(c, NULL);
+	}
+	pk_dmabuf_set_log(S.dma, NULL);
+	fclose(f);
+	CHECK(log && strstr(log, "dmabuf: kopia snitt"));
+	CHECK(log && strstr(log, "snitt 714400 px"));
+	if (log)
+		printf("värden, 800x893: %s", log);
+	free(log);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
 /* Utan XDG_RUNTIME_DIR och utan begärd socket: ingen socket, inget fel; med begärd socket: fel. */
 static void test_listen_default(void)
 {
@@ -1644,6 +1906,9 @@ int main(void)
 	test_subsurface();
 	test_subsurface_review();
 	test_multi();
+	test_dmabuf();
+	test_dmabuf_errors();
+	test_dmabuf_copy_time();
 	srv_stop();
 	test_integration();
 	test_launch();
