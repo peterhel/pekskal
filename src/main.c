@@ -26,6 +26,7 @@
 #include "display.h"
 #include "logbuf.h"
 #include "loop.h"
+#include "metakey.h"
 #include "mm.h"
 #include "power.h"
 #include "prio.h"
@@ -58,11 +59,14 @@ struct shell {
 	struct pk_volume vol;
 	int keys_fd, jack_fd; /* volymknapparna och hörlursuttaget, -1 = inga */
 	bool keys_dropped, jack_dropped; /* SYN_DROPPED: vänta på SYN_REPORT */
-	int vfd;              /* knapparnas timer: volymens upprepning, listen göms, strömknappens långa tryck */
+	int vfd;              /* knapparnas timer: volymens upprepning, listen göms, strömknappens långa
+			       * tryck, raden över en liggande app göms */
 	uint64_t vol_armed;   /* vfd:s tid, 0 = inte armerad */
 	struct pk_power power;
 	int power_fd;         /* strömknappen (tagen från logind), -1 = ingen */
 	bool power_dropped;
+	int meta_fd;          /* Windows-knappen utanför pekskärmen (tagen), -1 = ingen */
+	bool meta_dropped;
 	/* stderr och tidsloggen (--log) går via minnet; skrivs när loopen är ledig. */
 	struct pk_logbuf errb, fileb;
 	bool verbose;
@@ -157,14 +161,20 @@ static void on_vol_timer(void *data, int fd, short revents)
 		s->vol_armed = 0;
 		pk_volume_tick(&s->vol, pk_now_us());
 		pk_power_tick(&s->power, pk_now_us());
+		pk_app_tick(&s->app, pk_now_us());
 	}
 }
 
-/* Volymens och strömknappens nästa tid på vfd; inget som väntar = ingen timer, så skalet sover. */
+static uint64_t earliest(uint64_t a, uint64_t b)
+{
+	return !a ? b : !b || a < b ? a : b;
+}
+
+/* Volymens, strömknappens och radens nästa tid på vfd; inget som väntar = ingen timer, så skalet sover. */
 static void arm_vol_timer(struct shell *s)
 {
-	uint64_t v = pk_volume_deadline(&s->vol), p = pk_power_deadline(&s->power);
-	uint64_t d = !v ? p : !p || v < p ? v : p;
+	uint64_t d = earliest(earliest(pk_volume_deadline(&s->vol), pk_power_deadline(&s->power)),
+			      pk_app_deadline(&s->app));
 	if (s->vfd < 0 || d == s->vol_armed)
 		return;
 	struct itimerspec it = { .it_value = { d / 1000000, d % 1000000 * 1000 } };
@@ -309,6 +319,33 @@ static void on_power_input(void *data, int fd, short revents)
 		close(fd);
 		s->power_fd = -1;
 		pk_powerkey_release(&s->power.key);
+	}
+}
+
+/* Windows-knappen (egen enhet eller pekskärmens hemknapp): raden eller Hem. Skärmen av: inget. */
+static void on_meta(void *data)
+{
+	struct shell *s = data;
+	s->last_input = pk_now_us();
+	if (pk_power_screen_on(&s->power))
+		pk_app_meta(&s->app, pk_now_us());
+}
+
+static void on_touch_key(void *data, unsigned code, int value, uint64_t t_us)
+{
+	(void)code, (void)t_us;
+	if (value == 1)
+		on_meta(data);
+}
+
+static void on_meta_input(void *data, int fd, short revents)
+{
+	struct shell *s = data;
+	if (pk_metakey_read(fd, &s->meta_dropped, on_meta, s) < 0 || (revents & (POLLHUP | POLLERR))) {
+		fprintf(stderr, "pekskal: Windows-knappen försvann\n");
+		pk_loop_remove(&s->loop, fd);
+		close(fd);
+		s->meta_fd = -1;
 	}
 }
 
@@ -567,7 +604,7 @@ int main(int argc, char **argv)
 	static struct shell s;
 	s.touch.fd = -1;
 	s.tfd = -1;
-	s.vfd = s.keys_fd = s.jack_fd = s.power_fd = -1;
+	s.vfd = s.keys_fd = s.jack_fd = s.power_fd = s.meta_fd = -1;
 	s.vol.mx.fd = -1;
 	s.aw.fd = -1;
 	s.verbose = verbose;
@@ -672,6 +709,11 @@ int main(int argc, char **argv)
 		int skip[] = { s.touch.fd, s.keys_fd };
 		s.power_fd = pk_power_open_input(power, skip, 2, stderr);
 	}
+	/* Windows-knappen: pekskärmens hemknapp i dess ström, och en egen enhet om det finns en. */
+	s.touch.key_cb = on_touch_key;
+	s.touch.key_data = &s;
+	int meta_skip[] = { s.touch.fd, s.keys_fd, s.jack_fd, s.power_fd };
+	s.meta_fd = pk_metakey_open(NULL, meta_skip, 4, stderr);
 	static struct pk_applist apps_list;
 	s.apps = apps;
 	s.app_cmd = app_cmd;
@@ -700,6 +742,8 @@ int main(int argc, char **argv)
 		pk_loop_add(&s.loop, s.jack_fd, on_vol_input, &s);
 	if (s.power_fd >= 0)
 		pk_loop_add(&s.loop, s.power_fd, on_power_input, &s);
+	if (s.meta_fd >= 0)
+		pk_loop_add(&s.loop, s.meta_fd, on_meta_input, &s);
 	watch_apps(&s);
 	/* Utan kontrollsocket går skalet som vanligt. */
 	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {
@@ -721,6 +765,8 @@ out:
 		close(s.jack_fd);
 	if (s.power_fd >= 0)
 		close(s.power_fd); /* släpper greppet: logind får knappen igen */
+	if (s.meta_fd >= 0)
+		close(s.meta_fd);
 	if (s.vfd >= 0)
 		close(s.vfd);
 	pk_app_finish(&s.app);
