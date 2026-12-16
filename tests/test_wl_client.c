@@ -33,8 +33,8 @@ struct tc {
 	struct wl_subcompositor *subcomp;
 	struct wl_data_device_manager *ddm;
 	struct zxdg_decoration_manager_v1 *decoman;
-	struct wl_surface *sub_surf;
-	struct wl_subsurface *sub;
+	struct wl_surface *sub_surf, *sub2_surf;
+	struct wl_subsurface *sub, *sub2;
 	struct wl_surface *psurf;
 	struct xdg_surface *pxsurf;
 	struct xdg_popup *popup;
@@ -419,12 +419,18 @@ static void deco_configure(void *d, struct zxdg_toplevel_decoration_v1 *deco, ui
 
 static const struct zxdg_toplevel_decoration_v1_listener deco_listener = { .configure = deco_configure };
 
-void tc_decorate(struct tc *c)
+void tc_decorate_mode(struct tc *c, bool set_mode)
 {
 	struct zxdg_toplevel_decoration_v1 *deco =
 		zxdg_decoration_manager_v1_get_toplevel_decoration(c->decoman, c->win[c->cur].top);
 	zxdg_toplevel_decoration_v1_add_listener(deco, &deco_listener, c);
-	zxdg_toplevel_decoration_v1_set_mode(deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+	if (set_mode)
+		zxdg_toplevel_decoration_v1_set_mode(deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+
+void tc_decorate(struct tc *c)
+{
+	tc_decorate_mode(c, true);
 }
 
 void tc_use_clipboard(struct tc *c)
@@ -449,12 +455,17 @@ void tc_sub_position(struct tc *c, int x, int y)
 	wl_subsurface_set_position(c->sub, x, y);
 }
 
-void tc_sub_draw(struct tc *c, int w, int h, uint32_t argb)
+void tc_sub_draw_part(struct tc *c, int w, int h, uint32_t argb, int x, int y, int dw, int dh)
 {
 	struct wl_surface *save = c->win[c->cur].surf;
 	c->win[c->cur].surf = c->sub_surf;
-	tc_draw(c, w, h, argb, 0, 0, w, h);
+	tc_draw(c, w, h, argb, x, y, dw, dh);
 	c->win[c->cur].surf = save;
+}
+
+void tc_sub_draw(struct tc *c, int w, int h, uint32_t argb)
+{
+	tc_sub_draw_part(c, w, h, argb, 0, 0, w, h);
 }
 
 void tc_sub_place(struct tc *c, bool above_parent)
@@ -463,6 +474,28 @@ void tc_sub_place(struct tc *c, bool above_parent)
 		wl_subsurface_place_above(c->sub, c->win[c->cur].surf);
 	else
 		wl_subsurface_place_below(c->sub, c->win[c->cur].surf);
+}
+
+void tc_sub_attach_null(struct tc *c)
+{
+	wl_surface_attach(c->sub_surf, NULL, 0, 0);
+	wl_surface_commit(c->sub_surf);
+}
+
+void tc_sub2_create(struct tc *c, int x, int y, int w, int h, uint32_t argb)
+{
+	c->sub2_surf = wl_compositor_create_surface(c->comp);
+	c->sub2 = wl_subcompositor_get_subsurface(c->subcomp, c->sub2_surf, c->sub_surf);
+	wl_subsurface_set_position(c->sub2, x, y);
+	struct wl_surface *save = c->win[c->cur].surf;
+	c->win[c->cur].surf = c->sub2_surf;
+	tc_draw(c, w, h, argb, 0, 0, w, h);
+	c->win[c->cur].surf = save;
+}
+
+void tc_sub_get_xdg_surface(struct tc *c)
+{
+	xdg_wm_base_get_xdg_surface(c->wm, c->sub_surf);
 }
 
 void tc_sub_destroy(struct tc *c)

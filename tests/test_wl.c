@@ -749,6 +749,76 @@ static void test_subsurface(void)
 	close_window(c);
 }
 
+static long damage_area(void)
+{
+	long n = 0;
+	for (int i = 0; i < S.comp.cur.n; i++)
+		n += (long)S.comp.cur.r[i].w * S.comp.cur.r[i].h;
+	return n;
+}
+
+/* Granskning av underytorna (261216-1101-3dk), ett test per punkt. */
+static void test_subsurface_review(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	int y = app_rect.y;
+
+	/* 1: barn till en avkartad underyta syns inte. */
+	tc_sub_create(c);
+	tc_sub_position(c, 10, 10);
+	tc_commit(c);
+	tc_sub_draw(c, 50, 50, 0xffff0000);
+	pump(c, NULL);
+	tc_sub2_create(c, 100, 0, 20, 20, 0xff00ff00); /* på (110, 10), utanför föräldern */
+	tc_sub_draw(c, 50, 50, 0xffff0000);              /* positionen gäller vid förälderns commit */
+	pump(c, NULL);
+	CHECK_EQ(screen_px(115, y + 15), 0x00ff00);
+	tc_sub_attach_null(c);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(20, y + 20), 0x0000ff);
+	CHECK_EQ(screen_px(115, y + 15), 0x0000ff);
+
+	/* 5: en commit med liten skada på en underyta vars barn ligger utanför den ritar bara om
+	 * det skadade, inte hela trädet två gånger. */
+	tc_sub_draw(c, 50, 50, 0xffff0000);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(115, y + 15), 0x00ff00);
+	tc_sub_draw_part(c, 50, 50, 0xffff0000, 20, 20, 4, 4);
+	tc_flush(c);
+	for (int i = 0; i < 3 && !pk_comp_has_damage(&S.comp); i++) {
+		usleep(1000);
+		pk_wl_dispatch(S.wl);
+	}
+	CHECK(pk_comp_has_damage(&S.comp));
+	CHECK(damage_area() <= 16);
+	pump(c, NULL);
+
+	/* 4: position nära INT32_MAX/MIN: klampas (UBSan tyst), underytan syns inte i appytan. */
+	tc_sub_position(c, 2147483647, -2147483647 - 1);
+	tc_commit(c);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(20, y + 20), 0x0000ff);
+	CHECK_EQ(tc_error(c), 0);
+
+	/* 2: dekoration som begärs efter första configure följs av en xdg_surface.configure. */
+	int cfg = st.configures;
+	tc_decorate_mode(c, false);
+	pump(c, NULL);
+	CHECK_EQ(st.deco_mode, 2);
+	CHECK(st.configures >= cfg + 1);
+	CHECK_EQ(tc_error(c), 0);
+
+	/* 3: en underyta kan inte också bli xdg_surface. */
+	tc_sub_get_xdg_surface(c);
+	pump(c, NULL);
+	CHECK(tc_error(c) != 0);
+	close_window(c);
+}
+
 /* WAYLAND_DISPLAY-vägen: en riktig socket i XDG_RUNTIME_DIR, om miljön tillåter det. */
 static void test_socket(void)
 {
@@ -1106,6 +1176,7 @@ int main(void)
 	test_frames_on_destroyed_surface();
 	test_no_touch();
 	test_subsurface();
+	test_subsurface_review();
 	srv_stop();
 	test_integration();
 	test_launch();

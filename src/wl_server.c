@@ -175,9 +175,10 @@ static struct pk_rect grow(struct pk_rect a, struct pk_rect b)
 /* Allt ytan och dess underytor täcker, med ytan i (ox, oy). */
 static struct pk_rect tree_extent(const struct surf *s, int ox, int oy)
 {
-	struct pk_rect r = { 0, 0, 0, 0 };
-	if (s->has_content)
-		r = (struct pk_rect){ ox, oy, s->px.w, s->px.h };
+	/* En yta utan bild är avkartad, och då är hela dess träd det. */
+	if (!s->has_content)
+		return (struct pk_rect){ 0, 0, 0, 0 };
+	struct pk_rect r = { ox, oy, s->px.w, s->px.h };
 	const struct surf *c;
 	wl_list_for_each(c, &s->below, sublink)
 		r = grow(r, tree_extent(c, ox + c->x, oy + c->y));
@@ -195,14 +196,14 @@ static struct pk_rect extent(const struct surf *s)
 
 static void draw_tree(struct pk_fb *dst, struct surf *s, int ox, int oy, struct pk_rect clip)
 {
+	if (!s->has_content) /* avkartad: barnen syns inte heller */
+		return;
 	struct surf *c;
 	wl_list_for_each(c, &s->below, sublink)
 		draw_tree(dst, c, ox + c->x, oy + c->y, clip);
-	if (s->has_content) {
-		struct pk_rect r = pk_rect_intersect((struct pk_rect){ ox, oy, s->px.w, s->px.h }, clip);
-		if (!pk_rect_empty(r))
-			pk_fb_blit(dst, r.x, r.y, &s->px, (struct pk_rect){ r.x - ox, r.y - oy, r.w, r.h });
-	}
+	struct pk_rect r = pk_rect_intersect((struct pk_rect){ ox, oy, s->px.w, s->px.h }, clip);
+	if (!pk_rect_empty(r))
+		pk_fb_blit(dst, r.x, r.y, &s->px, (struct pk_rect){ r.x - ox, r.y - oy, r.w, r.h });
 	wl_list_for_each(c, &s->above, sublink)
 		draw_tree(dst, c, ox + c->x, oy + c->y, clip);
 }
@@ -492,6 +493,7 @@ static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *
 {
 	bool had = s->has_content;
 	struct pk_rect before = extent(s);
+	int old_w = s->px.w, old_h = s->px.h;
 	struct pk_damage d = { .n = 0 };
 	if (!b) {
 		s->has_content = false;
@@ -509,7 +511,7 @@ static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *
 		/* En ny (eller dold) toplevel blir aktiv vid sin första bild, inte förr. */
 		activate(wl, s);
 	} else if (shown(wl, s)) {
-		if (!b || !had || before.w != s->px.w || before.h != s->px.h) {
+		if (!b || !had || old_w != s->px.w || old_h != s->px.h) {
 			recompose(wl, before);
 			recompose(wl, extent(s));
 		} else {
@@ -689,8 +691,9 @@ static void subsurface_set_position(struct wl_client *c, struct wl_resource *r, 
 	struct surf *s = wl_resource_get_user_data(r);
 	if (!s)
 		return;
-	s->pend_x = x;
-	s->pend_y = y;
+	/* Klampat, så att positionssummorna aldrig flödar över (appytan är mycket mindre). */
+	s->pend_x = x < -(1 << 15) ? -(1 << 15) : x > 1 << 15 ? 1 << 15 : x;
+	s->pend_y = y < -(1 << 15) ? -(1 << 15) : y > 1 << 15 ? 1 << 15 : y;
 	s->pend_pos = true;
 }
 
@@ -874,7 +877,7 @@ static void decoman_get_toplevel_decoration(struct wl_client *c, struct wl_resou
 	wl_resource_set_implementation(d, &deco_impl, s, deco_destroyed);
 	if (s)
 		s->deco = d;
-	zxdg_toplevel_decoration_v1_send_configure(d, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+	deco_configure(d); /* följs av xdg_surface.configure om fönstret redan är konfigurerat */
 }
 
 static const struct zxdg_decoration_manager_v1_interface decoman_impl = {
@@ -1082,8 +1085,8 @@ static void wm_create_positioner(struct wl_client *c, struct wl_resource *r, uin
 static void wm_get_xdg_surface(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *surface)
 {
 	struct surf *s = wl_resource_get_user_data(surface);
-	if (s->xdg) {
-		wl_resource_post_error(r, XDG_WM_BASE_ERROR_ROLE, "ytan har redan en xdg_surface");
+	if (s->xdg || s->sub) {
+		wl_resource_post_error(r, XDG_WM_BASE_ERROR_ROLE, "ytan har redan en roll");
 		return;
 	}
 	struct wl_resource *x = wl_resource_create(c, &xdg_surface_interface, wl_resource_get_version(r), id);
