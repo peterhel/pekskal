@@ -39,6 +39,14 @@ void pk_loop_set_prepare(struct pk_loop *l, pk_prepare_cb cb, void *data)
 	l->prepare_data = data;
 }
 
+bool pk_loop_pending(const struct pk_loop *l)
+{
+	struct pollfd p[PK_LOOP_MAX_FDS];
+	for (int i = 0; i < l->n; i++)
+		p[i] = (struct pollfd){ .fd = l->src[i].fd, .events = POLLIN };
+	return poll(p, l->n, 0) > 0;
+}
+
 int pk_loop_once(struct pk_loop *l, int timeout_ms)
 {
 	l->wake_ms = -1;

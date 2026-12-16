@@ -13,6 +13,7 @@
 
 #define PK_LOGBUF_SIZE 16384
 #define PK_LOGBUF_PERIOD_US 5000000
+#define PK_LOGBUF_QUIET_US 200000 /* så länge efter senaste input skrivs inget */
 
 typedef ssize_t (*pk_log_write)(int fd, const void *buf, size_t n);
 
@@ -30,8 +31,11 @@ void pk_logbuf_init(struct pk_logbuf *b, int fd, pk_log_write fn);
 /* En obuffrad FILE som lägger allt den får i bufferten; skriver aldrig själv. NULL vid fel. */
 FILE *pk_logbuf_file(struct pk_logbuf *b);
 void pk_logbuf_add(struct pk_logbuf *b, const char *s, size_t n);
-/* Mikrosekunder tills bufferten får skrivas, 0 = nu, -1 = inget att skriva. */
-int64_t pk_logbuf_wait(const struct pk_logbuf *b, uint64_t now_us);
+/*
+ * Mikrosekunder tills bufferten får skrivas, 0 = nu, -1 = inget att skriva. Tidigast 5 s efter
+ * förra skrivningen och 200 ms efter senaste input (last_input_us, 0 = ingen än).
+ */
+int64_t pk_logbuf_wait(const struct pk_logbuf *b, uint64_t now_us, uint64_t last_input_us);
 /* Skriv allt nu (loopen är ledig, eller vid avslut). */
 void pk_logbuf_flush(struct pk_logbuf *b, uint64_t now_us);
 

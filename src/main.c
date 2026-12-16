@@ -57,6 +57,7 @@ struct shell {
 	struct pk_logbuf errb, fileb;
 	bool verbose;
 	int frames; /* bildrutor sedan loopens senaste mätrad */
+	uint64_t last_input; /* senaste tryck eller knapp: loggen väntar 200 ms efter den */
 };
 
 #define LOOP_STATS 100
@@ -134,12 +135,15 @@ static void arm_vol_timer(struct shell *s)
 		s->vol_armed = d;
 }
 
-/* Loggen skrivs bara när loopen är ledig (efter flip, inget skadat), högst var 5:e s. */
+/*
+ * Loggen skrivs bara när loopen är ledig (efter flip, inget skadat, ingen fd läsbar), högst var
+ * 5:e s och inte inom 200 ms efter ett tryck.
+ */
 static void flush_log(struct shell *s, struct pk_logbuf *b, bool idle)
 {
 	uint64_t now = pk_now_us();
-	int64_t wait = pk_logbuf_wait(b, now);
-	if (wait == 0 && idle)
+	int64_t wait = pk_logbuf_wait(b, now, s->last_input);
+	if (wait == 0 && idle && !pk_loop_pending(&s->loop))
 		pk_logbuf_flush(b, now);
 	else if (wait > 0 && (s->loop.wake_ms < 0 || wait / 1000 + 1 < s->loop.wake_ms))
 		s->loop.wake_ms = (int)(wait / 1000 + 1);
@@ -190,6 +194,7 @@ static void on_input(void *data, int fd, short revents)
 {
 	(void)fd;
 	struct shell *s = data;
+	s->last_input = pk_now_us();
 	if (pk_touch_read(&s->touch) < 0 || (revents & (POLLHUP | POLLERR))) {
 		fprintf(stderr, "pekskal: pekskärmen försvann\n");
 		s->loop.quit = true;
@@ -201,6 +206,7 @@ static void on_vol_input(void *data, int fd, short revents)
 	struct shell *s = data;
 	bool keys = fd == s->keys_fd;
 	bool *dropped = keys ? &s->keys_dropped : &s->jack_dropped;
+	s->last_input = pk_now_us();
 	if (pk_volume_read(&s->vol, fd, dropped, pk_now_us()) < 0 || (revents & (POLLHUP | POLLERR))) {
 		fprintf(stderr, "pekskal: %s försvann\n", keys ? "volymknapparna" : "hörlursuttaget");
 		pk_loop_remove(&s->loop, fd);

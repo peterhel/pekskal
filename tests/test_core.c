@@ -541,7 +541,7 @@ static void test_logbuf(void)
 	pk_logbuf_init(&b, 7, fake_write);
 	FILE *f = pk_logbuf_file(&b);
 	CHECK(f != NULL);
-	CHECK_EQ(pk_logbuf_wait(&b, 1000000), -1); /* tomt */
+	CHECK_EQ(pk_logbuf_wait(&b, 1000000, 0), -1); /* tomt */
 
 	/* Tryckvägen: input, ritning, flip, många gånger. Inget skrivs. */
 	struct pk_timelog l;
@@ -554,7 +554,7 @@ static void test_logbuf(void)
 	}
 	fprintf(f, "loop: rad\n");
 	CHECK_EQ(writes, 0);
-	CHECK_EQ(pk_logbuf_wait(&b, t), 0); /* aldrig skrivet: direkt när loopen är ledig */
+	CHECK_EQ(pk_logbuf_wait(&b, t, 0), 0); /* aldrig skrivet: direkt när loopen är ledig */
 
 	/* Ledig: allt i en omgång, i ordning. */
 	pk_logbuf_flush(&b, t);
@@ -563,11 +563,18 @@ static void test_logbuf(void)
 	CHECK(written_len > 0 && strncmp(written, "touch x=0 y=0 ", 14) == 0);
 	CHECK(written_len > 10 && memcmp(written + written_len - 10, "loop: rad\n", 10) == 0);
 
+	/* Ett tryck nyss: vänta 200 ms efter det, även när 5 s har gått. */
+	pk_logbuf_add(&b, "q\n", 2);
+	CHECK_EQ(pk_logbuf_wait(&b, t + PK_LOGBUF_PERIOD_US, t + PK_LOGBUF_PERIOD_US - 50000),
+		 PK_LOGBUF_QUIET_US - 50000);
+	CHECK_EQ(pk_logbuf_wait(&b, t + PK_LOGBUF_PERIOD_US + 150000, t + PK_LOGBUF_PERIOD_US - 50000), 0);
+	b.len -= 2;
+
 	/* Batchning: nästa rad väntar 5 s efter skrivningen. */
 	int w = writes;
 	fprintf(f, "en till\n");
-	CHECK_EQ(pk_logbuf_wait(&b, t + 1000000), PK_LOGBUF_PERIOD_US - 1000000);
-	CHECK_EQ(pk_logbuf_wait(&b, t + PK_LOGBUF_PERIOD_US), 0);
+	CHECK_EQ(pk_logbuf_wait(&b, t + 1000000, 0), PK_LOGBUF_PERIOD_US - 1000000);
+	CHECK_EQ(pk_logbuf_wait(&b, t + PK_LOGBUF_PERIOD_US, 0), 0);
 	CHECK_EQ(writes, w);
 	pk_logbuf_flush(&b, t + PK_LOGBUF_PERIOD_US);
 	CHECK_EQ(writes, w + 1);
@@ -691,6 +698,17 @@ static void test_loop(void)
 	for (int i = 0; i < PK_LOOP_MAX_FDS; i++)
 		pk_loop_add(&l, p[0], on_pipe, &l);
 	CHECK_EQ(pk_loop_add(&l, p[0], on_pipe, &l), -1);
+	close(p[0]);
+	close(p[1]);
+
+	/* pending: läsbar fd syns utan att något läses. */
+	CHECK_EQ(pipe(p), 0);
+	pk_loop_init(&l);
+	pk_loop_add(&l, p[0], on_pipe, &l);
+	CHECK(!pk_loop_pending(&l));
+	CHECK_EQ(write(p[1], "x", 1), 1);
+	CHECK(pk_loop_pending(&l));
+	CHECK(pk_loop_pending(&l));
 	close(p[0]);
 	close(p[1]);
 

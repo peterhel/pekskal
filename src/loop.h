@@ -6,6 +6,7 @@
 #define PK_LOOP_H
 
 #include <signal.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #define PK_LOOP_MAX_FDS 16
@@ -34,6 +35,8 @@ void pk_loop_init(struct pk_loop *l);
 int pk_loop_add(struct pk_loop *l, int fd, pk_fd_cb cb, void *data);
 void pk_loop_remove(struct pk_loop *l, int fd);
 void pk_loop_set_prepare(struct pk_loop *l, pk_prepare_cb cb, void *data);
+/* Är någon fd läsbar just nu (poll med timeout 0)? */
+bool pk_loop_pending(const struct pk_loop *l);
 /* Ett varv: prepare, poll (timeout_ms, -1 = vänta), kör callbacks. -1 vid fel. */
 int pk_loop_once(struct pk_loop *l, int timeout_ms);
 /* Kör tills quit sätts. */

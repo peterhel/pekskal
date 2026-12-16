@@ -62,13 +62,14 @@ void pk_logbuf_add(struct pk_logbuf *b, const char *s, size_t n)
 	b->len += n;
 }
 
-int64_t pk_logbuf_wait(const struct pk_logbuf *b, uint64_t now_us)
+int64_t pk_logbuf_wait(const struct pk_logbuf *b, uint64_t now_us, uint64_t last_input_us)
 {
 	if (!b->len && !b->dropped)
 		return -1;
-	if (!b->last || now_us >= b->last + PK_LOGBUF_PERIOD_US)
-		return 0;
-	return (int64_t)(b->last + PK_LOGBUF_PERIOD_US - now_us);
+	uint64_t at = b->last ? b->last + PK_LOGBUF_PERIOD_US : 0;
+	if (last_input_us && last_input_us + PK_LOGBUF_QUIET_US > at)
+		at = last_input_us + PK_LOGBUF_QUIET_US;
+	return now_us >= at ? 0 : (int64_t)(at - now_us);
 }
 
 /* Skriv så mycket som går; EINTR försöks igen. Antal skrivna byte, errno satt om det blev färre. */
