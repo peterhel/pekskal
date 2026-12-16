@@ -1,0 +1,36 @@
+{
+  "Items": [
+    {
+      "Name": "Come Together",
+      "ServerId": "00000000000000000000000000000000",
+      "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+      "RunTimeTicks": 2597000000,
+      "IndexNumber": 1,
+      "ParentIndexNumber": 1,
+      "IsFolder": false,
+      "Type": "Audio",
+      "Artists": ["The Beatles"],
+      "Album": "Abbey Road",
+      "AlbumId": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "AlbumArtist": "The Beatles",
+      "MediaType": "Audio"
+    },
+    {
+      "Name": "Something",
+      "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+      "IndexNumber": 2,
+      "Type": "Audio",
+      "Artists": ["George Harrison", "The Beatles"],
+      "AlbumArtist": "The Beatles"
+    },
+    {
+      "Name": "Utan nummer",
+      "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3",
+      "Type": "Audio",
+      "Artists": [],
+      "AlbumArtist": "Någon"
+    }
+  ],
+  "TotalRecordCount": 3,
+  "StartIndex": 0
+}

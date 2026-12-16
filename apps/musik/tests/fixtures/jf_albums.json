@@ -1,0 +1,6 @@
+{"Items":[{"Name":"Abbey Road","ServerId":"00000000000000000000000000000000","Id":"a1b2c3d4e5f60718293a4b5c6d7e8f90","SortName":"abbey road","ChannelId":null,"RunTimeTicks":28263000000,"ProductionYear":1969,"IsFolder":true,"Type":"MusicAlbum","Artists":["The Beatles"],"ArtistItems":[{"Name":"The Beatles","Id":"11111111111111111111111111111111"}],"AlbumArtist":"The Beatles","AlbumArtists":[{"Name":"The Beatles","Id":"11111111111111111111111111111111"}],"ImageTags":{"Primary":"deadbeef"},"BackdropImageTags":[],"LocationType":"FileSystem","MediaType":"Unknown"},
+{"Name":"Här kommer \"Pippi\" \\ igen 🎵","ServerId":"00000000000000000000000000000000","Id":"22222222-3333-4444-5555-666666666666","ProductionYear":1970,"IsFolder":true,"Type":"MusicAlbum","Artists":[],"AlbumArtist":"Astrid\tL","AlbumArtists":[],"ImageTags":{},"LocationType":"FileSystem"},
+{"Name":"Utan id","IsFolder":true,"Type":"MusicAlbum"},
+{"Name":"Farligt id","Id":"../../etc/passwd","Type":"MusicAlbum"},
+{"Name":"Ingen artist","Id":"0123456789abcdef0123456789abcdef","Type":"MusicAlbum","UserData":{"Played":false,"Key":"x","Nested":{"Deep":[1,2,{"Name":"inte detta"}]}}}
+],"TotalRecordCount":5,"StartIndex":0}
