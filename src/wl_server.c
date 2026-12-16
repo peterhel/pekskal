@@ -652,8 +652,7 @@ static int make_keymap(struct pk_wl *wl)
 	return 0;
 }
 
-struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_mm, int h_mm,
-			   const char *socket)
+struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_mm, int h_mm)
 {
 	struct pk_wl *wl = calloc(1, sizeof(*wl));
 	if (!wl)
@@ -675,13 +674,6 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	if (!wl->dpy)
 		goto fail;
 	wl->el = wl_display_get_event_loop(wl->dpy);
-	const char *name = socket;
-	if (socket ? wl_display_add_socket(wl->dpy, socket) : !(name = wl_display_add_socket_auto(wl->dpy))) {
-		fprintf(stderr, "pekskal: kunde inte öppna wayland-socketen %s (XDG_RUNTIME_DIR satt?)\n",
-			socket ? socket : "wayland-N");
-		goto fail;
-	}
-	snprintf(wl->socket, sizeof(wl->socket), "%s", name);
 	if (wl_display_init_shm(wl->dpy) ||
 	    !wl_global_create(wl->dpy, &wl_compositor_interface, COMPOSITOR_VERSION, wl, bind_compositor) ||
 	    !wl_global_create(wl->dpy, &wl_output_interface, OUTPUT_VERSION, wl, bind_output) ||
@@ -708,6 +700,24 @@ void pk_wl_destroy(struct pk_wl *wl)
 	if (wl->keymap_fd >= 0)
 		close(wl->keymap_fd);
 	free(wl);
+}
+
+int pk_wl_listen(struct pk_wl *wl, const char *socket)
+{
+	const char *name = socket;
+	if (socket ? wl_display_add_socket(wl->dpy, socket) : !(name = wl_display_add_socket_auto(wl->dpy)))
+		return -1;
+	snprintf(wl->socket, sizeof(wl->socket), "%s", name);
+	return 0;
+}
+
+int pk_wl_add_client_fd(struct pk_wl *wl, int fd)
+{
+	if (!wl_client_create(wl->dpy, fd)) {
+		close(fd);
+		return -1;
+	}
+	return 0;
 }
 
 const char *pk_wl_socket(const struct pk_wl *wl) { return wl->socket; }

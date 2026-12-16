@@ -24,14 +24,17 @@ typedef void (*pk_wl_map_cb)(void *data, bool mapped);
 
 /*
  * Starta servern. Appytan i comp ska vara allokerad; dess storlek blir toplevelns.
- * w_mm x h_mm skickas i wl_output. socket NULL = wayland-N i XDG_RUNTIME_DIR. NULL vid fel.
+ * w_mm x h_mm skickas i wl_output. NULL vid fel.
  */
-struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_mm, int h_mm,
-			   const char *socket);
+struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_mm, int h_mm);
 void pk_wl_destroy(struct pk_wl *wl);
 
-/* Socketnamnet (värdet för WAYLAND_DISPLAY). */
+/* Lyssna på socket i XDG_RUNTIME_DIR; NULL = första lediga wayland-N. -1 vid fel. */
+int pk_wl_listen(struct pk_wl *wl, const char *socket);
+/* Socketnamnet (värdet för WAYLAND_DISPLAY), "" innan pk_wl_listen. */
 const char *pk_wl_socket(const struct pk_wl *wl);
+/* Ta in en klient på en redan ansluten fd (socketpair, WAYLAND_SOCKET). Servern äger fd:n. -1 vid fel. */
+int pk_wl_add_client_fd(struct pk_wl *wl, int fd);
 void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data);
 /* Har klienten ett fönster med innehåll i appytan? */
 bool pk_wl_mapped(const struct pk_wl *wl);
