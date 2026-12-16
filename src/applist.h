@@ -1,7 +1,8 @@
 /*
- * Applistan: en app per rad, 'Namn|kommando' med valfria fält efter: '|#rrggbb' (rutans färg),
- * '|landscape' (appen visas liggande, se pk_wl_set_landscape) och '|ljud' (appen vill ha
- * ljudkortet: pkspelare släpps när den startas, se wl_app.h).
+ * Applistan: en app per rad, 'Namn|kommando' med valfria fält efter, i valfri ordning: '|#rrggbb'
+ * (rutans färg), '|landscape' (appen visas liggande, se pk_wl_set_landscape), '|ljud' (appen vill
+ * ha ljudkortet: pkspelare släpps när den startas, se wl_app.h) och '|icon=VÄRDE' (en PNG-sökväg
+ * eller ett ikonnamn, se icon.h).
  * Tomma rader och rader som börjar med '#' hoppas över tyst; felaktiga rader hoppas över med en
  * rad på stderr. Läses från /etc/pekskal/apps.conf och sedan appanvändarens
  * ~/.config/pekskal/apps.conf (en app med samma namn ersätts på sin plats, nya läggs sist), eller
@@ -17,6 +18,7 @@
 #define PK_APPLIST_MAX 32
 #define PK_APP_NAME_MAX 48
 #define PK_APP_CMD_MAX 256
+#define PK_APP_ICON_MAX 256
 #define PK_APPLIST_FILE_MAX 65536
 #define PK_APPLIST_SYSTEM "/etc/pekskal/apps.conf"
 #define PK_APPLIST_USER ".config/pekskal/apps.conf" /* under appanvändarens hem */
@@ -28,6 +30,7 @@ struct pk_app_def {
 	uint32_t color; /* 0xrrggbb */
 	bool landscape;
 	bool audio; /* '|ljud' */
+	char icon[PK_APP_ICON_MAX]; /* "" = ingen ikon */
 };
 
 struct pk_applist {

@@ -1,0 +1,5 @@
+Vendrad kod, oförändrad.
+
+stb_image.h  v2.34 (2026-11-19), Sean Barrett, https://github.com/nothings/stb
+             Public domain eller MIT (licensen står sist i filen).
+             Bara PNG används (STBI_ONLY_PNG, se src/icon.c).

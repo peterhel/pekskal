@@ -1,12 +1,12 @@
 CC ?= cc
 CFLAGS ?= -O2
-override CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra $(shell pkg-config --cflags libdrm freetype2 wayland-server)
+override CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Ithird_party $(shell pkg-config --cflags libdrm freetype2 wayland-server)
 override LDLIBS += $(shell pkg-config --libs libdrm freetype2 wayland-server) -lm
 WAYLAND_SCANNER ?= wayland-scanner
 
 B := build
 CORE := fb pngw display display_kms surface mm touch loop timelog logbuf prio repaint mixer volkeys powerkey
-UI := zones font kbd ui_home ui_shell applist ui_vol volume
+UI := zones font kbd icon ui_home ui_shell applist ui_vol volume
 WL := wl_server wl_dmabuf wl_keymap wl_app wl_launch power ctl xdg-shell-protocol xdg-decoration-unstable-v1-protocol linux-dmabuf-v1-protocol
 CORE_O := $(CORE:%=$(B)/%.o)
 UI_O := $(UI:%=$(B)/%.o)

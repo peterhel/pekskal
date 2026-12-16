@@ -39,9 +39,9 @@ läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape][|ljud]
-    Terminal|foot
-    Webb|epiphany|#3366cc
+    # Namn|kommando[|#rrggbb][|landscape][|ljud][|icon=VÄRDE]
+    Terminal|foot|icon=foot
+    Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
 
 Felaktiga rader hoppas över med en rad på stderr. Ett tryck på rutan startar appen som
@@ -50,6 +50,13 @@ markering). Medan en app visas är raden överst `< Hem`, appens namn och `×`, 
 `xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till SIGKILL. Dolda appar får inga bilder
 kopierade och frame-callbacks en gång per sekund. En klient som ansluter via socketen blir en
 egen app, 'okänd'.
+
+`|icon=VÄRDE` ger rutan en ikon i stället för bokstaven: en absolut sökväg till en PNG, eller ett
+namn som slås upp i `/usr/share/icons/hicolor/{256x256,…,48x48}/apps/NAMN.png` (största först)
+och sist `/usr/share/pixmaps/NAMN.png`. Bilden skalas en gång vid start till rutan (areafilter),
+blandas mot rutans färg och får rundade hörn; bara den skalade bilden (ca 70 kB) sparas. SVG stöds
+inte. En ikon som saknas, är trasig, större än 4 MB eller över 4096 px ger en rad på stderr och
+rutan får bokstaven. PNG-avkodningen är `third_party/stb_image.h` (v2.34, public domain/MIT).
 
 `|landscape` gör appen liggande: medan den visas går appytan från textraden till skärmens
 nederkant (tangentbordet döljs) och appen får configure med bredd > höjd, på plattan 1280 minus

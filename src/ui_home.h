@@ -12,6 +12,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "mm.h"
 #include "surface.h"
@@ -45,6 +46,7 @@ struct pk_home_tile {
 	struct pk_rect label; /* namnet under rutan */
 	char name[PK_HOME_NAME_MAX];
 	uint32_t color;
+	uint32_t *icon; /* r.w x r.h, skalad och blandad mot color; NULL = bokstaven */
 	bool used;    /* har en app */
 	bool running; /* appen kör: liten markering i hörnet */
 	bool busy;    /* appen startar: rutan markerad */
@@ -77,9 +79,16 @@ struct pk_home {
 /* Skapa bakgrundsytan över hela skärmen, lägg ut rutnätet, rita och visa. -1 vid fel. */
 int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 		 const struct pk_metrics *m);
+/* Släpp ikonerna. */
+void pk_home_finish(struct pk_home *h);
 void pk_home_set_on_app(struct pk_home *h, pk_home_on_app cb, void *data);
 /* Ruta i (< ntiles) får en app: namn och färg (0xrrggbb). name NULL = tom ruta. */
 void pk_home_set_tile(struct pk_home *h, int i, const char *name, uint32_t color);
+/*
+ * Ruta i:s ikon: en PNG-sökväg eller ett ikonnamn (icon.h), skalad en gång till rutan. Gäller tills
+ * nästa pk_home_set_tile. -1 och en rad på err om den inte går att läsa; rutan behåller bokstaven.
+ */
+int pk_home_set_tile_icon(struct pk_home *h, int i, const char *icon, FILE *err);
 /* Markeringarna på ruta i: appen kör, appen startar, appen stängs. */
 void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool busy, bool closing);
 /* Volymfältet: nivå i procent och om det är tyst. pct < 0 tar bort fältet. */
