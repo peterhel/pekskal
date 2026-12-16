@@ -159,7 +159,7 @@ int main(int argc, char **argv)
 	setenv("MUSIK_SPELARE", slow, 1);
 	snprintf(line, sizeof(line),
 		 "Musik|WAYLAND_DEBUG=$MUSIK_TRACE exec \"$MUSIK_BIN\" --conf \"$MUSIK_CONF\" --font %s "
-		 "--socket \"$MUSIK_SOCK\" --spelare \"$MUSIK_SPELARE\"\n", FONT);
+		 "--socket \"$MUSIK_SOCK\" --spelare \"$MUSIK_SPELARE\" --ao null\n", FONT);
 	struct pk_applist l = { .n = 0 };
 	CHECK(pk_applist_parse(&l, line, "test", stderr) == 1);
 	CHECK(pk_app_set_apps(&S.app, &l, "phablet") == 0);

@@ -105,12 +105,22 @@ $(B):
 
 test: $(B)/test_musik $(B)/test_http $(B)/test_spelare $(B)/test_wl_musik $(B)/test_launch_musik \
 		$(B)/test_overlev pkmusik pkspelare
+	@# Kontrollen av kvarlämnade processer körs också när ett test fallerar.
 	cd $(B) && ./test_musik ../tests && ./test_http && ./test_spelare ../pkspelare && \
 		./test_wl_musik ../pkmusik && ./test_launch_musik ../pkmusik && \
-		./test_overlev ../pkmusik ../pkspelare
+		./test_overlev ../pkmusik ../pkspelare; st=$$?; $(MAKE) -s -C $(CURDIR) leftovers || st=1; exit $$st
+
+# Inget test får lämna en pkspelare eller pkmusik från den här katalogen kvar (de startas med
+# egen session och är inte make:s barn). Finns någon: visa, döda, och fel.
+leftovers:
+	@left=; for p in $$(pgrep -x pkspelare; pgrep -x pkmusik); do \
+		case "$$(readlink /proc/$$p/exe 2>/dev/null)" in $(CURDIR)/pkspelare|$(CURDIR)/pkmusik) left="$$left $$p";; esac; \
+	done; \
+	if [ -n "$$left" ]; then ps -o pid=,args= -p "$${left# }" | sed 's/^/kvar: /'; kill $$left; exit 1; fi
+	@echo "ok: ingen pkspelare eller pkmusik kvar"
 
 clean:
 	rm -rf $(B) pkmusik pkspelare
 
-.PHONY: all test clean
+.PHONY: all test clean leftovers
 .SECONDARY:
