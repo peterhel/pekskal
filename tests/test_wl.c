@@ -497,6 +497,11 @@ static void test_multi(void)
 		pump(a, b);
 	}
 	CHECK_EQ(sa.frames_done, fr + 1);
+	/* Samma buffert committad igen medan den hålls: ingen release (den är fortfarande vår). */
+	tc_recommit(a);
+	pump(a, b);
+	CHECK_EQ(sa.releases, rel);
+	CHECK_EQ(tc_error(a), 0);
 
 	/* Tangenter och pek bara till B. */
 	CHECK_EQ(pk_wl_send_utf8(S.wl, "a"), 0);
@@ -516,7 +521,7 @@ static void test_multi(void)
 	CHECK(pk_wl_shown(S.wl) == wa);
 	CHECK_EQ(APP_PX(), 0x0000ff);
 	CHECK_EQ(screen_px(400, app_rect.y + 400), 0x0000ff);
-	CHECK_EQ(sa.releases, rel + 1);
+	CHECK_EQ(sa.releases, rel + 1); /* en gång, inte två */
 	CHECK(sa.activated);
 	CHECK(!sb.activated);
 	CHECK_EQ(sa.enters, 2);

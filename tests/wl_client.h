@@ -66,6 +66,8 @@ void tc_select(struct tc *c, int win);
 void tc_make_toplevel(struct tc *c);
 /* Ny shm-buffert w x h fylld med argb; damage (x, y, dw, dh), frame-callback, commit. */
 void tc_draw(struct tc *c, int w, int h, uint32_t argb, int x, int y, int dw, int dh);
+/* Samma buffert som senaste tc_draw igen (den får inte ha släppts), commit. */
+void tc_recommit(struct tc *c);
 /* frame-callback och commit utan ny buffert. */
 void tc_frame_commit(struct tc *c);
 /* frame-callback utan commit. */

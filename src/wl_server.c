@@ -210,6 +210,8 @@ static void on_held_destroy(struct wl_listener *l, void *data)
 
 static void hold(struct surf *s, struct wl_resource *b)
 {
+	if (s->held == b) /* samma buffert igen: den är fortfarande vår, ingen release */
+		return;
 	drop_held(s, true);
 	s->held = b;
 	s->held_destroy.notify = on_held_destroy;

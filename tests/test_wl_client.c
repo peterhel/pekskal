@@ -38,6 +38,7 @@ struct tc {
 	struct wl_surface *psurf;
 	struct xdg_surface *pxsurf;
 	struct xdg_popup *popup;
+	struct wl_buffer *last; /* senast ritade bufferten, NULL när den släppts */
 };
 
 static void nop() {}
@@ -278,6 +279,8 @@ static void buf_release(void *d, struct wl_buffer *b)
 {
 	struct tc *c = d;
 	c->st->releases++;
+	if (c->last == b)
+		c->last = NULL;
 	wl_buffer_destroy(b);
 }
 
@@ -292,6 +295,16 @@ static void frame_done(void *d, struct wl_callback *cb, uint32_t t)
 }
 
 static const struct wl_callback_listener frame_listener = { .done = frame_done };
+
+void tc_recommit(struct tc *c)
+{
+	struct wl_surface *surf = c->win[c->cur].surf;
+	if (!c->last)
+		abort();
+	wl_surface_attach(surf, c->last, 0, 0);
+	wl_surface_damage_buffer(surf, 0, 0, 1, 1);
+	wl_surface_commit(surf);
+}
 
 void tc_draw(struct tc *c, int w, int h, uint32_t argb, int x, int y, int dw, int dh)
 {
@@ -310,6 +323,7 @@ void tc_draw(struct tc *c, int w, int h, uint32_t argb, int x, int y, int dw, in
 	wl_shm_pool_destroy(pool);
 	close(fd);
 	wl_buffer_add_listener(b, &buf_listener, c);
+	c->last = b;
 	struct wl_surface *surf = c->win[c->cur].surf;
 	wl_surface_attach(surf, b, 0, 0);
 	wl_surface_damage_buffer(surf, x, y, dw, dh);
