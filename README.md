@@ -96,6 +96,17 @@ när loopen är ledig efter en flip; blir bufferten full slängs de äldsta rade
 loggas. Tidsloggen får en rad per 100 bildrutor med längsta varvet i loopen (från poll-retur till
 nästa poll), med `--verbose` även på stderr.
 
+
+### Starta vid uppstart
+
+`dist/pekskal.service` gör pekskal till det som äger skärmen från uppstart, i stället för LightDM:
+
+    install -m 644 dist/pekskal.service /etc/systemd/system/
+    systemctl daemon-reload && systemctl disable lightdm && systemctl enable pekskal
+
+Skalet startas om om det dör; dör det fem gånger på en minut startar LightDM (Lomiri) som reserv.
+Loggen hamnar i `/var/log/pekskal.log` (tidslogg) och `/var/log/pekskal.out` (stderr).
+
 ## Fjärrstyrning: pkctl
 
 Skalet lyssnar på en kontrollsocket, `--ctl` (standard `/run/pekskal/ctl`, `""` = av): AF_UNIX

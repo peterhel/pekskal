@@ -1,0 +1,25 @@
+# pekskal som skärmens ägare från uppstart, i stället för LightDM.
+# Installera: den här filen i /etc/systemd/system/, sedan
+#   systemctl daemon-reload && systemctl disable lightdm && systemctl enable pekskal
+# Dör skalet startas det om; dör det för ofta tar LightDM (Lomiri) över som reserv.
+[Unit]
+Description=pekskal (pekskalet)
+After=systemd-user-sessions.service plymouth-quit-wait.service sound.target
+Conflicts=lightdm.service getty@tty1.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+OnFailure=lightdm.service
+
+[Service]
+Environment=XDG_RUNTIME_DIR=/run/pekskal-rt
+ExecStartPre=/bin/mkdir -p -m 0755 /run/pekskal-rt
+ExecStart=/usr/local/bin/pekskal --verbose --socket pk-labb --log /var/log/pekskal.log
+# Labbets socket ska nås av phablet.
+ExecStartPost=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -S /run/pekskal-rt/pk-labb ] && exec chmod 666 /run/pekskal-rt/pk-labb; sleep 0.5; done'
+StandardOutput=append:/var/log/pekskal.out
+StandardError=append:/var/log/pekskal.out
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target
