@@ -7,11 +7,12 @@ WAYLAND_SCANNER ?= wayland-scanner
 B := build
 CORE := fb display display_kms surface mm touch loop timelog
 UI := zones font kbd ui_home ui_shell
-WL := wl_server wl_keymap wl_app xdg-shell-protocol
+WL := wl_server wl_keymap wl_app xdg-shell-protocol xdg-decoration-unstable-v1-protocol
 CORE_O := $(CORE:%=$(B)/%.o)
 UI_O := $(UI:%=$(B)/%.o)
 WL_O := $(WL:%=$(B)/%.o)
-GEN_H := $(B)/xdg-shell-server-protocol.h $(B)/xdg-shell-client-protocol.h
+PROTOS := xdg-shell xdg-decoration-unstable-v1
+GEN_H := $(PROTOS:%=$(B)/%-server-protocol.h) $(PROTOS:%=$(B)/%-client-protocol.h)
 
 all: pekskal
 
@@ -28,14 +29,14 @@ $(B)/test_ui: $(CORE_O) $(UI_O) $(B)/test_ui.o
 $(B)/test_wl: $(CORE_O) $(UI_O) $(WL_O) $(B)/test_wl.o $(B)/test_wl_client.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(shell pkg-config --libs wayland-client)
 
-$(B)/xdg-shell-protocol.c: protocol/xdg-shell.xml | $(B)
+$(B)/%-protocol.c: protocol/%.xml | $(B)
 	$(WAYLAND_SCANNER) private-code $< $@
-$(B)/xdg-shell-server-protocol.h: protocol/xdg-shell.xml | $(B)
+$(B)/%-server-protocol.h: protocol/%.xml | $(B)
 	$(WAYLAND_SCANNER) server-header $< $@
-$(B)/xdg-shell-client-protocol.h: protocol/xdg-shell.xml | $(B)
+$(B)/%-client-protocol.h: protocol/%.xml | $(B)
 	$(WAYLAND_SCANNER) client-header $< $@
 
-$(B)/xdg-shell-protocol.o: $(B)/xdg-shell-protocol.c
+$(B)/%-protocol.o: $(B)/%-protocol.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(B)/%.o: src/%.c src/*.h $(GEN_H) | $(B)
