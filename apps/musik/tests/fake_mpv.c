@@ -4,11 +4,16 @@
  * och mpv går vidare till nästa som den riktiga gör, tills listan är slut (playlist-pos -1, idle).
  * Annars "spelar" spåret: 40 s, tiden räknas med klockan.
  *
+ * Ljudutgången öppnas när ett spår laddats och stängs först när listan är slut eller mpv stoppas
+ * (som alsa i mpv: paus håller den öppen). Är $FAKE_MPV_AO satt skrivs "öppningar öppen" dit vid
+ * varje ändring, så att testet ser om pkspelare håller ljudkortet.
+ *
  * Händelserna tas fram en i taget när player.c frågar (mpv_wait_event), så att ett kommando
  * mellan två (stop) hinner verka, som i riktiga mpv där kärnan arbetar under tiden.
  */
 #include <fcntl.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -43,6 +48,8 @@ struct mpv_handle {
 	int pos;     /* -1 = inget */
 	int loading; /* spåret som ska laddas härnäst, -1 = inget */
 	bool paused, playing;
+	bool ao;    /* ljudutgången är öppen */
+	int ao_opens;
 	double played, since; /* spelad tid före since, och när det började (0 = står still) */
 };
 
@@ -101,6 +108,20 @@ static void set_pos(mpv_handle *h, int pos)
 	prop(h, "idle-active", MPV_FORMAT_FLAG, &idle);
 }
 
+static void set_ao(mpv_handle *h, bool open)
+{
+	if (open == h->ao)
+		return;
+	h->ao = open;
+	h->ao_opens += open;
+	const char *path = getenv("FAKE_MPV_AO");
+	FILE *f = path && *path ? fopen(path, "w") : NULL;
+	if (f) {
+		fprintf(f, "%d %d\n", h->ao_opens, h->ao);
+		fclose(f);
+	}
+}
+
 static void halt(mpv_handle *h)
 {
 	if (h->since)
@@ -122,6 +143,7 @@ static void load(mpv_handle *h, int i)
 	if (i < 0 || i >= h->n) {
 		h->loading = -1;
 		set_pos(h, -1);
+		set_ao(h, false);
 		return;
 	}
 	h->loading = i;
@@ -151,6 +173,7 @@ static void step(mpv_handle *h)
 		return;
 	}
 	push(h, MPV_EVENT_FILE_LOADED);
+	set_ao(h, true);
 	double dur = 40;
 	int paused = h->paused;
 	prop(h, "duration", MPV_FORMAT_DOUBLE, &dur);
