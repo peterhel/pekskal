@@ -57,9 +57,13 @@ static void kms_close(struct pk_display *d)
 	while (d->pending && poll(&p, 1, 200) > 0)
 		kms_dispatch(d);
 	if (k->saved) {
+		/* Var CRTC:n av när vi kom, stäng av den igen: inga connectorer, inget mode. */
 		drmModeCrtc *c = k->saved;
-		drmModeSetCrtc(d->fd, c->crtc_id, c->buffer_id, c->x, c->y, &k->conn_id, 1,
-			       c->mode_valid ? &c->mode : NULL);
+		int r = c->mode_valid ? drmModeSetCrtc(d->fd, c->crtc_id, c->buffer_id, c->x, c->y,
+						       &k->conn_id, 1, &c->mode)
+				      : drmModeSetCrtc(d->fd, c->crtc_id, 0, 0, 0, NULL, 0, NULL);
+		if (r)
+			fprintf(stderr, "pekskal: återställ crtc %u: %s\n", c->crtc_id, strerror(errno));
 		drmModeFreeCrtc(c);
 	}
 	for (int i = 0; i < 2; i++) {
