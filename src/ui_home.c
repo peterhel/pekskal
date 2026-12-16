@@ -11,6 +11,7 @@
 #define LINE_FG pk_rgb(0x10, 0x10, 0x10)
 #define TILE_BG pk_rgb(0xf0, 0xc0, 0x40)
 #define TILE_FG pk_rgb(0x20, 0x20, 0x20)
+#define TILE_BUSY pk_rgb(0x80, 0xb0, 0xe0)
 #define LINE_H_MM 12.0
 #define TEXT_MM 5.0
 #define MARGIN_MM 4.0
@@ -37,6 +38,14 @@ static void draw_line(struct pk_home *h)
 	pk_surface_damage(h->comp, PK_SURF_BG, h->line);
 }
 
+static void draw_tile(struct pk_home *h, int i)
+{
+	struct pk_fb *fb = pk_surface_fb(h->comp, PK_SURF_BG);
+	pk_fb_fill(fb, h->tile[i], h->busy ? TILE_BUSY : TILE_BG);
+	pk_font_draw_centered(h->font, h->text_px, fb, h->tile[i], h->busy ? "…" : "App", TILE_FG);
+	pk_surface_damage(h->comp, PK_SURF_BG, h->tile[i]);
+}
+
 int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 		 const struct pk_metrics *m)
 {
@@ -56,11 +65,9 @@ int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 		return -1;
 	struct pk_fb *fb = pk_surface_fb(comp, PK_SURF_BG);
 	pk_fb_fill(fb, (struct pk_rect){ 0, 0, fb->w, fb->h }, HOME_BG);
-	for (int i = 0; i < PK_HOME_APPS; i++) {
-		pk_fb_fill(fb, h->tile[i], TILE_BG);
-		pk_font_draw_centered(font, h->text_px, fb, h->tile[i], "App", TILE_FG);
-	}
 	pk_surface_set_visible(comp, PK_SURF_BG, true);
+	for (int i = 0; i < PK_HOME_APPS; i++)
+		draw_tile(h, i);
 	draw_line(h);
 	return 0;
 }
@@ -77,6 +84,15 @@ void pk_home_set_app_shown(struct pk_home *h, bool shown)
 		return;
 	h->app_shown = shown;
 	draw_line(h);
+}
+
+void pk_home_set_busy(struct pk_home *h, bool busy)
+{
+	if (h->busy == busy)
+		return;
+	h->busy = busy;
+	for (int i = 0; i < PK_HOME_APPS; i++)
+		draw_tile(h, i);
 }
 
 void pk_home_type(void *home, const char *utf8, uint32_t keysym)
