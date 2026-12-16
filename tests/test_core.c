@@ -12,6 +12,7 @@
 #include "logbuf.h"
 #include "loop.h"
 #include "mm.h"
+#include "pngw.h"
 #include "repaint.h"
 #include "surface.h"
 #include "timelog.h"
@@ -822,6 +823,147 @@ static void test_repaint(void)
 	CHECK_EQ(pk_repaint_delay(&r, t0 + 1000), 0);
 }
 
+/* Minsta PNG-läsaren: egna CRC32 och Adler32 (bit för bit), bara okomprimerade block. */
+static uint32_t ref_crc(const unsigned char *p, size_t n)
+{
+	uint32_t c = 0xffffffff;
+	for (size_t i = 0; i < n; i++) {
+		c ^= p[i];
+		for (int k = 0; k < 8; k++)
+			c = c & 1 ? 0xedb88320 ^ (c >> 1) : c >> 1;
+	}
+	return ~c;
+}
+
+static uint32_t be32(const unsigned char *p)
+{
+	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+/* Läs filen: 0 om allt stämmer, pixlarna (0xrrggbb) i px. Annars raden där det föll. */
+static int read_png(const unsigned char *f, size_t len, int *w, int *h, uint32_t *px, size_t max_px)
+{
+	static const unsigned char sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+	if (len < 8 || memcmp(f, sig, 8))
+		return __LINE__;
+	static unsigned char z[4 << 20];
+	size_t zn = 0, off = 8;
+	bool ihdr = false, iend = false;
+	while (off + 12 <= len && !iend) {
+		uint32_t n = be32(f + off);
+		if (off + 12 + n > len || be32(f + off + 8 + n) != ref_crc(f + off + 4, 4 + n))
+			return __LINE__;
+		const unsigned char *type = f + off + 4, *d = f + off + 8;
+		if (!memcmp(type, "IHDR", 4)) {
+			if (n != 13 || d[8] != 8 || d[9] != 2 || d[10] || d[11] || d[12])
+				return __LINE__;
+			*w = (int)be32(d);
+			*h = (int)be32(d + 4);
+			ihdr = true;
+		} else if (!memcmp(type, "IDAT", 4)) {
+			if (zn + n > sizeof(z))
+				return __LINE__;
+			memcpy(z + zn, d, n);
+			zn += n;
+		} else if (!memcmp(type, "IEND", 4)) {
+			iend = true;
+		}
+		off += 12 + n;
+	}
+	if (!ihdr || !iend || off != len || zn < 6 || (z[0] * 256 + z[1]) % 31 || (z[0] & 0x0f) != 8)
+		return __LINE__;
+	size_t stride = 1 + 3 * (size_t)*w, raw = stride * *h;
+	if ((size_t)*w * *h > max_px)
+		return __LINE__;
+	static unsigned char r[4 << 20];
+	size_t rn = 0, zo = 2;
+	for (bool last = false; !last;) {
+		if (zo + 5 > zn || (z[zo] & 6))
+			return __LINE__; /* bara stored */
+		last = z[zo] & 1;
+		unsigned bl = z[zo + 1] | z[zo + 2] << 8, nl = z[zo + 3] | z[zo + 4] << 8;
+		if ((bl ^ 0xffff) != nl || zo + 5 + bl > zn || rn + bl > sizeof(r))
+			return __LINE__;
+		memcpy(r + rn, z + zo + 5, bl);
+		rn += bl;
+		zo += 5 + bl;
+	}
+	uint32_t a = 1, b = 0;
+	for (size_t i = 0; i < rn; i++) {
+		a = (a + r[i]) % 65521;
+		b = (b + a) % 65521;
+	}
+	if (rn != raw || zo + 4 != zn || be32(z + zo) != (b << 16 | a))
+		return __LINE__;
+	for (int y = 0; y < *h; y++) {
+		const unsigned char *row = r + y * stride;
+		if (row[0])
+			return __LINE__;
+		for (int x = 0; x < *w; x++)
+			px[y * *w + x] = (uint32_t)row[1 + 3 * x] << 16 | row[2 + 3 * x] << 8 | row[3 + 3 * x];
+	}
+	return 0;
+}
+
+static void png_roundtrip(int w, int h)
+{
+	struct pk_fb fb = { calloc((size_t)w * h, 4), w, h, w };
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			*pk_fb_at(&fb, x, y) = 0xff000000 | ((uint32_t)(x * 7 + y) << 8 ^ (uint32_t)(y * 13) << 16 ^ x);
+	char path[] = "/tmp/pk-png-XXXXXX";
+	const char *tmp = getenv("TMPDIR");
+	char tpath[256];
+	snprintf(tpath, sizeof(tpath), "%s/pk-png-XXXXXX", tmp ? tmp : "/tmp");
+	int fd = mkstemp(tmp ? tpath : path);
+	CHECK(fd >= 0);
+	CHECK_EQ(pk_png_write(fd, &fb), 0);
+	off_t len = lseek(fd, 0, SEEK_END);
+	CHECK_EQ(len, (long long)pk_png_size(w, h));
+	unsigned char *buf = malloc(len);
+	CHECK_EQ(pread(fd, buf, len, 0), len);
+	close(fd);
+	unlink(tmp ? tpath : path);
+	uint32_t *px = malloc((size_t)w * h * 4);
+	int rw = 0, rh = 0;
+	int bad = read_png(buf, len, &rw, &rh, px, (size_t)w * h);
+	if (bad)
+		fprintf(stderr, "png %dx%d: läsaren föll på rad %d\n", w, h, bad);
+	CHECK_EQ(bad, 0);
+	CHECK_EQ(rw, w);
+	CHECK_EQ(rh, h);
+	int diff = 0;
+	for (int i = 0; !bad && i < w * h; i++)
+		diff += px[i] != (fb.px[i] & 0xffffff);
+	CHECK_EQ(diff, 0);
+	free(px);
+	free(buf);
+	free(fb.px);
+}
+
+static void test_png(void)
+{
+	CHECK_EQ(pk_crc32(0, "123456789", 9), 0xcbf43926);
+	CHECK_EQ(pk_adler32(1, "Wikipedia", 9), 0x11e60398);
+	/* En pixel, ett block som precis fylls (21845 * 3 + 1 = 65536 byte rad: två block), skärmen. */
+	png_roundtrip(1, 1);
+	png_roundtrip(21845, 1);
+	png_roundtrip(3, 21845);
+	png_roundtrip(800, 1280);
+	/* Skrivfel syns. */
+	struct pk_fb fb = { (uint32_t[4]){ 0 }, 2, 2, 2 };
+	int p[2];
+	CHECK_EQ(pipe(p), 0);
+	close(p[0]);
+	signal(SIGPIPE, SIG_IGN);
+	CHECK_EQ(pk_png_write(p[1], &fb), -1);
+	CHECK_EQ(errno, EPIPE);
+	close(p[1]);
+	signal(SIGPIPE, SIG_DFL);
+	fb.w = PK_PNG_MAX_W + 1;
+	CHECK_EQ(pk_png_write(1, &fb), -1);
+}
+
 int main(void)
 {
 	test_abs_scaling();
@@ -837,6 +979,7 @@ int main(void)
 	crash_child(SIGSEGV);
 	test_loop();
 	test_repaint();
+	test_png();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;
