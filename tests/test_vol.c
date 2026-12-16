@@ -521,6 +521,100 @@ static void test_volbar(void)
 	rig_close(&r);
 }
 
+/* ---- Volymfältet i hemmets textrad ---- */
+
+static int vol_taps;
+static void on_volume(void *data)
+{
+	(void)data;
+	vol_taps++;
+}
+
+static int app_taps;
+static void on_app(void *data, int app)
+{
+	(void)data;
+	(void)app;
+	app_taps++;
+}
+
+/* Antal mörka (text-) pixlar i r på skärmen. */
+static int dark_px(struct rig *r, struct pk_rect a)
+{
+	int n = 0;
+	for (int y = a.y; y < a.y + a.h; y++)
+		for (int x = a.x; x < a.x + a.w; x++)
+			n += (screen_px(r, x, y) & 0xff) < 0x80;
+	return n;
+}
+
+static void test_home_field(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	struct pk_home *h = &r.ui.home;
+	pk_home_set_on_volume(h, on_volume, NULL);
+	pk_home_set_on_app(h, on_app, NULL);
+	struct pk_rect v = h->vol;
+	CHECK_EQ(v.w, pk_mm_to_px_x(&r.m, 107) - pk_mm_to_px_x(&r.m, 107 - 24));
+	CHECK_EQ(v.x + v.w, 800);
+	CHECK_EQ(dark_px(&r, v), 0); /* ingen mixer: inget fält */
+	struct pk_touch_event ev = tev(PK_TOUCH_DOWN, 0, v.x + v.w / 2, v.y + v.h / 2);
+	CHECK(!pk_home_touch(h, &ev));
+	CHECK_EQ(vol_taps, 0);
+
+	pk_home_set_volume(h, 45, false);
+	CHECK(pk_comp_has_damage(&r.c));
+	CHECK(pk_rect_contains(h->line, r.c.cur.r[0]));
+	frame(&r);
+	int field = dark_px(&r, v);
+	CHECK(field > 50);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-volym.ppm"), 0);
+	pk_home_set_volume(h, 45, false); /* samma: inget ritas */
+	CHECK(!pk_comp_has_damage(&r.c));
+	pk_home_set_volume(h, 45, true);
+	frame(&r);
+	CHECK(dark_px(&r, v) != field);
+	pk_home_set_volume(h, 45, false);
+	frame(&r);
+	CHECK_EQ(dark_px(&r, v), field);
+
+	/* Tryck på fältet: on_volume. MOTION och UP tas inte. */
+	CHECK(pk_home_touch(h, &ev));
+	CHECK_EQ(vol_taps, 1);
+	ev.type = PK_TOUCH_UP;
+	CHECK(!pk_home_touch(h, &ev));
+	CHECK_EQ(vol_taps, 1);
+
+	/* Lång text ritas inte in i fältet. */
+	for (int i = 0; i < 60; i++)
+		pk_home_type(h, "m", 'm');
+	frame(&r);
+	CHECK_EQ(dark_px(&r, v), field);
+	CHECK(dark_px(&r, (struct pk_rect){ v.x - 80, v.y, 80, v.h }) > 0);
+
+	/* Med en app visad är högerkanten ×, inte volym. */
+	pk_home_set_app_shown(h, "Terminal");
+	ev.type = PK_TOUCH_DOWN;
+	ev.x = 799;
+	CHECK(pk_home_touch(h, &ev));
+	CHECK_EQ(vol_taps, 1);
+	CHECK_EQ(app_taps, 1);
+	pk_home_set_volume(h, 50, false); /* syns inte nu, men när hemmet kommer tillbaka */
+	pk_home_set_app_shown(h, NULL);
+	frame(&r);
+	CHECK(dark_px(&r, v) > 50);
+	CHECK(pk_home_touch(h, &ev));
+	CHECK_EQ(vol_taps, 2);
+
+	pk_home_set_volume(h, -1, false);
+	frame(&r);
+	CHECK(pk_rect_contains(r.ui.home.line, v));
+	CHECK(!pk_home_touch(h, &ev));
+	rig_close(&r);
+}
+
 int main(void)
 {
 	test_pct_linear();
@@ -528,6 +622,7 @@ int main(void)
 	test_mixer();
 	test_volkeys();
 	test_volbar();
+	test_home_field();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;
