@@ -121,6 +121,34 @@ static void count_flip(void *data, uint64_t t_us)
 	flips++;
 }
 
+static long locked_kb(void)
+{
+	long kb = -1;
+	char line[128];
+	FILE *f = fopen("/proc/self/status", "re");
+	while (f && fgets(line, sizeof(line), f))
+		if (sscanf(line, "VmLck: %ld kB", &kb) == 1)
+			break;
+	if (f)
+		fclose(f);
+	return kb;
+}
+
+/* Efter mlockall låses nya egna ytbilder var för sig. */
+static void test_surface_lock(void)
+{
+	struct pk_comp c;
+	pk_comp_init(&c, 512, 512);
+	long before = locked_kb();
+	CHECK_EQ(pk_surface_alloc(&c, PK_SURF_KBD, 0, 0, 512, 512), 0); /* 1 MB */
+	CHECK_EQ(locked_kb(), before);
+	c.lock = true;
+	CHECK_EQ(pk_surface_alloc(&c, PK_SURF_BG, 0, 0, 512, 512), 0);
+	CHECK(locked_kb() >= before + 1024);
+	pk_comp_finish(&c);
+	CHECK_EQ(locked_kb(), before); /* free = munmap, låset går med */
+}
+
 static void test_composition(void)
 {
 	enum { W = 64, H = 96 };
@@ -670,6 +698,7 @@ int main(void)
 	test_mm();
 	test_rects();
 	test_composition();
+	test_surface_lock();
 	test_evdev();
 	test_touch_flags();
 	test_timelog();

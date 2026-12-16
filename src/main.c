@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
@@ -268,6 +269,28 @@ static void on_signal(void *data, int fd, short revents)
 	s->loop.quit = true;
 }
 
+/*
+ * Allt som finns nu (kod, ytor, dumb buffers, buffertar) låses i minnet: under last ska ett tryck
+ * inte vänta på att skalets sidor läses in från swap. Ytor som skapas senare låses var för sig.
+ */
+static void lock_memory(struct shell *s)
+{
+	if (mlockall(MCL_CURRENT)) {
+		fprintf(stderr, "pekskal: mlockall: %s, minnet låses inte\n", strerror(errno));
+		return;
+	}
+	s->comp.lock = true;
+	long kb = -1;
+	char line[128];
+	FILE *f = fopen("/proc/self/status", "re");
+	while (f && fgets(line, sizeof(line), f))
+		if (sscanf(line, "VmLck: %ld kB", &kb) == 1)
+			break;
+	if (f)
+		fclose(f);
+	fprintf(stderr, "pekskal: %.1f MB låsta i minnet\n", kb / 1024.0);
+}
+
 /* Bara om signalfd inte gick att få. */
 static struct shell *sig_shell;
 static void on_signal_handler(int sig)
@@ -492,6 +515,7 @@ int main(int argc, char **argv)
 	load_apps(&apps_list, apps, app_cmd, app_user);
 	if (pk_app_set_apps(&s.app, &apps_list, app_user))
 		fprintf(stderr, "pekskal: app-rutorna startar inga appar\n");
+	lock_memory(&s);
 
 	pk_loop_init(&s.loop);
 	pk_loop_set_prepare(&s.loop, prepare, &s);
