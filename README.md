@@ -39,9 +39,10 @@ läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb]
+    # Namn|kommando[|#rrggbb][|landscape]
     Terminal|foot
     Webb|epiphany|#3366cc
+    Spel|android-translation-layer spel.apk|landscape
 
 Felaktiga rader hoppas över med en rad på stderr. Ett tryck på rutan startar appen som
 `--app-user` via `WAYLAND_SOCKET`, eller visar den om den redan kör (rutan har då en liten
@@ -49,6 +50,17 @@ markering). Medan en app visas är raden överst `< Hem`, appens namn och `×`, 
 `xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till SIGKILL. Dolda appar får inga bilder
 kopierade och frame-callbacks en gång per sekund. En klient som ansluter via socketen blir en
 egen app, 'okänd'.
+
+`|landscape` gör appen liggande: medan den visas går appytan från textraden till skärmens
+nederkant (tangentbordet döljs) och appen får configure med bredd > höjd, på plattan 1280 minus
+textraden x 800. Skalet vrider bilden 90° medurs när det kopierar den till skärmen (i CPU, bara
+det skadade), så plattan ska hållas vriden moturs; pek vrids tillbaka till appens koordinater.
+Textraden med `< Hem` och `×` ligger kvar längs plattans (nu vänstra) kant. Läget väljs i listan,
+inte av appen: en Android-app med `screenOrientation="landscape"` eller `userLandscape` får raden
+när den läggs in (ATL behöver inget eget protokoll, den ritar bara i den storlek configure ger).
+
+Sätet har `wl_pointer` för toolkits som kräver den. En app utan `wl_touch` men med `wl_pointer`
+får ett finger i taget som vänster musknapp: enter, knapp ned, motion, knapp upp, leave.
 
 GPU-renderade appar (EGL/Mesa) får `zwp_linux_dmabuf_v1` version 4 med kortets renderingsnod som
 main_device: bara XRGB8888, ARGB8888, XBGR8888 och ABGR8888 med modifier LINEAR. Ingen scanout:
