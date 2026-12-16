@@ -22,6 +22,7 @@ struct kms {
 	uint32_t handle[2], fb_id[2];
 	size_t size[2];
 	bool master;
+	uint32_t dpms; /* connectorns DPMS-property, 0 = ingen: stäng av CRTC:n i stället */
 };
 
 static void on_page_flip(int fd, unsigned seq, unsigned sec, unsigned usec, void *data)
@@ -49,6 +50,32 @@ static int kms_flip(struct pk_display *d)
 	return 0;
 }
 
+static int kms_set_power(struct pk_display *d, bool on)
+{
+	struct kms *k = (struct kms *)d;
+	int r = k->dpms ? drmModeConnectorSetProperty(d->fd, k->conn_id, k->dpms, on ? DRM_MODE_DPMS_ON : DRM_MODE_DPMS_OFF)
+		: on ? drmModeSetCrtc(d->fd, k->crtc_id, k->fb_id[d->front], 0, 0, &k->conn_id, 1, &k->mode)
+		     : drmModeSetCrtc(d->fd, k->crtc_id, 0, 0, 0, NULL, 0, NULL);
+	if (r)
+		fprintf(stderr, "pekskal: skärmen %s: %s\n", on ? "på" : "av", strerror(errno));
+	return r ? -1 : 0;
+}
+
+/* Connectorns property med namnet name, 0 om den saknas. */
+static uint32_t find_prop(int fd, uint32_t conn_id, const char *name)
+{
+	drmModeObjectProperties *props = drmModeObjectGetProperties(fd, conn_id, DRM_MODE_OBJECT_CONNECTOR);
+	uint32_t id = 0;
+	for (uint32_t i = 0; props && i < props->count_props && !id; i++) {
+		drmModePropertyRes *p = drmModeGetProperty(fd, props->props[i]);
+		if (p && !strcmp(p->name, name))
+			id = p->prop_id;
+		drmModeFreeProperty(p);
+	}
+	drmModeFreeObjectProperties(props);
+	return id;
+}
+
 static void kms_close(struct pk_display *d)
 {
 	struct kms *k = (struct kms *)d;
@@ -56,6 +83,9 @@ static void kms_close(struct pk_display *d)
 	struct pollfd p = { .fd = d->fd, .events = POLLIN };
 	while (d->pending && poll(&p, 1, 200) > 0)
 		kms_dispatch(d);
+	/* Den som tar över skärmen efter oss ska få den tänd. */
+	if (d->off && !kms_set_power(d, true))
+		d->off = false;
 	if (k->saved) {
 		/* Var CRTC:n av när vi kom, stäng av den igen: inga connectorer, inget mode. */
 		drmModeCrtc *c = k->saved;
@@ -87,6 +117,7 @@ static const struct pk_display_ops kms_ops = {
 	.flip = kms_flip,
 	.dispatch = kms_dispatch,
 	.close = kms_close,
+	.set_power = kms_set_power,
 };
 
 static int find_crtc(int fd, drmModeRes *res, drmModeConnector *conn, uint32_t *crtc_id)
@@ -204,6 +235,9 @@ struct pk_display *pk_display_open_kms(const char *card_path)
 			goto fail;
 		}
 	}
+	k->dpms = find_prop(d->fd, k->conn_id, "DPMS");
+	if (!k->dpms)
+		fprintf(stderr, "pekskal: connectorn saknar DPMS, skärmen släcks genom att stänga av CRTC:n\n");
 	k->saved = drmModeGetCrtc(d->fd, k->crtc_id);
 	if (drmModeSetCrtc(d->fd, k->crtc_id, k->fb_id[0], 0, 0, &k->conn_id, 1, &k->mode)) {
 		fprintf(stderr, "pekskal: modeset: %s\n", strerror(errno));

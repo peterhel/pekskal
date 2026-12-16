@@ -38,9 +38,16 @@ struct pk_fb *pk_display_back(struct pk_display *d);
 /* Bufferten som visas (för PPM-dump i tester). */
 struct pk_fb *pk_display_front(struct pk_display *d);
 
-/* Be om flip till back vid nästa vblank. -1 vid fel. */
+/* Be om flip till back vid nästa vblank. -1 vid fel, och när skärmen är av. */
 int pk_display_flip(struct pk_display *d);
 bool pk_display_flip_pending(const struct pk_display *d);
+
+/*
+ * Skärmen av (DPMS off) eller på igen. Bara när ingen flip är på väg (-1 annars, eller vid fel).
+ * Det som visades före av visas igen efter på; inga flippar medan den är av.
+ */
+int pk_display_set_power(struct pk_display *d, bool on);
+bool pk_display_on(const struct pk_display *d);
 
 /* fd att polla efter flip-händelser; -1 för headless. */
 int pk_display_fd(const struct pk_display *d);

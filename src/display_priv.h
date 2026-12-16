@@ -8,6 +8,7 @@ struct pk_display_ops {
 	int (*flip)(struct pk_display *d);
 	int (*dispatch)(struct pk_display *d);
 	void (*close)(struct pk_display *d);
+	int (*set_power)(struct pk_display *d, bool on); /* NULL = bara flaggan (headless) */
 };
 
 struct pk_display {
@@ -15,6 +16,7 @@ struct pk_display {
 	struct pk_fb buf[2];
 	int front;
 	bool pending;
+	bool off; /* DPMS off */
 	int fd;
 	int w_mm, h_mm;
 	pk_flip_cb flip_cb;

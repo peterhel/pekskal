@@ -238,6 +238,21 @@ static void test_composition(void)
 	CHECK_EQ(*pk_fb_at(&snap, 0, 64), BLUE);
 	CHECK_EQ(*pk_fb_at(&snap, W - 1, H - 1), BLUE);
 	free(snap.px);
+
+	/* Skärmen av: inga flippar, bilden står kvar; på igen: flippar som förr. */
+	CHECK(pk_display_on(d));
+	CHECK_EQ(pk_display_set_power(d, false), 0);
+	CHECK(!pk_display_on(d));
+	int before = flips;
+	pk_comp_paint(&c, pk_display_back(d));
+	CHECK_EQ(pk_display_flip(d), -1);
+	CHECK_EQ(flips, before);
+	CHECK_EQ(px(d, 0, 64), BLUE);
+	CHECK_EQ(pk_display_set_power(d, false), 0); /* redan av */
+	CHECK_EQ(pk_display_set_power(d, true), 0);
+	CHECK(pk_display_on(d));
+	frame(&c, d);
+	CHECK_EQ(flips, before + 1);
 	frame(&c, d);
 
 	/* Göm tangentbordet: bakgrunden under syns. Skada på osynlig yta räknas inte. */
