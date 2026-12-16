@@ -648,10 +648,16 @@ static void test_applist(void)
 			   "Sist|sist\n"
 			   "Spel|spel|landscape\n"
 			   "Spel2|spel2| #00ff00 | landscape\n"
-			   "Spel3|spel3|liggande";
-	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 5);
+			   "Spel3|spel3|liggande\n"
+			   "Film|film|ljud\n"
+			   "Spel4|spel4| ljud |#0000ff|landscape\n"
+			   "Spel5|spel5|Ljud";
+	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 7);
 	fclose(err);
-	CHECK_EQ(l.n, 5);
+	CHECK_EQ(l.n, 7);
+	CHECK(l.a[5].audio && !l.a[5].landscape && !l.a[5].has_color && !strcmp(l.a[5].cmd, "film"));
+	CHECK(l.a[6].audio && l.a[6].landscape && l.a[6].has_color && l.a[6].color == 0x0000ff);
+	CHECK(!l.a[0].audio && !l.a[3].audio && !l.a[4].audio);
 	CHECK(l.a[3].landscape && !l.a[3].has_color && !strcmp(l.a[3].cmd, "spel"));
 	CHECK(l.a[4].landscape && l.a[4].has_color && l.a[4].color == 0x00ff00);
 	CHECK(!l.a[0].landscape && !l.a[1].landscape);
@@ -663,21 +669,22 @@ static void test_applist(void)
 	int lines = 0;
 	for (size_t i = 0; i < errlen; i++)
 		lines += errbuf[i] == '\n';
-	CHECK_EQ(lines, 7);
+	CHECK_EQ(lines, 8);
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb eller landscape"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape eller ljud"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
+	CHECK(strstr(errbuf, "test.conf:17: fälten")); /* 'Ljud': bara gemener, som landscape */
 	free(errbuf);
 
 	/* Användarens fil efter systemets: samma namn ersätts på sin plats, nya sist. */
 	CHECK_EQ(pk_applist_parse(&l, "Webb|firefox\nNy|ny|#ffffff\n", "user.conf", NULL), 2);
-	CHECK_EQ(l.n, 6);
+	CHECK_EQ(l.n, 8);
 	CHECK(!strcmp(l.a[1].name, "Webb") && !strcmp(l.a[1].cmd, "firefox") && !l.a[1].has_color);
-	CHECK(!strcmp(l.a[5].name, "Ny"));
+	CHECK(!strcmp(l.a[7].name, "Ny"));
 
 	/* För långa fält, och en full lista. */
 	char longline[400];
