@@ -48,5 +48,10 @@ under 40 MB RSS med hem + tangentbord. Lomiri var för tungt.
 
 ## Git
 
-- Basgren `main`, lokalt repo, ingen remote. Ingen pushar.
-- Arbetare committar på sin gren; orkestreraren granskar och slår ihop med `--no-ff`.
+- Basgren `main`, publikt på github.com/peterhel/pekskal. Små, fokuserade commits: en sak per
+  commit, bygger och testar grönt var för sig.
+- Arbetare committar på sin gren och pushar aldrig. Orkestreraren granskar, slår ihop med
+  `--no-ff` och pushar `main` direkt efter varje ihopslagning. q/-grenar pushas inte.
+- Repot är publikt: inga IP-adresser, lösenord, nycklar eller sökvägar till privata mappar i
+  commits. Sådant står i CLAUDE.local.md, som inte checkas in.
+- Commit-identitet: `Peter <2047120+peterhel@users.noreply.github.com>` (satt i repots config).
