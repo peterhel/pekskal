@@ -193,8 +193,8 @@ static int open_dev(const char *path, unsigned type, unsigned code, bool must, F
 		close(fd);
 		return -1;
 	}
-	char name[64] = "?";
-	ioctl(fd, EVIOCGNAME(sizeof(name)), name);
+	char name[65] = "?"; /* EVIOCGNAME avslutar inte ett namn som fyller bufferten */
+	ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
 	if (log)
 		fprintf(log, "pekskal: %s '%s'%s\n", path, name, ok ? "" : " saknar det som söks, används ändå");
 	return fd;
