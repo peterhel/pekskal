@@ -272,6 +272,7 @@ int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, b
 int pk_mixer_find(const char *card_id, bool verbose, FILE *log)
 {
 	int found = -1;
+	bool exact = false;
 	char path[32];
 	for (int i = 0; i < 32; i++) {
 		snprintf(path, sizeof(path), "/dev/snd/controlC%d", i);
@@ -289,11 +290,15 @@ int pk_mixer_find(const char *card_id, bool verbose, FILE *log)
 			fprintf(log, "pekskal: ljudkort %d '%.16s'\n", i, id);
 		if (!strncmp(id, card_id, sizeof(info.id))) {
 			found = i;
+			exact = true;
 			break;
 		}
 		if (found < 0 && strstr(id, card_id))
 			found = i;
 	}
+	if (found >= 0 && log)
+		fprintf(log, "pekskal: ljudkort %d för '%s'%s\n", found, card_id,
+			exact ? "" : " (delsträng: inget kort heter exakt så)");
 	return found;
 }
 

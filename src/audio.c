@@ -322,7 +322,9 @@ static int dev_module(const char *dev, char *out, size_t size)
 		return -1;
 	const char *name = strrchr(real, '/');
 	name = name ? name + 1 : real;
-	int r = *name && strlen(name) < size ? 0 : -1;
+	/* Bara ljudprocessorns drivrutiner: inget annat ska laddas ur som root. */
+	bool dsp = !strncmp(name, "snd_sof_", 8) || !strncmp(name, "snd_intel_sst", 13);
+	int r = dsp && strlen(name) < size ? 0 : -1;
 	if (!r)
 		snprintf(out, size, "%s", name);
 	free(real);

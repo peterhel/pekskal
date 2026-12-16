@@ -111,8 +111,9 @@ void pk_audio_inotify(struct pk_audio *a, uint64_t now_us);
  * Ljudprocessorns modul för kortet i sys (t.ex. /sys/class/sound/card0): kortets enhet är
  * maskindrivrutinens (bytcr_rt5640), och den registreras av ljudprocessorns drivrutin med
  * processorn som förälder. Förälderns driver/module (snd_sof_acpi_intel_byt eller
- * snd_intel_sst_acpi), annars enhetens egen. 0 och namnet i out, -1 om ingen modul syns (inbyggd
- * drivrutin, inget kort).
+ * snd_intel_sst_acpi), annars enhetens egen; bara moduler som börjar med snd_sof_ eller
+ * snd_intel_sst godtas (inget orelaterat, som snd_usb_audio, laddas ur). 0 och namnet i out, -1
+ * om ingen sådan modul syns (inbyggd drivrutin, annan drivrutin, inget kort).
  */
 int pk_audio_find_module(const char *sys, char *out, size_t size);
 

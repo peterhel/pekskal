@@ -1266,14 +1266,17 @@ static void test_audio_module(void)
 	const char *dirs[] = { "module", "module/snd_intel_sst_acpi", "module/snd_soc_sst_bytcr_rt5640",
 			       "drivers", "devices", "devices/80860F28:00", "devices/80860F28:00/bytcr_rt5640",
 			       "devices/lone", "class", "class/sound", "class/sound/card0", "class/sound/card1",
-			       "class/sound/card2", "class/sound/card3" };
+			       "class/sound/card2", "class/sound/card3", "class/sound/card4", "class/sound/card5",
+			       "module/pcieportdrv", "module/snd_sof_pci_intel_tgl", "devices/pci0",
+			       "devices/pci0/usb1", "devices/sof" };
 	for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
 		snprintf(p, sizeof(p), "%s/%s", root, dirs[i]);
 		CHECK_EQ(mkdir(p, 0700), 0);
 	}
 	/* Drivrutinerna: katalog med module -> ../../module/NAMN. */
-	const char *drv[][2] = { { "intel_sst_acpi", "snd_intel_sst_acpi" }, { "bytcr_rt5640", "snd_soc_sst_bytcr_rt5640" } };
-	for (int i = 0; i < 2; i++) {
+	const char *drv[][2] = { { "intel_sst_acpi", "snd_intel_sst_acpi" }, { "bytcr_rt5640", "snd_soc_sst_bytcr_rt5640" },
+				 { "pcieport", "pcieportdrv" }, { "sof-audio-pci", "snd_sof_pci_intel_tgl" } };
+	for (int i = 0; i < 4; i++) {
 		snprintf(p, sizeof(p), "%s/drivers/%s", root, drv[i][0]);
 		mkdir(p, 0700);
 		snprintf(p, sizeof(p), "%s/drivers/%s/module", root, drv[i][0]);
@@ -1286,26 +1289,40 @@ static void test_audio_module(void)
 	CHECK_EQ(symlink("../../../drivers/bytcr_rt5640", p), 0);
 	snprintf(p, sizeof(p), "%s/devices/lone/driver", root);
 	CHECK_EQ(symlink("../../drivers/bytcr_rt5640", p), 0);
-	/* card0: förälderns modul. card1: föräldern har ingen drivrutin, enhetens egen. card2: ingen
-	 * modul alls (inbyggd). card3: ingen enhet. */
+	/* card0: förälderns modul. card1: bara enhetens egen, som inte är en ljudprocessor. card2: ingen
+	 * modul alls (inbyggd). card3: ingen enhet. card4: en orelaterad förälder (pcieport). card5:
+	 * enhetens egen är en SOF-modul. */
 	snprintf(p, sizeof(p), "%s/class/sound/card0/device", root);
 	CHECK_EQ(symlink("../../../devices/80860F28:00/bytcr_rt5640", p), 0);
 	snprintf(p, sizeof(p), "%s/class/sound/card1/device", root);
 	CHECK_EQ(symlink("../../../devices/lone", p), 0);
 	snprintf(p, sizeof(p), "%s/class/sound/card2/device", root);
 	CHECK_EQ(symlink("../../../devices", p), 0);
+	snprintf(p, sizeof(p), "%s/devices/pci0/driver", root);
+	CHECK_EQ(symlink("../../drivers/pcieport", p), 0);
+	snprintf(p, sizeof(p), "%s/class/sound/card4/device", root);
+	CHECK_EQ(symlink("../../../devices/pci0/usb1", p), 0);
+	snprintf(p, sizeof(p), "%s/devices/sof/driver", root);
+	CHECK_EQ(symlink("../../drivers/sof-audio-pci", p), 0);
+	snprintf(p, sizeof(p), "%s/class/sound/card5/device", root);
+	CHECK_EQ(symlink("../../../devices/sof", p), 0);
 
 	char mod[PK_AUDIO_MODULE_MAX] = "";
 	snprintf(p, sizeof(p), "%s/class/sound/card0", root);
 	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), 0);
 	CHECK(!strcmp(mod, "snd_intel_sst_acpi"));
+	/* card1: föräldern har ingen drivrutin, enhetens egen är ingen ljudprocessor: ingen. */
 	snprintf(p, sizeof(p), "%s/class/sound/card1", root);
-	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), 0);
-	CHECK(!strcmp(mod, "snd_soc_sst_bytcr_rt5640"));
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), -1);
 	snprintf(p, sizeof(p), "%s/class/sound/card2", root);
 	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), -1);
 	snprintf(p, sizeof(p), "%s/class/sound/card3", root);
 	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), -1);
+	snprintf(p, sizeof(p), "%s/class/sound/card4", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), -1);
+	snprintf(p, sizeof(p), "%s/class/sound/card5", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), 0);
+	CHECK(!strcmp(mod, "snd_sof_pci_intel_tgl"));
 	snprintf(p, sizeof(p), "%s/class/sound/card0", root);
 	CHECK_EQ(pk_audio_find_module(p, mod, 5), -1); /* får inte plats */
 
