@@ -101,7 +101,7 @@ static void op_cancel(void *data)
 
 static int op_play(void *data, char *const *urls, int n, int start)
 {
-	return mu_player_play(((struct musik *)data)->player, urls, n, start);
+	return mu_player_play(((struct musik *)data)->player, urls, n, start, 0);
 }
 
 static void op_toggle(void *data) { mu_player_toggle(((struct musik *)data)->player); }
@@ -453,7 +453,7 @@ static int run_headless(struct musik *mu, const char *dump, const char *play, in
 		char *urls[] = { (char *)play };
 		mu_list_clear(&mu->app.queue);
 		mu_list_add(&mu->app.queue, play, "", "");
-		if (mu_player_play(mu->player, urls, 1, 0)) {
+		if (mu_player_play(mu->player, urls, 1, 0, 0)) {
 			fprintf(stderr, "pkmusik: kan inte spela %s\n", play);
 			free(px);
 			return 1;

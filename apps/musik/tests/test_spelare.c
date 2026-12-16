@@ -1,0 +1,347 @@
+/*
+ * pkspelare som egen process (riktig mpv, ao=null) mot en WAV som testet skriver: protokollet
+ * över socketen, prenumeration (positionen högst en gång i sekunden), paus, hopp, fel som syns
+ * i tillståndet utan adress, tillståndsfilen (0600) och att en ny pkspelare fortsätter pausad
+ * där den förra slutade. argv[1] = pkspelare.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "proto.h"
+
+static int failed, checks;
+
+#define CHECK(c)                                                                     \
+	do {                                                                         \
+		checks++;                                                            \
+		if (!(c)) {                                                          \
+			failed++;                                                    \
+			fprintf(stderr, "%s:%d: FEL: %s\n", __FILE__, __LINE__, #c); \
+		}                                                                    \
+	} while (0)
+
+static char tmp[256], sock[300], statef[300], errlog[300], wav[300];
+static const char *bin;
+
+static long now_ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void put16(FILE *f, unsigned v) { fputc(v & 0xff, f); fputc(v >> 8 & 0xff, f); }
+static void put32(FILE *f, uint32_t v) { put16(f, v & 0xffff); put16(f, v >> 16); }
+
+/* secs s tyst ljud, 8 kHz mono 16 bit. */
+static void write_wav(const char *path, int secs)
+{
+	FILE *f = fopen(path, "wb");
+	uint32_t n = 8000u * secs;
+	fputs("RIFF", f);
+	put32(f, 36 + n * 2);
+	fputs("WAVEfmt ", f);
+	put32(f, 16);
+	put16(f, 1);
+	put16(f, 1);
+	put32(f, 8000);
+	put32(f, 16000);
+	put16(f, 2);
+	put16(f, 16);
+	fputs("data", f);
+	put32(f, n * 2);
+	for (uint32_t i = 0; i < n; i++)
+		put16(f, (i / 20) % 2 ? 0x0400 : 0xfc00);
+	fclose(f);
+}
+
+static bool real; /* socket(AF_UNIX) går: anslut via sökvägen */
+
+static int dial(void)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	if (strlen(sock) >= sizeof(a.sun_path))
+		return -1;
+	strcpy(a.sun_path, sock);
+	for (long end = now_ms() + 3000; now_ms() < end;) {
+		int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+		if (fd >= 0 && connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0)
+			return fd;
+		if (fd >= 0)
+			close(fd);
+		usleep(20000);
+	}
+	return -1;
+}
+
+/* Starta pkspelare och ge n anslutningar till den i conn. */
+static pid_t start_spelare(int *conn, int n)
+{
+	int peer[4];
+	char fdarg[4][16];
+	for (int i = 0; i < n && !real; i++) {
+		int sv[2];
+		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv))
+			exit(2);
+		conn[i] = sv[0];
+		peer[i] = sv[1];
+		snprintf(fdarg[i], sizeof(fdarg[i]), "%d", sv[1]);
+	}
+	pid_t pid = fork();
+	if (pid == 0) {
+		int err = open(errlog, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+		if (err >= 0)
+			dup2(err, 2);
+		const char *args[16] = { bin, "--state", statef, "--ao", "null", "--socket", real ? sock : "" };
+		int a = 7;
+		for (int i = 0; i < n && !real; i++) {
+			fcntl(peer[i], F_SETFD, 0);
+			args[a++] = "--fd";
+			args[a++] = fdarg[i];
+		}
+		execv(bin, (char **)args);
+		_exit(127);
+	}
+	for (int i = 0; i < n; i++) {
+		if (real)
+			conn[i] = dial();
+		else
+			close(peer[i]);
+	}
+	return pid;
+}
+
+static void say(int fd, const char *line)
+{
+	send(fd, line, strlen(line), MSG_NOSIGNAL);
+}
+
+/* Nästa paket (högst ms), NUL-avslutat. -1 vid timeout eller stängd. */
+static int hear(int fd, char *buf, size_t n, int ms)
+{
+	struct pollfd p = { .fd = fd, .events = POLLIN };
+	if (poll(&p, 1, ms) <= 0)
+		return -1;
+	ssize_t r = recv(fd, buf, n - 1, 0);
+	if (r <= 0)
+		return -1;
+	buf[r] = 0;
+	return (int)r;
+}
+
+/* Skicka line och läs svaret. */
+static char reply[65536];
+static const char *ask(int fd, const char *line)
+{
+	say(fd, line);
+	if (hear(fd, reply, sizeof(reply), 2000) < 0)
+		reply[0] = 0;
+	return reply;
+}
+
+static int ask_state(int fd, struct mu_state *st)
+{
+	const char *r = ask(fd, "state");
+	return mu_state_parse(r, strlen(r), st);
+}
+
+/* Läs prenumerationens rader tills cond(st) (högst ms). Alla rader samlas i all. */
+static char all[1 << 16];
+static size_t all_n;
+static int wait_state(int fd, struct mu_state *st, bool (*cond)(const struct mu_state *), int ms)
+{
+	char buf[8192];
+	for (long end = now_ms() + ms; now_ms() < end;) {
+		if (hear(fd, buf, sizeof(buf), (int)(end - now_ms())) < 0)
+			break;
+		if (all_n + strlen(buf) + 2 < sizeof(all)) {
+			all_n += (size_t)snprintf(all + all_n, sizeof(all) - all_n, "%s\n", buf);
+		}
+		if (buf[0] != '{')
+			continue;
+		mu_state_clear(st);
+		if (mu_state_parse(buf, strlen(buf), st) == 0 && cond(st))
+			return 0;
+	}
+	return -1;
+}
+
+static bool playing_1s(const struct mu_state *s) { return s->index == 0 && !s->paused && s->pos >= 1; }
+static bool is_paused(const struct mu_state *s) { return s->paused; }
+static bool after_10(const struct mu_state *s) { return s->index == 0 && s->pos >= 10 && s->pos < 13; }
+static bool has_error(const struct mu_state *s) { return s->error != NULL; }
+static bool any(const struct mu_state *s) { (void)s; return true; }
+
+static pid_t peer_pid(int fd)
+{
+	struct ucred cr;
+	socklen_t len = sizeof(cr);
+	return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) ? -1 : cr.pid;
+}
+
+int main(int argc, char **argv)
+{
+	bin = argc > 1 ? argv[1] : "../pkspelare";
+	const char *t = getenv("TMPDIR");
+	snprintf(tmp, sizeof(tmp), "%s/pkspelare-XXXXXX", t && *t ? t : "/tmp");
+	if (!mkdtemp(tmp))
+		return 2;
+	snprintf(sock, sizeof(sock), "%s/pkspelare", tmp);
+	snprintf(statef, sizeof(statef), "%s/state/pkspelare.json", tmp);
+	snprintf(errlog, sizeof(errlog), "%s/stderr.log", tmp);
+	snprintf(wav, sizeof(wav), "%s/ton med mellanslag.wav", tmp);
+	write_wav(wav, 40);
+
+	int probe = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	real = probe >= 0;
+	if (probe >= 0)
+		close(probe);
+	else
+		printf("test_spelare: unix-socketar går inte att skapa (%s, sandlåda?): socketpairs i stället\n",
+		       strerror(errno));
+
+	int conn[2];
+	pid_t pid = start_spelare(conn, 2);
+	int fd = conn[0], sub = conn[1];
+	CHECK(fd >= 0 && sub >= 0);
+	if (fd < 0 || sub < 0)
+		return 1;
+	struct stat st;
+	int wst;
+	if (real) {
+		CHECK(peer_pid(fd) == pid);
+		CHECK(stat(sock, &st) == 0 && (st.st_mode & 0777) == 0600);
+		/* En andra pkspelare på samma socket avslutar direkt. */
+		pid_t second = start_spelare(NULL, 0);
+		waitpid(second, &wst, 0);
+		CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	}
+
+	/* Tomt från början; fel kommando ger 'err'. */
+	struct mu_state s = { 0 };
+	CHECK(ask_state(fd, &s) == 0 && s.index == -1 && s.count == 0);
+	mu_state_clear(&s);
+	CHECK(!strncmp(ask(fd, "spela"), "err ", 4));
+	CHECK(!strncmp(ask(fd, "seek x"), "err ", 4));
+	CHECK(!strcmp(ask(fd, "toggle"), "ok")); /* inget att spela: gör inget */
+
+	/* Prenumerera i en andra anslutning, spela från den första. */
+	CHECK(!strncmp(ask(sub, "subscribe"), "{", 1));
+	struct mu_playlist l = { 0 };
+	mu_playlist_add(&l, "Ton", "Testaren", wav, "local");
+	mu_playlist_add(&l, "Hemlig", "", "http://127.0.0.1:9/ström?api_key=HEMLIG", "jellyfin");
+	char *play = mu_cmd_play(&l, 0);
+	CHECK(!strcmp(ask(fd, play), "ok"));
+	free(play);
+	CHECK(wait_state(sub, &s, playing_1s, 5000) == 0);
+	CHECK(s.title && !strcmp(s.title, "Ton"));
+	CHECK(s.sub && !strcmp(s.sub, "Testaren"));
+	CHECK(s.count == 2);
+	CHECK(s.dur > 39 && s.dur < 41);
+
+	/* Medan det spelar: en rad per sekund, inte fler. */
+	char buf[8192];
+	int lines = 0;
+	for (long end = now_ms() + 3000; now_ms() < end;)
+		lines += hear(sub, buf, sizeof(buf), (int)(end - now_ms())) > 0;
+	printf("pkspelare: %d tillståndsrader på 3 s\n", lines);
+	CHECK(lines >= 2 && lines <= 4);
+
+	/* Paus: rapporteras, och positionen står still. */
+	CHECK(!strcmp(ask(fd, "pause"), "ok"));
+	CHECK(wait_state(sub, &s, is_paused, 2000) == 0);
+	double p0 = s.pos;
+	CHECK(hear(sub, buf, sizeof(buf), 1500) < 0); /* inga rader medan den är pausad */
+	mu_state_clear(&s);
+	CHECK(ask_state(fd, &s) == 0 && s.paused && s.pos - p0 < 0.1);
+	mu_state_clear(&s);
+	/* Tillståndsfilen: 0600, med listan. */
+	CHECK(stat(statef, &st) == 0 && (st.st_mode & 0777) == 0600);
+
+	/* Hopp, och fortsätt. */
+	CHECK(!strcmp(ask(fd, "seek 10"), "ok"));
+	CHECK(!strcmp(ask(fd, "resume"), "ok"));
+	CHECK(wait_state(sub, &s, after_10, 3000) == 0);
+	CHECK(!strcmp(ask(fd, "volume 30"), "ok"));
+	mu_state_clear(&s);
+	CHECK(ask_state(fd, &s) == 0 && s.volume == 30);
+	mu_state_clear(&s);
+
+	/* Avsluta (SIGTERM) mitt i: en ny pkspelare har samma lista, pausad på samma ställe. */
+	struct mu_state before;
+	ask_state(fd, &before);
+	kill(pid, SIGTERM);
+	waitpid(pid, &wst, 0);
+	CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	CHECK(access(sock, F_OK) != 0); /* socketen togs bort (eller fanns aldrig) */
+	close(fd);
+	close(sub);
+	pid = start_spelare(conn, 2);
+	fd = conn[0];
+	sub = conn[1];
+	CHECK(ask_state(fd, &s) == 0);
+	CHECK(s.index == 0 && s.paused && s.count == 2);
+	CHECK(s.title && !strcmp(s.title, "Ton"));
+	CHECK(s.pos > before.pos - 1 && s.pos < before.pos + 1);
+	printf("pkspelare: sparad position %.1f s, före %.1f s\n", s.pos, before.pos);
+	mu_state_clear(&before);
+	double saved = s.pos;
+	mu_state_clear(&s);
+	ask(sub, "subscribe");
+	CHECK(!strcmp(ask(fd, "toggle"), "ok")); /* startar mpv, från den sparade positionen */
+	CHECK(wait_state(sub, &s, playing_1s, 5000) == 0);
+	CHECK(s.pos >= saved - 0.5);
+
+	/* Nästa spår går inte att öppna: felet med namnet, aldrig adressen. */
+	all_n = 0;
+	CHECK(!strcmp(ask(fd, "next"), "ok"));
+	CHECK(wait_state(sub, &s, has_error, 5000) == 0);
+	CHECK(s.error_title && !strcmp(s.error_title, "Hemlig"));
+	mu_state_clear(&s);
+	wait_state(sub, &s, any, 500);
+	mu_state_clear(&s);
+	CHECK(ask_state(fd, &s) == 0 && !s.error); /* felet rapporteras en gång */
+	mu_state_clear(&s);
+
+	/* stop: tomt, och tillståndsfilen borta. */
+	CHECK(!strcmp(ask(fd, "stop"), "ok"));
+	CHECK(ask_state(fd, &s) == 0 && s.index == -1 && s.count == 0);
+	mu_state_clear(&s);
+	CHECK(access(statef, F_OK) != 0);
+
+	kill(pid, SIGTERM);
+	waitpid(pid, &wst, 0);
+	close(fd);
+	close(sub);
+
+	char log[8192] = "";
+	FILE *lf = fopen(errlog, "r");
+	size_t n = lf ? fread(log, 1, sizeof(log) - 1, lf) : 0;
+	log[n] = 0;
+	if (lf)
+		fclose(lf);
+	printf("pkspelare stderr:\n%s", log);
+	CHECK(strstr(log, "pkspelare: kunde inte spela \"Hemlig\": ") != NULL);
+	CHECK(!strstr(log, "HEMLIG") && !strstr(log, "api_key") && !strstr(log, "127.0.0.1"));
+	CHECK(!strstr(all, "HEMLIG") && !strstr(all, "api_key"));
+	mu_playlist_clear(&l);
+
+	char cmd[300];
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", tmp);
+	if (system(cmd))
+		fprintf(stderr, "kunde inte ta bort %s\n", tmp);
+	printf("test_spelare: %d kontroller, %d fel\n", checks, failed);
+	return failed ? 1 : 0;
+}

@@ -18,10 +18,15 @@ PK_O := $(PK:%=$(B)/pk_%.o)
 CORE_O := $(CORE:%=$(B)/%.o)
 APP_O := $(B)/http.o $(B)/player.o $(B)/main.o $(B)/xdg-shell-protocol.o
 
-all: pkmusik
+all: pkmusik pkspelare
 
 pkmusik: $(PK_O) $(CORE_O) $(APP_O)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(APP_LIBS)
+
+# Uppspelningen: libmpv (dlopen), protokollet; ingen Wayland, ingen freetype.
+SPELARE_O := $(B)/spelare.o $(B)/player.o $(B)/proto.o $(B)/json.o
+pkspelare: $(SPELARE_O)
+	$(CC) $(CFLAGS) -o $@ $^
 
 $(B)/test_musik: $(PK_O) $(CORE_O) $(B)/test_musik.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
@@ -58,10 +63,16 @@ $(B)/pk_%.o: $(TOP)/src/%.c $(TOP)/src/*.h $(SRV_H) | $(B)
 $(B)/main.o: src/main.c src/*.h $(B)/xdg-shell-client-protocol.h | $(B)
 	$(CC) $(CFLAGS) $(APP_CFLAGS) -I$(B) -c -o $@ $<
 
-$(B)/http.o $(B)/player.o: $(B)/%.o: src/%.c src/*.h | $(B)
+$(B)/http.o $(B)/player.o $(B)/spelare.o: $(B)/%.o: src/%.c src/*.h | $(B)
 	$(CC) $(CFLAGS) $(APP_CFLAGS) -c -o $@ $<
 
 $(B)/%.o: src/%.c src/*.h third_party/jsmn/jsmn.h | $(B)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(B)/test_spelare: $(B)/proto.o $(B)/json.o $(B)/test_spelare.o
+	$(CC) $(CFLAGS) -o $@ $^
+
+$(B)/test_spelare.o: tests/test_spelare.c src/proto.h | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(B)/test_http: $(B)/http.o $(B)/test_http.o
@@ -85,12 +96,13 @@ $(B)/%-protocol.o: $(B)/%-protocol.c
 $(B):
 	mkdir -p $@
 
-test: $(B)/test_musik $(B)/test_http $(B)/test_wl_musik $(B)/test_launch_musik pkmusik
-	cd $(B) && ./test_musik ../tests && ./test_http && ./test_wl_musik ../pkmusik && \
-		./test_launch_musik ../pkmusik
+test: $(B)/test_musik $(B)/test_http $(B)/test_spelare $(B)/test_wl_musik $(B)/test_launch_musik \
+		pkmusik pkspelare
+	cd $(B) && ./test_musik ../tests && ./test_http && ./test_spelare ../pkspelare && \
+		./test_wl_musik ../pkmusik && ./test_launch_musik ../pkmusik
 
 clean:
-	rm -rf $(B) pkmusik
+	rm -rf $(B) pkmusik pkspelare
 
 .PHONY: all test clean
 .SECONDARY:

@@ -1,0 +1,547 @@
+/*
+ * pkspelare: musikens uppspelning i en egen process, utan Wayland, så att musiken spelar vidare
+ * när skalet eller pkmusik startas om. Äger libmpv (player.c), spellistan, positionen, pausen och
+ * volymen. Styrs över en unix-socket (proto.h), bara av samma användare (SO_PEERCRED).
+ *
+ * Senaste spellistan och indexet sparas i ~/.local/state/pkspelare.json (0600), positionen också
+ * utom för radio. Vid start läses den in pausad: inget spelar förrän någon säger resume/toggle,
+ * och mpv laddas först då.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <getopt.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/signalfd.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/timerfd.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include "player.h"
+#include "proto.h"
+
+#define CLIENTS 8
+#define SAVE_EVERY_S 30 /* positionen sparas så här ofta medan något spelar */
+
+struct spelare {
+	struct mu_player *player;
+	struct mu_playlist list;
+	int index;       /* spåret som spelar eller väntar, -1 = inget */
+	bool started;    /* mpv har listan */
+	double at;       /* inte startad: position att börja från */
+	struct mu_now now; /* senaste från mpv */
+	int volume;
+	long last_sec;   /* positionen (hela s) i senaste rapporten */
+	int ticks;
+	bool ticking;
+
+	int lfd, tfd, sfd;
+	struct {
+		int fd; /* -1 = ledig */
+		bool sub;
+	} cl[CLIENTS];
+	char sock[sizeof(((struct sockaddr_un *)0)->sun_path)];
+	char *statefile;
+	bool quit;
+};
+
+static bool radio(const struct spelare *s)
+{
+	return s->index >= 0 && s->index < s->list.n && !strcmp(s->list.v[s->index].src, "radio");
+}
+
+static double position(struct spelare *s)
+{
+	return s->started ? mu_player_time(s->player) : s->at;
+}
+
+/* ---- tillståndsfilen ---- */
+
+/* mkdir -p för katalogerna i path (inte sista ledet), 0700. */
+static void make_dirs(const char *path)
+{
+	char *p = strdup(path);
+	for (char *q = p ? p + 1 : NULL; q && (q = strchr(q, '/')); q++) {
+		*q = 0;
+		mkdir(p, 0700);
+		*q = '/';
+	}
+	free(p);
+}
+
+static void save(struct spelare *s)
+{
+	if (!s->statefile)
+		return;
+	if (s->index < 0 || !s->list.n) {
+		unlink(s->statefile);
+		return;
+	}
+	char *js = mu_saved_json(&s->list, s->index, radio(s) ? 0 : position(s));
+	char tmp[600];
+	if (!js || snprintf(tmp, sizeof(tmp), "%s.tmp", s->statefile) >= (int)sizeof(tmp)) {
+		free(js);
+		return;
+	}
+	make_dirs(s->statefile);
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+	size_t len = strlen(js);
+	/* Filen kan innehålla Jellyfins nyckel: bara ägaren, också om den fanns med andra rättigheter. */
+	if (fd < 0 || fchmod(fd, 0600) || write(fd, js, len) != (ssize_t)len) {
+		fprintf(stderr, "pkspelare: kan inte skriva %s: %s\n", tmp, strerror(errno));
+		if (fd >= 0) {
+			close(fd);
+			unlink(tmp);
+		}
+	} else {
+		close(fd);
+		if (rename(tmp, s->statefile))
+			fprintf(stderr, "pkspelare: kan inte skriva %s: %s\n", s->statefile, strerror(errno));
+	}
+	free(js);
+}
+
+static void restore(struct spelare *s)
+{
+	if (!s->statefile)
+		return;
+	FILE *f = fopen(s->statefile, "re");
+	if (!f)
+		return;
+	char *buf = malloc(MU_MSG_MAX);
+	size_t n = buf ? fread(buf, 1, MU_MSG_MAX, f) : 0;
+	fclose(f);
+	if (n && n < MU_MSG_MAX && !mu_saved_parse(buf, n, &s->list, &s->index, &s->at)) {
+		s->now.paused = true;
+		fprintf(stderr, "pkspelare: fortsätter pausad i en spellista med %d spår\n", s->list.n);
+	} else if (n) {
+		fprintf(stderr, "pkspelare: kan inte läsa %s\n", s->statefile);
+	}
+	free(buf);
+}
+
+/* ---- tillståndet ut ---- */
+
+static void build(struct spelare *s, struct mu_state *st, const struct mu_now *now)
+{
+	*st = (struct mu_state){ .index = -1, .count = s->list.n, .volume = s->volume };
+	if (s->index >= 0 && s->index < s->list.n) {
+		const struct mu_entry *e = &s->list.v[s->index];
+		st->index = s->index;
+		st->title = e->name;
+		st->sub = e->sub;
+		st->src = e->src;
+		st->paused = s->started ? now->paused : true;
+		st->dur = s->started ? now->dur : 0;
+		st->pos = position(s);
+		if (s->started) {
+			/* Utan taggar är mpv:s titel filnamnet ur adressen, och där kan nyckeln stå. */
+			const char *mt = now->media_title;
+			st->media_title = mt && !strstr(e->url, mt) ? (char *)mt : NULL;
+			st->artist = (char *)now->artist;
+		}
+	}
+	if (now->error) {
+		st->error = (char *)now->error;
+		st->error_title = now->error_pos >= 0 && now->error_pos < s->list.n ? s->list.v[now->error_pos].name : "";
+	}
+}
+
+static void drop(struct spelare *s, int i)
+{
+	close(s->cl[i].fd);
+	s->cl[i].fd = -1;
+	s->cl[i].sub = false;
+}
+
+static void reply(struct spelare *s, int i, const char *msg)
+{
+	if (send(s->cl[i].fd, msg, strlen(msg), MSG_NOSIGNAL | MSG_DONTWAIT) < 0 && errno != EAGAIN)
+		drop(s, i);
+}
+
+static void push(struct spelare *s, const struct mu_now *now)
+{
+	struct mu_state st;
+	build(s, &st, now);
+	s->last_sec = (long)st.pos;
+	char *js = mu_state_json(&st);
+	for (int i = 0; js && i < CLIENTS; i++)
+		if (s->cl[i].fd >= 0 && s->cl[i].sub)
+			reply(s, i, js); /* full kö: den här rapporten hoppas över, nästa kommer */
+	free(js);
+}
+
+/* Sekundtimern går bara medan något spelar. */
+static void set_ticking(struct spelare *s)
+{
+	bool on = s->started && s->index >= 0 && !s->now.paused;
+	if (on == s->ticking)
+		return;
+	struct itimerspec it = { 0 };
+	if (on)
+		it.it_interval.tv_sec = it.it_value.tv_sec = 1;
+	timerfd_settime(s->tfd, 0, &it, NULL);
+	s->ticking = on;
+	s->ticks = 0;
+}
+
+/* ---- mpv ---- */
+
+static void player_events(struct spelare *s)
+{
+	struct mu_now now;
+	if (!mu_player_events(s->player, &now))
+		return;
+	s->now = now;
+	int index = now.idle || now.pos < 0 || now.pos >= s->list.n ? -1 : now.pos;
+	if (now.error)
+		fprintf(stderr, "pkspelare: kunde inte spela \"%s\": %s\n",
+			now.error_pos >= 0 && now.error_pos < s->list.n ? s->list.v[now.error_pos].name : "", now.error);
+	bool moved = index != s->index;
+	s->index = index;
+	if (moved || now.paused)
+		save(s);
+	push(s, &now);
+	s->now.error = NULL; /* rapporteras en gång */
+	set_ticking(s);
+}
+
+static int start(struct spelare *s, int index, double at)
+{
+	char **urls = calloc(s->list.n, sizeof(*urls));
+	if (!urls)
+		return -1;
+	for (int i = 0; i < s->list.n; i++)
+		urls[i] = s->list.v[i].url;
+	int r = mu_player_play(s->player, urls, s->list.n, index, at);
+	free(urls);
+	s->started = r == 0;
+	s->index = index;
+	s->at = 0;
+	s->now = (struct mu_now){ .pos = index, .error_pos = -1 };
+	if (r) {
+		/* Inget kan spelas: listan är kvar, så att ett nytt försök (resume) går. */
+		s->at = at;
+		s->now = (struct mu_now){ .pos = -1, .idle = true, .error = "libmpv saknas eller startar inte",
+					  .error_pos = index };
+		fprintf(stderr, "pkspelare: kan inte spela: %s\n", s->now.error);
+	}
+	return r;
+}
+
+/* ---- kommandon ---- */
+
+static void command(struct spelare *s, int i, const char *line)
+{
+	struct mu_cmd c;
+	const char *err;
+	if (mu_cmd_parse(line, &c, &err)) {
+		char msg[128];
+		snprintf(msg, sizeof(msg), "err %s", err);
+		reply(s, i, msg);
+		return;
+	}
+	bool changed = true, have = s->index >= 0 && s->index < s->list.n;
+	switch (c.op) {
+	case MU_OP_PLAY:
+		mu_playlist_clear(&s->list);
+		s->list = c.list;
+		c.list = (struct mu_playlist){ 0 };
+		start(s, c.index, 0);
+		save(s);
+		break;
+	case MU_OP_RESUME:
+	case MU_OP_TOGGLE:
+		if (s->started)
+			c.op == MU_OP_TOGGLE ? mu_player_toggle(s->player) : mu_player_pause(s->player, false);
+		else if (have)
+			start(s, s->index, s->at);
+		else
+			changed = false;
+		break;
+	case MU_OP_PAUSE:
+		mu_player_pause(s->player, true);
+		changed = false; /* mpv rapporterar pausen */
+		break;
+	case MU_OP_NEXT:
+	case MU_OP_PREV:
+		if (s->started) {
+			(c.op == MU_OP_NEXT ? mu_player_next : mu_player_prev)(s->player);
+			changed = false;
+		} else if (have) {
+			/* Inte startad: flytta i listan, utan att börja spela. */
+			int to = s->index + (c.op == MU_OP_NEXT ? 1 : -1);
+			if (to >= 0 && to < s->list.n) {
+				s->index = to;
+				s->at = 0;
+				save(s);
+			}
+		}
+		break;
+	case MU_OP_SEEK:
+		if (s->started)
+			mu_player_seek_to(s->player, c.num);
+		else if (have)
+			s->at = c.num;
+		break;
+	case MU_OP_STOP:
+		mu_player_stop(s->player);
+		mu_playlist_clear(&s->list);
+		s->started = false;
+		s->index = -1;
+		s->at = 0;
+		s->now = (struct mu_now){ .pos = -1, .idle = true, .error_pos = -1 };
+		save(s);
+		break;
+	case MU_OP_VOLUME:
+		s->volume = (int)c.num;
+		mu_player_volume(s->player, s->volume);
+		break;
+	case MU_OP_SUBSCRIBE:
+		s->cl[i].sub = true;
+		/* fallthrough */
+	case MU_OP_STATE: {
+		struct mu_now now = s->now;
+		now.error = NULL; /* fel rapporteras bara när de händer */
+		struct mu_state st;
+		build(s, &st, &now);
+		char *js = mu_state_json(&st);
+		reply(s, i, js ? js : "err slut på minne");
+		free(js);
+		return;
+	}
+	}
+	if (s->cl[i].fd >= 0)
+		reply(s, i, "ok");
+	if (changed) {
+		push(s, &s->now);
+		s->now.error = NULL;
+	}
+	set_ticking(s);
+}
+
+static void client_readable(struct spelare *s, int i)
+{
+	int fd = s->cl[i].fd;
+	ssize_t n = recv(fd, NULL, 0, MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT);
+	if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
+		drop(s, i);
+		return;
+	}
+	if (n < 0)
+		return;
+	char *buf = n < MU_MSG_MAX ? malloc(n + 1) : NULL;
+	if (!buf) {
+		char dummy;
+		recv(fd, &dummy, 1, MSG_DONTWAIT); /* paketet kastas */
+		reply(s, i, n < MU_MSG_MAX ? "err slut på minne" : "err för långt");
+		return;
+	}
+	n = recv(fd, buf, n, MSG_DONTWAIT);
+	if (n <= 0) {
+		free(buf);
+		if (n == 0)
+			drop(s, i);
+		return;
+	}
+	buf[n] = 0;
+	for (char *line = buf, *next; line && s->cl[i].fd >= 0; line = next) {
+		next = strchr(line, '\n');
+		if (next)
+			*next++ = 0;
+		if (*line)
+			command(s, i, line);
+	}
+	free(buf);
+}
+
+/* En ansluten klient: från accept, eller ärvd (--fd). Bara samma användare. */
+static void add_client(struct spelare *s, int fd)
+{
+	struct ucred cr;
+	socklen_t len = sizeof(cr);
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) || cr.uid != getuid()) {
+		close(fd);
+		return;
+	}
+	for (int i = 0; i < CLIENTS; i++) {
+		if (s->cl[i].fd < 0) {
+			s->cl[i].fd = fd;
+			s->cl[i].sub = false;
+			return;
+		}
+	}
+	static const char full[] = "err för många klienter";
+	send(fd, full, strlen(full), MSG_NOSIGNAL | MSG_DONTWAIT);
+	close(fd);
+}
+
+static void accept_client(struct spelare *s)
+{
+	int fd = accept4(s->lfd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+	if (fd >= 0)
+		add_client(s, fd);
+}
+
+/* ---- socketen ---- */
+
+static int listen_on(struct spelare *s, const char *path)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	if (strlen(path) >= sizeof(a.sun_path)) {
+		fprintf(stderr, "pkspelare: för lång sökväg: %s\n", path);
+		return -1;
+	}
+	strcpy(a.sun_path, path);
+	s->lfd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (s->lfd < 0) {
+		fprintf(stderr, "pkspelare: socket: %s\n", strerror(errno));
+		return -1;
+	}
+	/* Finns socketen och någon svarar spelar en annan pkspelare redan; annars är den gammal. */
+	int probe = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	if (probe >= 0 && connect(probe, (struct sockaddr *)&a, sizeof(a)) == 0) {
+		close(probe);
+		fprintf(stderr, "pkspelare: kör redan (%s)\n", path);
+		return 1;
+	}
+	if (probe >= 0)
+		close(probe);
+	unlink(path);
+	mode_t old = umask(077); /* socketen blir 0600 direkt */
+	int r = bind(s->lfd, (struct sockaddr *)&a, sizeof(a));
+	umask(old);
+	if (r || chmod(path, 0600) || listen(s->lfd, 4)) {
+		fprintf(stderr, "pkspelare: %s: %s\n", path, strerror(errno));
+		return -1;
+	}
+	snprintf(s->sock, sizeof(s->sock), "%s", path);
+	return 0;
+}
+
+static void usage(void)
+{
+	fprintf(stderr, "användning: pkspelare [--socket SÖKVÄG ($XDG_RUNTIME_DIR/pkspelare, \"\" = ingen)]\n"
+			"                 [--state FIL (~/.local/state/pkspelare.json, \"\" = ingen)]\n"
+			"                 [--ao alsa|null] [--fd N (en redan ansluten klient) …]\n");
+}
+
+int main(int argc, char **argv)
+{
+	const char *sock = NULL, *state = NULL, *ao = "alsa";
+	int inherited[CLIENTS], ninh = 0;
+	static const struct option opts[] = {
+		{ "socket", required_argument, NULL, 's' }, { "state", required_argument, NULL, 'S' },
+		{ "ao", required_argument, NULL, 'a' },     { "fd", required_argument, NULL, 'F' },
+		{ "help", no_argument, NULL, 'h' },         { 0 },
+	};
+	for (int c; (c = getopt_long(argc, argv, "", opts, NULL)) != -1;) {
+		switch (c) {
+		case 's': sock = optarg; break;
+		case 'S': state = optarg; break;
+		case 'a': ao = optarg; break;
+		case 'F':
+			if (ninh == CLIENTS || sscanf(optarg, "%d", &inherited[ninh]) != 1 || inherited[ninh] < 3) {
+				usage();
+				return 2;
+			}
+			ninh++;
+			break;
+		default: usage(); return c == 'h' ? 0 : 2;
+		}
+	}
+	static struct spelare s = { .index = -1, .volume = 100, .lfd = -1 };
+	for (int i = 0; i < CLIENTS; i++)
+		s.cl[i].fd = -1;
+	s.now = (struct mu_now){ .pos = -1, .idle = true, .error_pos = -1 };
+
+	char path[sizeof(s.sock)];
+	if (!sock) {
+		if (mu_sock_path(path, sizeof(path))) {
+			fprintf(stderr, "pkspelare: ingen katalog för socketen (XDG_RUNTIME_DIR)\n");
+			return 1;
+		}
+		sock = path;
+	}
+	const char *home = getenv("HOME");
+	if (!state && home && *home && asprintf(&s.statefile, "%s/.local/state/pkspelare.json", home) < 0)
+		s.statefile = NULL;
+	else if (state && *state)
+		s.statefile = strdup(state);
+
+	signal(SIGPIPE, SIG_IGN);
+	sigset_t sigs;
+	sigemptyset(&sigs);
+	sigaddset(&sigs, SIGTERM);
+	sigaddset(&sigs, SIGINT);
+	sigaddset(&sigs, SIGHUP);
+	sigprocmask(SIG_BLOCK, &sigs, NULL);
+	s.sfd = signalfd(-1, &sigs, SFD_CLOEXEC | SFD_NONBLOCK);
+	s.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	s.player = mu_player_new(ao);
+	if (s.sfd < 0 || s.tfd < 0 || !s.player) {
+		fprintf(stderr, "pkspelare: kan inte starta\n");
+		return 1;
+	}
+	int l = *sock ? listen_on(&s, sock) : 0;
+	if (l)
+		return l < 0 ? 1 : 0;
+	for (int i = 0; i < ninh; i++) {
+		fcntl(inherited[i], F_SETFD, FD_CLOEXEC);
+		fcntl(inherited[i], F_SETFL, O_NONBLOCK);
+		add_client(&s, inherited[i]);
+	}
+	restore(&s);
+
+	struct pollfd fds[4 + CLIENTS];
+	while (!s.quit) {
+		int n = 0;
+		fds[n++] = (struct pollfd){ .fd = s.lfd, .events = POLLIN };
+		fds[n++] = (struct pollfd){ .fd = s.sfd, .events = POLLIN };
+		fds[n++] = (struct pollfd){ .fd = s.tfd, .events = POLLIN };
+		fds[n++] = (struct pollfd){ .fd = mu_player_fd(s.player), .events = POLLIN };
+		for (int i = 0; i < CLIENTS; i++)
+			fds[n++] = (struct pollfd){ .fd = s.cl[i].fd, .events = POLLIN };
+		if (poll(fds, n, -1) < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (fds[1].revents & POLLIN)
+			s.quit = true;
+		if (fds[3].revents & POLLIN)
+			player_events(&s);
+		if (fds[2].revents & POLLIN) {
+			uint64_t t;
+			if (read(s.tfd, &t, sizeof(t)) > 0) {
+				if (s.ticking && (long)position(&s) != s.last_sec)
+					push(&s, &s.now);
+				if (++s.ticks % SAVE_EVERY_S == 0 && !radio(&s))
+					save(&s);
+			}
+		}
+		for (int i = 0; i < CLIENTS; i++)
+			if (fds[4 + i].fd >= 0 && s.cl[i].fd == fds[4 + i].fd && (fds[4 + i].revents & (POLLIN | POLLHUP | POLLERR)))
+				client_readable(&s, i);
+		if (fds[0].revents & POLLIN)
+			accept_client(&s);
+	}
+	save(&s);
+	for (int i = 0; i < CLIENTS; i++)
+		if (s.cl[i].fd >= 0)
+			close(s.cl[i].fd);
+	if (s.lfd >= 0) {
+		close(s.lfd);
+		unlink(s.sock);
+	}
+	mu_player_free(s.player);
+	mu_playlist_clear(&s.list);
+	free(s.statefile);
+	return 0;
+}
