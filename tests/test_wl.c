@@ -819,6 +819,35 @@ static void test_subsurface_review(void)
 	close_window(c);
 }
 
+/* Utan XDG_RUNTIME_DIR och utan begärd socket: ingen socket, inget fel; med begärd socket: fel. */
+static void test_listen_default(void)
+{
+	char *saved = getenv("XDG_RUNTIME_DIR") ? strdup(getenv("XDG_RUNTIME_DIR")) : NULL;
+	unsetenv("XDG_RUNTIME_DIR");
+	struct pk_display *d = pk_display_open_headless(SCREEN_W, SCREEN_H);
+	struct pk_comp comp;
+	pk_comp_init(&comp, SCREEN_W, SCREEN_H);
+	pk_surface_alloc(&comp, PK_SURF_APP, 0, 0, 100, 100);
+	struct pk_wl *wl = pk_wl_create(&comp, d, 107, 172);
+	CHECK(wl != NULL);
+	if (wl) {
+		CHECK_EQ(pk_wl_listen_default(wl, NULL), 1);
+		CHECK(!strcmp(pk_wl_socket(wl), ""));
+		CHECK_EQ(pk_wl_listen_default(wl, "pekskal-utan-runtime"), -1);
+		/* Klienter kommer ändå in som via app-rutan. */
+		int sv[2];
+		CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
+		CHECK(pk_wl_add_client_fd(wl, sv[0]) != NULL);
+		close(sv[1]);
+		pk_wl_destroy(wl);
+	}
+	pk_comp_finish(&comp);
+	pk_display_close(d);
+	if (saved)
+		setenv("XDG_RUNTIME_DIR", saved, 1);
+	free(saved);
+}
+
 /* WAYLAND_DISPLAY-vägen: en riktig socket i XDG_RUNTIME_DIR, om miljön tillåter det. */
 static void test_socket(void)
 {
@@ -1180,6 +1209,7 @@ int main(void)
 	srv_stop();
 	test_integration();
 	test_launch();
+	test_listen_default();
 	rmdir(rundir);
 
 	if (failed) {

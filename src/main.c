@@ -278,12 +278,17 @@ int main(int argc, char **argv)
 	s.wl = pk_wl_create(&s.comp, s.disp, s.m.w_mm, s.m.h_mm);
 	if (!s.wl)
 		goto out;
-	if (pk_wl_listen(s.wl, socket)) {
+	int listen = pk_wl_listen_default(s.wl, socket);
+	if (listen < 0) {
 		fprintf(stderr, "pekskal: kunde inte öppna wayland-socketen %s i XDG_RUNTIME_DIR (%s)\n",
 			socket ? socket : "wayland-N", getenv("XDG_RUNTIME_DIR") ? getenv("XDG_RUNTIME_DIR") : "osatt");
 		goto out;
 	}
-	fprintf(stderr, "pekskal: WAYLAND_DISPLAY=%s\n", pk_wl_socket(s.wl));
+	if (listen)
+		fprintf(stderr, "pekskal: XDG_RUNTIME_DIR saknas och ingen --socket: ingen wayland-socket, "
+				"appen nås bara via app-rutan\n");
+	else
+		fprintf(stderr, "pekskal: WAYLAND_DISPLAY=%s\n", pk_wl_socket(s.wl));
 	if (pk_app_init(&s.app, &s.ui, s.wl, &s.log))
 		goto out;
 	if (pk_app_set_command(&s.app, app_cmd, app_user))
