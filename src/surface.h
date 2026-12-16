@@ -33,6 +33,7 @@ struct pk_comp {
 	struct pk_damage cur;  /* skadat sedan senaste paint */
 	struct pk_damage prev; /* det som målades förra gången, saknas i den andra buffern */
 	unsigned seq; /* räknas upp vid varje ny skada; ändrad = något kommer att synas */
+	bool lock;    /* mlock på nya ytbilder (skalet har låst sitt minne) */
 };
 
 void pk_damage_add(struct pk_damage *d, struct pk_rect r);

@@ -1,7 +1,10 @@
 #include "surface.h"
 
+#include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 void pk_damage_add(struct pk_damage *d, struct pk_rect r)
 {
@@ -55,6 +58,9 @@ int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int
 	uint32_t *px = calloc((size_t)w * h, sizeof(uint32_t));
 	if (!px)
 		return -1;
+	/* Egna ytbilder ska inte swappas ut och läsas in vid ett tryck. */
+	if (c->lock && mlock(px, (size_t)w * h * sizeof(uint32_t)))
+		fprintf(stderr, "pekskal: mlock av yta %d: %s\n", (int)id, strerror(errno));
 	if (s->visible)
 		damage(c, s->rect);
 	free(s->fb.px);

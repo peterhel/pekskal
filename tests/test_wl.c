@@ -8,18 +8,21 @@
 #include <errno.h>
 #include <pwd.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <linux/input-event-codes.h>
+#include <linux/ioprio.h>
 
 #include <wayland-server-core.h>
 
 #include "applist.h"
 #include "display_priv.h"
 #include "loop.h"
+#include "prio.h"
 #include "repaint.h"
 #include "surface.h"
 #include "timelog.h"
@@ -1244,8 +1247,19 @@ static void test_launch(void)
 	CHECK_EQ(pk_app_set_command(&S.app, cmd, root ? "nobody" : "phablet"), 0);
 	pump(NULL, NULL);
 
+	/* Som skalet: nice -10 (kräver CAP_SYS_NICE) och ioprio best-effort 0; appen får vanliga. */
+	int nice0 = getpriority(PRIO_PROCESS, 0);
+	FILE *quiet = fopen("/dev/null", "w");
+	pk_prio_raise(PK_PRIO_DEFAULT_NICE, quiet);
+	fclose(quiet);
+	CHECK_EQ(pk_prio_io(), IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 0));
+	if (getpriority(PRIO_PROCESS, 0) != PK_PRIO_DEFAULT_NICE)
+		printf("launch: nice %d gick inte (ingen CAP_SYS_NICE), bara ioprio prövas\n", PK_PRIO_DEFAULT_NICE);
+
 	struct pk_rect t = S.ui.home.tile[0].r, area = pk_ui_app_area(&S.ui);
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
+	setpriority(PRIO_PROCESS, 0, nice0);
+	pk_prio_reset();
 	pid_t pid = S.app.e[0].pid;
 	CHECK(pid > 0);
 	CHECK(S.ui.home.tile[0].busy); /* rutan markerad tills appen visar något */
@@ -1263,6 +1277,9 @@ static void test_launch(void)
 	CHECK(strstr(rep, "blocked=0\n"));
 	CHECK(strstr(rep, "wayland_socket=3\n"));
 	CHECK(!strstr(rep, "xdg_runtime_dir=\n"));
+	if (nice0 <= 0) /* annars får barnet inte gå ner till 0 */
+		CHECK(strstr(rep, "nice=0\n"));
+	CHECK(strstr(rep, "ioprio=0\n"));
 	if (!strstr(rep, "fds= 0 1 2 3\n"))
 		fprintf(stderr, "launch_client såg: %s", rep);
 

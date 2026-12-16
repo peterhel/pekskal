@@ -11,6 +11,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "prio.h"
+
 int pk_launch_user(struct pk_launch_user *u, const char *name)
 {
 	memset(u, 0, sizeof(*u));
@@ -33,10 +35,13 @@ int pk_launch_user(struct pk_launch_user *u, const char *name)
 	return 0;
 }
 
-/* I barnet: skriv orsaken och avbryt. Appen startas aldrig halvfärdig. */
+/*
+ * I barnet: skriv orsaken och avbryt. Appen startas aldrig halvfärdig. Rakt på fd 2: skalets
+ * stderr är en loggbuffert i minnet, och barnets kopia av den skrivs aldrig.
+ */
 static void die(const char *what)
 {
-	fprintf(stderr, "pekskal: appen startas inte: %s: %s\n", what, strerror(errno));
+	dprintf(STDERR_FILENO, "pekskal: appen startas inte: %s: %s\n", what, strerror(errno));
 	_exit(127);
 }
 
@@ -70,6 +75,7 @@ static void child(const char *cmd, const struct pk_launch_user *u, int fd)
 		signal(sigs[i], SIG_DFL);
 	/* Egen session och processgrupp: × når hela appen med kill(-pid, …), även det sh startar. */
 	setsid();
+	pk_prio_reset(); /* skalets nice -10 och ioprio ärvs inte av appen */
 
 	/* Socketen blir fd 3 (dup2 tar bort CLOEXEC); allt annat över 2 stängs, även det som
 	 * skulle ha glömt CLOEXEC. */

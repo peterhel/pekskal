@@ -6,6 +6,8 @@
 #define PK_LOOP_H
 
 #include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
 
 #define PK_LOOP_MAX_FDS 16
 
@@ -23,6 +25,10 @@ struct pk_loop {
 	pk_prepare_cb prepare;
 	void *prepare_data;
 	volatile sig_atomic_t quit; /* får sättas från en signalhanterare */
+	int wake_ms;          /* prepare får sätta: poll väntar högst så länge, -1 = utan gräns; ett varv */
+	uint64_t woke_us;     /* senaste poll-retur, 0 = ingen än */
+	uint64_t busy_max_us; /* längsta tid från poll-retur till nästa poll; den som läser nollställer */
+	uint64_t skip_us;     /* prepare får sätta: tid som inte räknas i varvet (loggskrivning); ett varv */
 };
 
 void pk_loop_init(struct pk_loop *l);
@@ -30,6 +36,8 @@ void pk_loop_init(struct pk_loop *l);
 int pk_loop_add(struct pk_loop *l, int fd, pk_fd_cb cb, void *data);
 void pk_loop_remove(struct pk_loop *l, int fd);
 void pk_loop_set_prepare(struct pk_loop *l, pk_prepare_cb cb, void *data);
+/* Är någon fd läsbar just nu (poll med timeout 0)? */
+bool pk_loop_pending(const struct pk_loop *l);
 /* Ett varv: prepare, poll (timeout_ms, -1 = vänta), kör callbacks. -1 vid fel. */
 int pk_loop_once(struct pk_loop *l, int timeout_ms);
 /* Kör tills quit sätts. */

@@ -1,10 +1,15 @@
 /* Värdtester. Rör aldrig /dev/dri eller /dev/input: allt går mot headless och inspelade händelser. */
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "display.h"
+#include "logbuf.h"
 #include "loop.h"
 #include "mm.h"
 #include "repaint.h"
@@ -118,6 +123,34 @@ static void count_flip(void *data, uint64_t t_us)
 	(void)data;
 	(void)t_us;
 	flips++;
+}
+
+static long locked_kb(void)
+{
+	long kb = -1;
+	char line[128];
+	FILE *f = fopen("/proc/self/status", "re");
+	while (f && fgets(line, sizeof(line), f))
+		if (sscanf(line, "VmLck: %ld kB", &kb) == 1)
+			break;
+	if (f)
+		fclose(f);
+	return kb;
+}
+
+/* Efter mlockall låses nya egna ytbilder var för sig. */
+static void test_surface_lock(void)
+{
+	struct pk_comp c;
+	pk_comp_init(&c, 512, 512);
+	long before = locked_kb();
+	CHECK_EQ(pk_surface_alloc(&c, PK_SURF_KBD, 0, 0, 512, 512), 0); /* 1 MB */
+	CHECK_EQ(locked_kb(), before);
+	c.lock = true;
+	CHECK_EQ(pk_surface_alloc(&c, PK_SURF_BG, 0, 0, 512, 512), 0);
+	CHECK(locked_kb() >= before + 1024);
+	pk_comp_finish(&c);
+	CHECK_EQ(locked_kb(), before); /* free = munmap, låset går med */
 }
 
 static void test_composition(void)
@@ -473,6 +506,195 @@ static void test_timelog(void)
 	CHECK_EQ(l.n, 0);
 }
 
+/* ---- loggbuffert ---- */
+
+static int writes;
+static char written[2 * PK_LOGBUF_SIZE];
+static size_t written_len;
+
+static int fail_errno;  /* nästa anrop misslyckas med detta errno */
+static size_t fail_after; /* ...efter så här många byte (0 = direkt) */
+
+static ssize_t fake_write(int fd, const void *buf, size_t n)
+{
+	(void)fd;
+	writes++;
+	if (fail_errno && !fail_after) {
+		errno = fail_errno;
+		if (fail_errno == EINTR)
+			fail_errno = 0; /* en gång */
+		return -1;
+	}
+	if (fail_errno && n > fail_after)
+		n = fail_after;
+	if (fail_errno)
+		fail_after -= n;
+	if (n > 100)
+		n = 100; /* korta skrivningar: resten ska skrivas i nästa anrop */
+	if (written_len + n <= sizeof(written)) {
+		memcpy(written + written_len, buf, n);
+		written_len += n;
+	}
+	return (ssize_t)n;
+}
+
+/* En krasch skriver det som låg i bufferten och dör av samma signal. */
+static void crash_child(int sig)
+{
+	char path[256];
+	snprintf(path, sizeof(path), "%s/pekskal-krasch-XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+	int fd = mkstemp(path);
+	CHECK(fd >= 0);
+	if (fd < 0)
+		return;
+	unlink(path);
+	FILE *out = fdopen(fd, "w+");
+	pid_t pid = fork();
+	if (pid == 0) {
+		struct rlimit none = { 0, 0 };
+		setrlimit(RLIMIT_CORE, &none);
+		static struct pk_logbuf b;
+		pk_logbuf_init(&b, fileno(out), NULL);
+		FILE *f = pk_logbuf_file(&b);
+		pk_logbuf_on_crash(&b, NULL);
+		fprintf(f, "före krasch\n");
+		fprintf(f, "kraschmeddelandet\n");
+		if (sig == SIGABRT)
+			abort();
+		raise(sig);
+		_exit(0);
+	}
+	int st = 0;
+	CHECK_EQ(waitpid(pid, &st, 0), pid);
+	CHECK(WIFSIGNALED(st));
+	CHECK_EQ(WTERMSIG(st), sig);
+	char got[128] = { 0 };
+	rewind(out);
+	CHECK(fread(got, 1, sizeof(got) - 1, out) > 0);
+	CHECK(strcmp(got, "före krasch\nkraschmeddelandet\n") == 0);
+	fclose(out);
+}
+
+static void test_logbuf(void)
+{
+	static struct pk_logbuf b;
+	pk_logbuf_init(&b, 7, fake_write);
+	FILE *f = pk_logbuf_file(&b);
+	CHECK(f != NULL);
+	CHECK_EQ(pk_logbuf_wait(&b, 1000000, 0), -1); /* tomt */
+
+	/* Tryckvägen: input, ritning, flip, många gånger. Inget skrivs. */
+	struct pk_timelog l;
+	pk_timelog_init(&l, f);
+	uint64_t t = 1000000;
+	for (int i = 0; i < 50; i++, t += 16000) {
+		pk_timelog_input(&l, t, i, i);
+		pk_timelog_drawn(&l, t + 2000);
+		pk_timelog_flip(&l, t + 10000);
+	}
+	fprintf(f, "loop: rad\n");
+	CHECK_EQ(writes, 0);
+	CHECK_EQ(pk_logbuf_wait(&b, t, 0), 0); /* aldrig skrivet: direkt när loopen är ledig */
+
+	/* Ledig: allt i en omgång, i ordning. */
+	pk_logbuf_flush(&b, t);
+	CHECK(writes > 0);
+	CHECK_EQ(b.len, 0);
+	CHECK(written_len > 0 && strncmp(written, "touch x=0 y=0 ", 14) == 0);
+	CHECK(written_len > 10 && memcmp(written + written_len - 10, "loop: rad\n", 10) == 0);
+
+	/* Ett tryck nyss: vänta 200 ms efter det, även när 5 s har gått. */
+	pk_logbuf_add(&b, "q\n", 2);
+	CHECK_EQ(pk_logbuf_wait(&b, t + PK_LOGBUF_PERIOD_US, t + PK_LOGBUF_PERIOD_US - 50000),
+		 PK_LOGBUF_QUIET_US - 50000);
+	CHECK_EQ(pk_logbuf_wait(&b, t + PK_LOGBUF_PERIOD_US + 150000, t + PK_LOGBUF_PERIOD_US - 50000), 0);
+	b.len -= 2;
+
+	/* Batchning: nästa rad väntar 5 s efter skrivningen. */
+	int w = writes;
+	fprintf(f, "en till\n");
+	CHECK_EQ(pk_logbuf_wait(&b, t + 1000000, 0), PK_LOGBUF_PERIOD_US - 1000000);
+	CHECK_EQ(pk_logbuf_wait(&b, t + PK_LOGBUF_PERIOD_US, 0), 0);
+	CHECK_EQ(writes, w);
+	pk_logbuf_flush(&b, t + PK_LOGBUF_PERIOD_US);
+	CHECK_EQ(writes, w + 1);
+	pk_logbuf_flush(&b, t + PK_LOGBUF_PERIOD_US); /* inget kvar: ingen skrivning */
+	CHECK_EQ(writes, w + 1);
+
+	/* Full buffert: de äldsta raderna slängs och räknas, de nyaste finns kvar hela. */
+	written_len = 0;
+	int lines = PK_LOGBUF_SIZE / 16 + 10; /* 16 byte per rad */
+	for (int i = 0; i < lines; i++)
+		fprintf(f, "rad %011d\n", i);
+	CHECK_EQ(writes, w + 1);
+	CHECK(b.len <= PK_LOGBUF_SIZE);
+	CHECK_EQ(b.dropped, 10);
+	pk_logbuf_flush(&b, t + 2 * PK_LOGBUF_PERIOD_US);
+	written[written_len] = 0;
+	CHECK(strncmp(written, "logg: 10 rader slängda", 22) == 0);
+	CHECK(strstr(written, "\nrad 00000000010\n") != NULL);
+	CHECK(strstr(written, "rad 00000000009") == NULL);
+	CHECK_EQ(b.dropped, 0);
+
+	/* En halv rad som slängs räknas också. */
+	pk_logbuf_add(&b, "utan slut", 9);
+	char big[PK_LOGBUF_SIZE];
+	memset(big, 'x', sizeof(big));
+	big[sizeof(big) - 1] = '\n';
+	pk_logbuf_add(&b, big, sizeof(big));
+	CHECK_EQ(b.dropped, 1);
+	CHECK_EQ(b.len, PK_LOGBUF_SIZE);
+	fclose(f);
+
+	/* En ensam skrivning större än bufferten: de gamla raderna och början av den nya räknas. */
+	pk_logbuf_init(&b, 7, fake_write);
+	pk_logbuf_add(&b, "gammal\n", 7);
+	static char huge[PK_LOGBUF_SIZE + 100];
+	memset(huge, 'y', sizeof(huge));
+	huge[10] = '\n'; /* en hel rad i början som inte ryms */
+	huge[sizeof(huge) - 1] = '\n';
+	pk_logbuf_add(&b, huge, sizeof(huge));
+	CHECK_EQ(b.len, PK_LOGBUF_SIZE);
+	CHECK_EQ(b.dropped, 3); /* gammal, raden i början, och den halva raden som kapades */
+
+		/* EINTR: försöks igen, allt kommer ut. */
+	pk_logbuf_init(&b, 7, fake_write);
+	written_len = 0;
+	pk_logbuf_add(&b, "a\nb\n", 4);
+	fail_errno = EINTR;
+	fail_after = 0;
+	pk_logbuf_flush(&b, 1);
+	CHECK_EQ(written_len, 4);
+	CHECK_EQ(b.len, 0);
+
+	/* EAGAIN efter 2 byte: resten ligger kvar och kommer ut nästa gång. */
+	written_len = 0;
+	pk_logbuf_add(&b, "ett\ntva\n", 8);
+	fail_errno = EAGAIN;
+	fail_after = 2;
+	pk_logbuf_flush(&b, 2);
+	CHECK_EQ(written_len, 2);
+	CHECK_EQ(b.len, 6);
+	CHECK_EQ(b.dropped, 0);
+	fail_errno = 0;
+	pk_logbuf_flush(&b, 3);
+	CHECK_EQ(written_len, 8);
+	CHECK(memcmp(written, "ett\ntva\n", 8) == 0);
+
+	/* Annat fel: raderna slängs men räknas, och nästa skrivning säger det. */
+	written_len = 0;
+	pk_logbuf_add(&b, "x\ny\nz", 5);
+	fail_errno = EIO;
+	fail_after = 0;
+	pk_logbuf_flush(&b, 4);
+	CHECK_EQ(b.len, 0);
+	CHECK_EQ(b.dropped, 3);
+	fail_errno = 0;
+	pk_logbuf_flush(&b, 5);
+	written[written_len] = 0;
+	CHECK(strncmp(written, "logg: 3 rader slängda", 21) == 0);
+}
+
 /* ---- loop ---- */
 
 static int hits;
@@ -488,10 +710,18 @@ static void on_pipe(void *data, int fd, short revents)
 }
 
 static int prepared;
+static bool skip;
 static void on_prepare(void *data)
 {
-	(void)data;
+	struct pk_loop *l = data;
 	prepared++;
+	if (l) {
+		l->wake_ms = 20;
+		uint64_t t = pk_now_us();
+		usleep(2000); /* ett långsamt varv */
+		if (skip)
+			l->skip_us += pk_now_us() - t;
+	}
 }
 
 static void test_loop(void)
@@ -514,6 +744,33 @@ static void test_loop(void)
 	CHECK_EQ(pk_loop_add(&l, p[0], on_pipe, &l), -1);
 	close(p[0]);
 	close(p[1]);
+
+	/* pending: läsbar fd syns utan att något läses. */
+	CHECK_EQ(pipe(p), 0);
+	pk_loop_init(&l);
+	pk_loop_add(&l, p[0], on_pipe, &l);
+	CHECK(!pk_loop_pending(&l));
+	CHECK_EQ(write(p[1], "x", 1), 1);
+	CHECK(pk_loop_pending(&l));
+	CHECK(pk_loop_pending(&l));
+	close(p[0]);
+	close(p[1]);
+
+	/* prepare kortar poll (wake_ms), och tiden från poll-retur till nästa poll mäts. */
+	pk_loop_init(&l);
+	pk_loop_set_prepare(&l, on_prepare, &l);
+	uint64_t t0 = pk_now_us();
+	CHECK_EQ(pk_loop_once(&l, -1), 0); /* inga fd:er: hade väntat för evigt */
+	CHECK(pk_now_us() - t0 >= 20000);
+	CHECK_EQ(l.busy_max_us, 0); /* första varvet: ingen poll-retur före */
+	CHECK_EQ(pk_loop_once(&l, -1), 0);
+	CHECK(l.busy_max_us >= 2000 && l.busy_max_us < 1000000);
+	/* Det prepare säger åt loopen att inte räkna (loggskrivningen) syns inte i varvet. */
+	skip = true;
+	l.busy_max_us = 0;
+	CHECK_EQ(pk_loop_once(&l, -1), 0);
+	CHECK_EQ(pk_loop_once(&l, -1), 0);
+	CHECK(l.busy_max_us < 1500);
 }
 
 static void test_repaint(void)
@@ -571,9 +828,13 @@ int main(void)
 	test_mm();
 	test_rects();
 	test_composition();
+	test_surface_lock();
 	test_evdev();
 	test_touch_flags();
 	test_timelog();
+	test_logbuf();
+	crash_child(SIGABRT);
+	crash_child(SIGSEGV);
 	test_loop();
 	test_repaint();
 	if (failed) {
