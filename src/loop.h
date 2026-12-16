@@ -9,7 +9,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define PK_LOOP_MAX_FDS 24 /* skalets nio, kontrollsocketens upp till sex, och marginal */
+#define PK_LOOP_MAX_FDS 24 /* skalets tio, kontrollsocketens upp till sex, och marginal */
 
 typedef void (*pk_fd_cb)(void *data, int fd, short revents);
 /* Körs före varje poll(); här ritar och flippar main om något är skadat. */

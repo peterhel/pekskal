@@ -23,6 +23,7 @@
 #include "logbuf.h"
 #include "loop.h"
 #include "mm.h"
+#include "power.h"
 #include "prio.h"
 #include "repaint.h"
 #include "surface.h"
@@ -52,8 +53,11 @@ struct shell {
 	struct pk_volume vol;
 	int keys_fd, jack_fd; /* volymknapparna och hörlursuttaget, -1 = inga */
 	bool keys_dropped, jack_dropped; /* SYN_DROPPED: vänta på SYN_REPORT */
-	int vfd;              /* volymens timer: knapparnas upprepning, listen göms */
+	int vfd;              /* knapparnas timer: volymens upprepning, listen göms, strömknappens långa tryck */
 	uint64_t vol_armed;   /* vfd:s tid, 0 = inte armerad */
+	struct pk_power power;
+	int power_fd;         /* strömknappen (tagen från logind), -1 = ingen */
+	bool power_dropped;
 	/* stderr och tidsloggen (--log) går via minnet; skrivs när loopen är ledig. */
 	struct pk_logbuf errb, fileb;
 	bool verbose;
@@ -68,7 +72,9 @@ struct shell {
 static void on_touch(void *data, const struct pk_touch_event *ev)
 {
 	struct shell *s = data;
-	if (pk_volume_touch(&s->vol, ev, pk_now_us())) /* volymlisten ligger överst */
+	if (pk_power_touch(&s->power, ev, pk_now_us())) /* strömmenyn överst; skärmen av: kastas */
+		return;
+	if (pk_volume_touch(&s->vol, ev, pk_now_us())) /* sedan volymlisten */
 		return;
 	pk_app_touch(&s->app, ev); /* klienten, annars tangentbord och hem */
 }
@@ -134,13 +140,15 @@ static void on_vol_timer(void *data, int fd, short revents)
 	if (read(fd, &n, sizeof(n)) == sizeof(n)) {
 		s->vol_armed = 0;
 		pk_volume_tick(&s->vol, pk_now_us());
+		pk_power_tick(&s->power, pk_now_us());
 	}
 }
 
-/* Volymens nästa tid på vfd; inget som väntar = ingen timer, så skalet sover. */
+/* Volymens och strömknappens nästa tid på vfd; inget som väntar = ingen timer, så skalet sover. */
 static void arm_vol_timer(struct shell *s)
 {
-	uint64_t d = pk_volume_deadline(&s->vol);
+	uint64_t v = pk_volume_deadline(&s->vol), p = pk_power_deadline(&s->power);
+	uint64_t d = !v ? p : !p || v < p ? v : p;
 	if (s->vfd < 0 || d == s->vol_armed)
 		return;
 	struct itimerspec it = { .it_value = { d / 1000000, d % 1000000 * 1000 } };
@@ -174,8 +182,14 @@ static void flush_log(struct shell *s, struct pk_logbuf *b, bool idle)
 static void prepare(void *data)
 {
 	struct shell *s = data;
+	/* Skärmen av: ingen målning, och repaint-timern släpps. */
+	bool on = pk_power_prepare(&s->power, pk_now_us());
+	if (!on && s->timer_armed)
+		set_timer(s, 0);
+	if (!on)
+		s->repaint_due = false;
 	arm_vol_timer(s);
-	if (pk_comp_has_damage(&s->comp) && !pk_display_flip_pending(s->disp)) {
+	if (on && pk_comp_has_damage(&s->comp) && !pk_display_flip_pending(s->disp)) {
 		uint64_t now = pk_now_us();
 		int64_t wait = s->repaint_due || s->tfd < 0 ? 0 : pk_repaint_delay(&s->rp, now);
 		if (wait > 0) {
@@ -194,7 +208,7 @@ static void prepare(void *data)
 	}
 	pk_app_reap(&s->app); /* även utan signalfd: ett dött barn väcker loopen via sin socket */
 	pk_wl_flush(s->wl);
-	bool idle = !pk_comp_has_damage(&s->comp) && !pk_display_flip_pending(s->disp) && !s->timer_armed;
+	bool idle = (!on || !pk_comp_has_damage(&s->comp)) && !pk_display_flip_pending(s->disp) && !s->timer_armed;
 	flush_log(s, &s->errb, idle);
 	flush_log(s, &s->fileb, idle);
 }
@@ -238,6 +252,19 @@ static void on_vol_input(void *data, int fd, short revents)
 	}
 }
 
+static void on_power_input(void *data, int fd, short revents)
+{
+	struct shell *s = data;
+	s->last_input = pk_now_us();
+	if (pk_power_read(&s->power, fd, &s->power_dropped, pk_now_us()) < 0 || (revents & (POLLHUP | POLLERR))) {
+		fprintf(stderr, "pekskal: strömknappen försvann\n");
+		pk_loop_remove(&s->loop, fd);
+		close(fd);
+		s->power_fd = -1;
+		pk_powerkey_release(&s->power.key);
+	}
+}
+
 static void on_mixer(void *data, int fd, short revents)
 {
 	struct shell *s = data;
@@ -256,9 +283,6 @@ static void open_volume(struct shell *s, const char *card_id, const char *keys, 
 	if (pk_mixer_open(&s->vol.mx, card_id, verbose, stderr))
 		return;
 	pk_volume_start(&s->vol);
-	s->vfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-	if (s->vfd < 0)
-		fprintf(stderr, "pekskal: timerfd för volymen: %s\n", strerror(errno));
 	s->keys_fd = pk_volume_open_input(keys, EV_KEY, KEY_VOLUMEUP, stderr);
 	if (s->keys_fd < 0)
 		fprintf(stderr, "pekskal: inga volymknappar\n");
@@ -331,7 +355,8 @@ static void usage(void)
 			"                [--apps FIL] [--app KOMMANDO (\"\" = ingen)] [--app-user ANVÄNDARE (phablet)]\n"
 			"                [--swap-xy] [--invert-x] [--invert-y]\n"
 			"                [--card-id ID (rt5640)] [--keys DEV] [--jack DEV] [--verbose]\n"
-			"                [--nice N (-10)] [--ctl SÖKVÄG (/run/pekskal/ctl, \"\" = av)]\n");
+			"                [--nice N (-10)] [--ctl SÖKVÄG (/run/pekskal/ctl, \"\" = av)]\n"
+			"                [--power DEV (\"\" = rör inte strömknappen)]\n");
 }
 
 /*
@@ -376,7 +401,7 @@ int main(int argc, char **argv)
 	const char *app_cmd = NULL, *apps = NULL, *app_user = PK_APP_DEFAULT_USER;
 	int flag_w_mm = 0, flag_h_mm = 0;
 	unsigned touch_flags = 0;
-	const char *card_id = PK_MIXER_CARD_ID, *keys = NULL, *jack = NULL;
+	const char *card_id = PK_MIXER_CARD_ID, *keys = NULL, *jack = NULL, *power = NULL;
 	bool verbose = false;
 	int nice = PK_PRIO_DEFAULT_NICE;
 	const char *ctl = PK_CTL_DEFAULT;
@@ -400,6 +425,7 @@ int main(int argc, char **argv)
 		{ "verbose", no_argument, NULL, 'v' },
 		{ "nice", required_argument, NULL, 'n' },
 		{ "ctl", required_argument, NULL, 'S' },
+		{ "power", required_argument, NULL, 'P' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
@@ -418,6 +444,7 @@ int main(int argc, char **argv)
 		case 'j': jack = optarg; break;
 		case 'v': verbose = true; break;
 		case 'S': ctl = optarg; break;
+		case 'P': power = optarg; break;
 		case 'n':
 			if (sscanf(optarg, "%d", &nice) != 1 || nice < -20 || nice > 19) {
 				usage();
@@ -448,7 +475,7 @@ int main(int argc, char **argv)
 	static struct shell s;
 	s.touch.fd = -1;
 	s.tfd = -1;
-	s.vfd = s.keys_fd = s.jack_fd = -1;
+	s.vfd = s.keys_fd = s.jack_fd = s.power_fd = -1;
 	s.vol.mx.fd = -1;
 	s.verbose = verbose;
 	int logfd = -1;
@@ -538,7 +565,17 @@ int main(int argc, char **argv)
 		goto out;
 	if (pk_volume_init(&s.vol, &s.ui, stderr))
 		goto out;
+	s.vfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	if (s.vfd < 0)
+		fprintf(stderr, "pekskal: timerfd för knapparna: %s\n", strerror(errno));
 	open_volume(&s, card_id, keys, jack, verbose);
+	if (pk_power_init(&s.power, &s.ui, s.disp, s.wl, &s.app, stderr))
+		goto out;
+	/* Strömknappen tas ifrån logind; inte pekskärmen eller volymknapparna om de också har KEY_POWER. */
+	if (!power || *power) {
+		int skip[] = { s.touch.fd, s.keys_fd };
+		s.power_fd = pk_power_open_input(power, skip, 2, stderr);
+	}
 	static struct pk_applist apps_list;
 	load_apps(&apps_list, apps, app_cmd, app_user);
 	if (pk_app_set_apps(&s.app, &apps_list, app_user))
@@ -562,6 +599,8 @@ int main(int argc, char **argv)
 		pk_loop_add(&s.loop, s.keys_fd, on_vol_input, &s);
 	if (s.jack_fd >= 0)
 		pk_loop_add(&s.loop, s.jack_fd, on_vol_input, &s);
+	if (s.power_fd >= 0)
+		pk_loop_add(&s.loop, s.power_fd, on_power_input, &s);
 	/* Utan kontrollsocket går skalet som vanligt. */
 	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {
 		if (pk_ctl_listen(&s.ctl, ctl))
@@ -578,6 +617,8 @@ out:
 		close(s.keys_fd);
 	if (s.jack_fd >= 0)
 		close(s.jack_fd);
+	if (s.power_fd >= 0)
+		close(s.power_fd); /* släpper greppet: logind får knappen igen */
 	if (s.vfd >= 0)
 		close(s.vfd);
 	pk_app_finish(&s.app);
