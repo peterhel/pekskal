@@ -51,6 +51,13 @@ $(B)/test_wl_musik: $(SHELL_O) $(B)/test_wl_musik.o
 $(B)/test_launch_musik: $(SHELL_O) $(B)/test_launch_musik.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(SRV_LIBS)
 
+# Musiken överlever skalet: skalet, pkmusik och pkspelare ihop.
+$(B)/test_overlev: $(SHELL_O) $(B)/proto.o $(B)/json.o $(B)/test_overlev.o
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(SRV_LIBS)
+
+$(B)/test_overlev.o: tests/test_overlev.c $(TOP)/src/*.h src/proto.h | $(B)
+	$(CC) $(CFLAGS) $(SRV_CFLAGS) -c -o $@ $<
+
 $(B)/test_launch_musik.o: tests/test_launch_musik.c $(TOP)/src/*.h | $(B)
 	$(CC) $(CFLAGS) $(SRV_CFLAGS) -c -o $@ $<
 
@@ -97,9 +104,10 @@ $(B):
 	mkdir -p $@
 
 test: $(B)/test_musik $(B)/test_http $(B)/test_spelare $(B)/test_wl_musik $(B)/test_launch_musik \
-		pkmusik pkspelare
+		$(B)/test_overlev pkmusik pkspelare
 	cd $(B) && ./test_musik ../tests && ./test_http && ./test_spelare ../pkspelare && \
-		./test_wl_musik ../pkmusik && ./test_launch_musik ../pkmusik
+		./test_wl_musik ../pkmusik && ./test_launch_musik ../pkmusik && \
+		./test_overlev ../pkmusik ../pkspelare
 
 clean:
 	rm -rf $(B) pkmusik pkspelare
