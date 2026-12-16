@@ -4,10 +4,11 @@
  * enfärgat fönster i den storlek configure säger; ritar om vid varje configure. Lägger sedan
  * till en rad i RAPPORT per händelse: enter, leave, key, close.
  *
- *   launch_client [-c RRGGBB] [-i] [-t] [RAPPORT]
+ *   launch_client [-c RRGGBB] [-i] [-t] [-e] [RAPPORT]
  *   -c  färgen (2468ac)
  *   -i  strunta i close och tangenter (annars avslutar båda)
  *   -t  strunta i SIGTERM
+ *   -e  vid tangent: ett protokollfel (klienten kopplas bort) och sedan vänta, levande
  */
 #include <dirent.h>
 #include <signal.h>
@@ -27,7 +28,9 @@ static struct xdg_wm_base *wm;
 static struct wl_seat *seat;
 static struct wl_surface *surf;
 static struct wl_buffer *buf;
-static int cfg_w, cfg_h, configured, quit, ignore;
+static struct xdg_surface *xs;
+static struct wl_display *dpy;
+static int cfg_w, cfg_h, configured, quit, ignore, fail;
 static uint32_t color = 0xff2468ac;
 static FILE *rep;
 
@@ -73,6 +76,13 @@ static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, 
 	if (state != WL_KEYBOARD_KEY_STATE_PRESSED)
 		return;
 	event("key");
+	if (fail) {
+		/* Som en GL-app vars buffert servern inte tar: bortkopplad, men processen lever. */
+		xdg_surface_destroy(xs);
+		wl_display_flush(dpy);
+		for (;;)
+			pause();
+	}
 	if (!ignore)
 		quit = 1;
 }
@@ -174,11 +184,12 @@ static const struct wl_registry_listener reg_l = { .global = global, .global_rem
 
 int main(int argc, char **argv)
 {
-	for (int o; (o = getopt(argc, argv, "c:it")) != -1;) {
+	for (int o; (o = getopt(argc, argv, "c:ite")) != -1;) {
 		switch (o) {
 		case 'c': color = 0xff000000 | (uint32_t)strtoul(optarg, NULL, 16); break;
 		case 'i': ignore = 1; break;
 		case 't': signal(SIGTERM, SIG_IGN); break;
+		case 'e': fail = 1; break;
 		default: return 2;
 		}
 	}
@@ -188,7 +199,7 @@ int main(int argc, char **argv)
 			return 2;
 		report();
 	}
-	struct wl_display *dpy = wl_display_connect(NULL); /* WAYLAND_SOCKET */
+	dpy = wl_display_connect(NULL); /* WAYLAND_SOCKET */
 	if (!dpy)
 		return 3;
 	wl_registry_add_listener(wl_display_get_registry(dpy), &reg_l, NULL);
@@ -196,7 +207,7 @@ int main(int argc, char **argv)
 	if (!comp || !shm || !wm)
 		return 4;
 	surf = wl_compositor_create_surface(comp);
-	struct xdg_surface *xs = xdg_wm_base_get_xdg_surface(wm, surf);
+	xs = xdg_wm_base_get_xdg_surface(wm, surf);
 	xdg_surface_add_listener(xs, &xsurf_l, NULL);
 	xdg_toplevel_add_listener(xdg_surface_get_toplevel(xs), &top_l, NULL);
 	wl_surface_commit(surf);

@@ -12,6 +12,7 @@
 #define LABEL_FG pk_rgb(0xf4, 0xf4, 0xf0)
 #define TILE_FG pk_rgb(0x20, 0x20, 0x20)
 #define TILE_BUSY pk_rgb(0x80, 0xb0, 0xe0)
+#define TILE_CLOSING pk_rgb(0x90, 0x90, 0x90)
 #define LINE_H_MM 12.0
 #define TEXT_MM 5.0
 #define LABEL_TEXT_MM 3.0
@@ -75,11 +76,13 @@ static void draw_tile(struct pk_home *h, int i)
 {
 	struct pk_fb *fb = pk_surface_fb(h->comp, PK_SURF_BG);
 	struct pk_home_tile *t = &h->tile[i];
-	pk_fb_fill(fb, t->r, t->used ? (t->busy ? TILE_BUSY : t->color) : HOME_BG);
+	uint32_t bg = !t->used ? HOME_BG : t->closing ? TILE_CLOSING : t->busy ? TILE_BUSY : t->color;
+	pk_fb_fill(fb, t->r, bg);
 	pk_fb_fill(fb, t->label, HOME_BG);
 	if (t->used) {
-		char initial[8] = "…";
-		if (!t->busy) {
+		char initial[8];
+		snprintf(initial, sizeof(initial), "%s", t->closing ? "×" : "…");
+		if (!t->busy && !t->closing) {
 			const char *s = t->name;
 			pk_utf8_next(&s);
 			snprintf(initial, sizeof(initial), "%.*s", (int)(s - t->name), t->name);
@@ -165,19 +168,20 @@ void pk_home_set_tile(struct pk_home *h, int i, const char *name, uint32_t color
 	t->used = name != NULL;
 	snprintf(t->name, sizeof(t->name), "%s", name ? name : "");
 	t->color = color;
-	t->running = t->busy = false;
+	t->running = t->busy = t->closing = false;
 	draw_tile(h, i);
 }
 
-void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool busy)
+void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool busy, bool closing)
 {
 	if (i < 0 || i >= h->ntiles)
 		return;
 	struct pk_home_tile *t = &h->tile[i];
-	if (t->running == running && t->busy == busy)
+	if (t->running == running && t->busy == busy && t->closing == closing)
 		return;
 	t->running = running;
 	t->busy = busy;
+	t->closing = closing;
 	draw_tile(h, i);
 }
 

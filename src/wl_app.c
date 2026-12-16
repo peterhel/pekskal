@@ -36,7 +36,7 @@ static struct pk_app_entry *by_pid(struct pk_app *a, pid_t pid)
 static void update_tile(struct pk_app_entry *e)
 {
 	struct pk_app *a = e->a;
-	pk_home_set_tile_state(&a->ui->home, index_of(a, e), e->pid > 0 || e->client, e->launching);
+	pk_home_set_tile_state(&a->ui->home, index_of(a, e), e->pid > 0 || e->client, e->launching, e->closing);
 }
 
 static void stop_closing(struct pk_app_entry *e)
@@ -44,6 +44,7 @@ static void stop_closing(struct pk_app_entry *e)
 	e->closing = 0;
 	if (e->close_timer)
 		wl_event_source_timer_update(e->close_timer, 0);
+	update_tile(e);
 }
 
 void pk_app_show(struct pk_app *a, int i)
@@ -91,8 +92,8 @@ static int on_launch_timeout(void *data)
 	return 0;
 }
 
-/* close fick inte appen att gå: SIGTERM till processgruppen, sedan SIGKILL. En klient utan
- * process (via socketen) kopplas bara bort. */
+/* close fick inte appen att gå (eller den har inget fönster att få close på): SIGTERM till
+ * processgruppen, sedan SIGKILL. En klient utan process (via socketen) kopplas bara bort. */
 static int on_close_timeout(void *data)
 {
 	struct pk_app_entry *e = data;
@@ -102,8 +103,7 @@ static int on_close_timeout(void *data)
 		return 0;
 	}
 	if (e->closing == 1 && e->pid) {
-		fprintf(stderr, "pekskal: %s (pid %d) stängde inte på %.1f s, SIGTERM\n", e->name, (int)e->pid,
-			a->close_ms / 1000.0);
+		fprintf(stderr, "pekskal: %s (pid %d) har inte stängt, SIGTERM\n", e->name, (int)e->pid);
 		kill(-e->pid, SIGTERM);
 		e->closing = 2;
 		wl_event_source_timer_update(e->close_timer, a->term_ms);
@@ -112,7 +112,7 @@ static int on_close_timeout(void *data)
 		kill(-e->pid, SIGKILL);
 		stop_closing(e);
 	} else {
-		fprintf(stderr, "pekskal: %s stängde inte på %.1f s, kopplas bort\n", e->name, a->close_ms / 1000.0);
+		fprintf(stderr, "pekskal: %s har inte stängt, kopplas bort\n", e->name);
 		stop_closing(e);
 		wl_client_destroy(e->client); /* client_cb rensar posten */
 	}
@@ -126,14 +126,20 @@ void pk_app_close(struct pk_app *a, int i)
 	struct pk_app_entry *e = &a->e[i];
 	if (a->cur == i)
 		pk_app_show(a, -1);
-	if (!e->client && !e->pid)
+	if ((!e->client && !e->pid) || e->closing)
 		return;
-	fprintf(stderr, "pekskal: stänger %s\n", e->name);
-	if (e->client)
-		pk_wl_close(a->wl, e->client);
 	if (!e->close_timer)
 		e->close_timer = pk_wl_add_timer(a->wl, on_close_timeout, e);
 	e->closing = 1;
+	update_tile(e);
+	/* Inget fönster som kan få close (klienten borta men processen lever, eller inget
+	 * mappat): direkt till signalerna. */
+	if (!e->client || !pk_wl_close(a->wl, e->client)) {
+		fprintf(stderr, "pekskal: stänger %s, som inte har något fönster\n", e->name);
+		on_close_timeout(e);
+		return;
+	}
+	fprintf(stderr, "pekskal: stänger %s\n", e->name);
 	if (e->close_timer)
 		wl_event_source_timer_update(e->close_timer, a->close_ms);
 }
@@ -183,7 +189,11 @@ static void on_app(void *data, int app)
 	struct pk_app_entry *e = &a->e[app];
 	if (e->client && pk_wl_client_mapped(a->wl, e->client))
 		pk_app_show(a, app);
-	else if (!e->client && !e->pid && e->cmd[0] && a->can_launch)
+	else if (e->launching || e->closing)
+		return; /* rutan är markerad: vänta */
+	else if (e->client || e->pid)
+		pk_app_close(a, app); /* kör men går inte att visa: stäng, sedan kan den startas igen */
+	else if (e->cmd[0] && a->can_launch)
 		launch(e);
 }
 

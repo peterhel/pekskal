@@ -46,6 +46,7 @@ struct pk_home_tile {
 	bool used;    /* har en app */
 	bool running; /* appen kör: liten markering i hörnet */
 	bool busy;    /* appen startar: rutan markerad */
+	bool closing; /* appen stängs: rutan grå med × */
 };
 
 struct pk_home {
@@ -72,8 +73,8 @@ int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 void pk_home_set_on_app(struct pk_home *h, pk_home_on_app cb, void *data);
 /* Ruta i (< ntiles) får en app: namn och färg (0xrrggbb). name NULL = tom ruta. */
 void pk_home_set_tile(struct pk_home *h, int i, const char *name, uint32_t color);
-/* Markeringarna på ruta i: appen kör, appen startar. */
-void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool busy);
+/* Markeringarna på ruta i: appen kör, appen startar, appen stängs. */
+void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool busy, bool closing);
 /* En app visas (name): textraden blir '< Hem   name   ×'. NULL: texten igen. */
 void pk_home_set_app_shown(struct pk_home *h, const char *name);
 /* Skriv i textraden: tecken läggs till, "\b" raderar ett tecken, "\n" tömmer raden.

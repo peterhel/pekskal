@@ -441,12 +441,19 @@ static void test_typing(void)
 	int mx = t1.x + t1.w - pk_mm_to_px_x(&r.m, 2.5), my = t1.y + pk_mm_to_px_y(&r.m, 2.5);
 	uint32_t before = *pk_fb_at(pk_display_front(r.d), mx, my);
 	CHECK_EQ(before, 0x3366cc);
-	pk_home_set_tile_state(&r.ui.home, 1, true, false);
+	pk_home_set_tile_state(&r.ui.home, 1, true, false, false);
 	frame(&r);
 	CHECK(*pk_fb_at(pk_display_front(r.d), mx, my) != before);
-	pk_home_set_tile_state(&r.ui.home, 1, false, false);
+	pk_home_set_tile_state(&r.ui.home, 1, false, false, false);
 	frame(&r);
 	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), mx, my), before);
+	/* Stänger: rutan grå. */
+	pk_home_set_tile_state(&r.ui.home, 1, true, false, true);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t1.x + 1, t1.y + 1), 0x909090);
+	pk_home_set_tile_state(&r.ui.home, 1, false, false, false);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t1.x + 1, t1.y + 1), 0x3366cc);
 	ev.type = PK_TOUCH_UP;
 	CHECK(!pk_ui_touch(&r.ui, &ev));
 	/* Mellan rutan och tangentbordet: ingen tar trycket. */

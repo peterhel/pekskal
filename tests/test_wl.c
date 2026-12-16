@@ -1538,6 +1538,66 @@ static void test_unknown_full(void)
 	app_rig_close();
 }
 
+/* En app vars klient försvunnit (protokollfel) men vars process lever: rutan stänger processen
+ * (SIGTERM direkt, rutan markerad som 'stänger') och kan sedan starta den igen. */
+static void test_orphan_process(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], conf[512], rep[128];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/fel.txt", rundir);
+	snprintf(conf, sizeof(conf), "Fel|exec %s/launch_client -c 808080 -e %s", cwd, rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	S.app.term_ms = 200;
+	tap_tile(0);
+	pid_t pid = S.app.e[0].pid;
+	CHECK(pid > 0);
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	/* Tangenten ger protokollfel: klienten borta, processen kvar, appen dold. */
+	CHECK_EQ(pk_wl_send_utf8(S.wl, "x"), 0);
+	RUN_UNTIL(!S.app.e[0].client, 2000);
+	CHECK(!S.app.e[0].client);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_EQ(S.app.e[0].pid, pid);
+	CHECK(S.ui.home.tile[0].running);
+	/* Ett tryck på rutan stänger processen; under tiden är rutan markerad och gör inget. */
+	tap_tile(0);
+	CHECK(S.app.e[0].closing);
+	CHECK(S.ui.home.tile[0].closing);
+	tap_tile(0);
+	CHECK_EQ(S.app.e[0].pid, pid);
+	RUN_UNTIL(!S.app.e[0].pid, 2000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	CHECK(!S.app.e[0].closing);
+	CHECK(!S.ui.home.tile[0].closing && !S.ui.home.tile[0].running);
+	/* Och nu startar rutan den igen. */
+	tap_tile(0);
+	pid_t pid2 = S.app.e[0].pid;
+	CHECK(pid2 > 0 && pid2 != pid);
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	/* Städa: × stänger den (struntar inte i close: -e avslutar på close). */
+	S.app.close_ms = 200;
+	struct pk_rect x = S.ui.home.close;
+	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+	RUN_UNTIL(!S.app.e[0].pid, 2000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+	/* Faller testet får inget leva kvar (-e pausar för evigt och håller make:s rör öppet). */
+	kill(-pid, SIGKILL);
+	if (pid2 > 0)
+		kill(-pid2, SIGKILL);
+	while (waitpid(-1, NULL, 0) > 0)
+		;
+	app_rig_close();
+	unlink(rep);
+}
+
 int main(void)
 {
 	snprintf(rundir, sizeof(rundir), "/tmp/pekskal-test-XXXXXX");
@@ -1572,6 +1632,7 @@ int main(void)
 	test_launch();
 	test_apps();
 	test_unknown_full();
+	test_orphan_process();
 	test_listen_default();
 	rmdir(rundir);
 
