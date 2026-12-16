@@ -1,7 +1,7 @@
 /*
  * Wayland-server i samma process för appytan (PK_SURF_APP). wl_compositor, wl_shm
  * (ARGB8888/XRGB8888), wl_output, xdg_wm_base med toplevels som alltid får appytans storlek,
- * wl_seat med wl_touch och wl_keyboard.
+ * wl_seat med wl_touch och wl_keyboard, och zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
  *
  * Flera klienter samtidigt, men bara en visad (pk_wl_show): den ritas i appytan, har ACTIVATED
  * och tangentbordsfokus och får pek. De dolda får inga bilder kopierade (bara den senaste
@@ -16,6 +16,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 #include "display.h"
 #include "surface.h"
@@ -38,6 +39,13 @@ typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us);
  */
 struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_mm, int h_mm);
 void pk_wl_destroy(struct pk_wl *wl);
+
+/*
+ * Ta emot dmabuf-buffertar (EGL-klienter) med dev som main_device (renderingsnodens st_rdev).
+ * Kontexten för pk_dmabuf_set_log/set_sync; NULL vid fel (då finns bara wl_shm).
+ */
+struct pk_dmabuf_ctx;
+struct pk_dmabuf_ctx *pk_wl_enable_dmabuf(struct pk_wl *wl, dev_t dev);
 
 /* Lyssna på socket i XDG_RUNTIME_DIR; NULL = första lediga wayland-N. -1 vid fel. */
 int pk_wl_listen(struct pk_wl *wl, const char *socket);

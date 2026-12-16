@@ -10,6 +10,7 @@
 #include <wayland-server.h>
 
 #include "timelog.h"
+#include "wl_dmabuf.h"
 #include "wl_keymap.h"
 #include "xdg-decoration-unstable-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
@@ -99,6 +100,7 @@ struct pk_wl {
 	void *commit_data;
 	pk_wl_client_cb client_cb;
 	void *client_data;
+	struct pk_dmabuf_ctx *dmabuf; /* NULL = ingen zwp_linux_dmabuf_v1 */
 };
 
 #define FRAME_MS 16
@@ -326,36 +328,44 @@ static void recompose_all(struct pk_wl *wl)
 	recompose(wl, (struct pk_rect){ 0, 0, fb->w, fb->h });
 }
 
-/*
- * Kopiera de skadade delarna av klientens buffert till ytans egen bild. d får det ändrade i
- * ytans koordinater (allt om storleken ändrats eller ytan saknade bild). false vid protokollfel.
- */
-/* En buffert vi kan läsa: wl_shm med rimlig stride. Annars protokollfel och NULL. */
-static struct wl_shm_buffer *shm_of(struct surf *s, struct wl_resource *buffer)
+/* En buffert vi kan läsa: dmabuf (kontrollerad redan vid import) eller wl_shm med rimlig
+ * stride. Annars protokollfel och false. */
+static bool readable(struct surf *s, struct wl_resource *buffer)
 {
+	if (pk_dmabuf_from(buffer))
+		return true;
 	struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
 	if (!shm) {
 		wl_client_post_implementation_error(wl_resource_get_client(buffer),
-						    "pekskal tar bara wl_shm-buffertar");
-		return NULL;
+						    "pekskal tar bara wl_shm- och dmabuf-buffertar");
+		return false;
 	}
 	int bw = wl_shm_buffer_get_width(shm);
 	int32_t stride = wl_shm_buffer_get_stride(shm);
 	if (stride % 4 || stride / 4 < bw) {
 		wl_resource_post_error(s->res, WL_SURFACE_ERROR_INVALID_SIZE, "stride %d för bredd %d", stride, bw);
-		return NULL;
+		return false;
 	}
-	return shm;
+	return true;
 }
 
+/*
+ * Kopiera de skadade delarna av klientens buffert till ytans egen bild. d får det ändrade i
+ * ytans koordinater (allt om storleken ändrats eller ytan saknade bild). false vid protokollfel.
+ */
 static bool take_buffer(struct surf *s, struct wl_resource *buffer, struct pk_damage *d)
 {
-	struct wl_shm_buffer *shm = shm_of(s, buffer);
-	if (!shm)
+	if (!readable(s, buffer))
 		return false;
-	/* wl_shm annonserar bara ARGB8888/XRGB8888; alfa ignoreras, allt ritas som XRGB. */
-	int bw = wl_shm_buffer_get_width(shm), bh = wl_shm_buffer_get_height(shm);
-	int32_t stride = wl_shm_buffer_get_stride(shm);
+	struct pk_dmabuf *dma = pk_dmabuf_from(buffer);
+	struct wl_shm_buffer *shm = dma ? NULL : wl_shm_buffer_get(buffer);
+	int bw, bh;
+	if (dma) {
+		pk_dmabuf_size(dma, &bw, &bh);
+	} else {
+		bw = wl_shm_buffer_get_width(shm);
+		bh = wl_shm_buffer_get_height(shm);
+	}
 	struct pk_rect all = { 0, 0, bw, bh };
 	*d = s->damage;
 	if (!s->px.px || s->px.w != bw || s->px.h != bh) {
@@ -372,13 +382,18 @@ static bool take_buffer(struct surf *s, struct wl_resource *buffer, struct pk_da
 	}
 	if (!d->n)
 		pk_damage_add(d, all);
-	wl_shm_buffer_begin_access(shm);
-	struct pk_fb src = { wl_shm_buffer_get_data(shm), bw, bh, stride / 4 };
-	for (int i = 0; i < d->n; i++) {
+	for (int i = 0; i < d->n; i++)
 		d->r[i] = pk_rect_intersect(d->r[i], all);
+	if (dma) {
+		pk_dmabuf_copy(dma, &s->px, d->r, d->n);
+		return true;
+	}
+	/* wl_shm annonserar bara ARGB8888/XRGB8888; alfa ignoreras, allt ritas som XRGB. */
+	wl_shm_buffer_begin_access(shm);
+	struct pk_fb src = { wl_shm_buffer_get_data(shm), bw, bh, wl_shm_buffer_get_stride(shm) / 4 };
+	for (int i = 0; i < d->n; i++)
 		if (!pk_rect_empty(d->r[i]))
 			pk_fb_blit(&s->px, d->r[i].x, d->r[i].y, &src, d->r[i]);
-	}
 	wl_shm_buffer_end_access(shm);
 	return true;
 }
@@ -645,7 +660,7 @@ static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *
 		drop_held(s, true);
 	} else if (cl != wl->shown) {
 		/* Dold klient: ingen kopia, bara bufferten sparas tills klienten visas. */
-		if (shm_of(s, b)) {
+		if (readable(s, b)) {
 			s->has_content = true;
 			free_px(s);
 			hold(s, b);
@@ -1414,6 +1429,7 @@ void pk_wl_destroy(struct pk_wl *wl)
 			wl_event_source_remove(wl->hidden_timer);
 		wl_display_destroy(wl->dpy);
 	}
+	pk_dmabuf_destroy(wl->dmabuf);
 	if (wl->keymap_fd >= 0)
 		close(wl->keymap_fd);
 	free(wl);
@@ -1442,6 +1458,13 @@ struct wl_client *pk_wl_add_client_fd(struct pk_wl *wl, int fd)
 	if (!c)
 		close(fd);
 	return c;
+}
+
+struct pk_dmabuf_ctx *pk_wl_enable_dmabuf(struct pk_wl *wl, dev_t dev)
+{
+	if (!wl->dmabuf)
+		wl->dmabuf = pk_dmabuf_create(wl->dpy, dev);
+	return wl->dmabuf;
 }
 
 const char *pk_wl_socket(const struct pk_wl *wl) { return wl->socket; }
