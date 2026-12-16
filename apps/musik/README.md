@@ -38,7 +38,9 @@ Från skalet: `pekskal --app /väg/till/pkmusik`. Appen ansluter via `WAYLAND_SO
     music_dir = ~/Musik
     radio = Sveriges Radio P1|https://http-live.sr.se/p1-mp3-192
 
-Saknas Jellyfin-raderna visar Jellyfin-vyn "inte konfigurerad". Lokalt: varje mapp i
+Rader som börjar med `#` är kommentarer; `#` längre in hör till värdet.
+Filen kan innehålla en API-nyckel: är den läsbar för grupp eller andra varnar pkmusik på stderr
+(`chmod 600`). Saknas Jellyfin-raderna visar Jellyfin-vyn "inte konfigurerad". Lokalt: varje mapp i
 `music_dir` är ett album, ljudfilerna i den (mp3, flac, ogg, opus, m4a) är spåren.
 
 ## Vyer

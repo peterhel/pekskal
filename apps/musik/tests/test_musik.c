@@ -175,6 +175,26 @@ static void test_conf(void)
 	CHECK_EQ(mu_conf_load(&c, "/finns/inte", "/h"), 0);
 	CHECK_STR(c.music_dir, "/h/Musik");
 	mu_conf_free(&c);
+	/* Läsbar för andra: varning (flaggan); bara ägaren: ingen. */
+	char cf[300];
+	snprintf(cf, sizeof(cf), "%s/musik.conf", tmp);
+	FILE *f = fopen(cf, "w");
+	fputs("jellyfin_token = hemlig\n", f);
+	fclose(f);
+	chmod(cf, 0644);
+	CHECK_EQ(mu_conf_load(&c, cf, "/h"), 0);
+	CHECK(c.readable_by_others);
+	CHECK_STR(c.jellyfin_token, "hemlig"); /* läses ändå */
+	mu_conf_free(&c);
+	chmod(cf, 0640);
+	CHECK_EQ(mu_conf_load(&c, cf, "/h"), 0);
+	CHECK(c.readable_by_others);
+	mu_conf_free(&c);
+	chmod(cf, 0600);
+	CHECK_EQ(mu_conf_load(&c, cf, "/h"), 0);
+	CHECK(!c.readable_by_others);
+	mu_conf_free(&c);
+
 	char ex[512];
 	snprintf(ex, sizeof(ex), "%s/../musik.conf.example", testdir);
 	CHECK_EQ(mu_conf_load(&c, ex, "/h"), 0);

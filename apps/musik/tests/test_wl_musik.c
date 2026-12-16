@@ -188,6 +188,7 @@ int main(int argc, char **argv)
 	}
 	snprintf(conf, sizeof(conf), "%s/musik.conf", tmp);
 	FILE *f = fopen(conf, "w");
+	fchmod(fileno(f), 0600);
 	fprintf(f, "music_dir = %s\nradio = P1|http://127.0.0.1:9/p1\n", musik);
 	const char *jf = getenv("MUSIK_JF_URL");
 	if (jf && *jf)

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static char *trim(char *s, char *end)
 {
@@ -98,6 +99,12 @@ int mu_conf_load(struct mu_conf *c, const char *path, const char *home)
 	FILE *f = fopen(path, "r");
 	if (!f)
 		return mu_conf_parse(c, "", home);
+	struct stat st;
+	if (fstat(fileno(f), &st) == 0 && (st.st_mode & 077)) {
+		c->readable_by_others = true;
+		fprintf(stderr, "pkmusik: varning: %s kan läsas av andra än ägaren (läge %03o) och kan "
+				"innehålla nycklar; chmod 600 %s\n", path, (unsigned)(st.st_mode & 0777), path);
+	}
 	char *text = NULL;
 	size_t n = 0;
 	FILE *m = open_memstream(&text, &n);
