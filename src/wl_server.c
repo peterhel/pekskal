@@ -11,35 +11,41 @@
 
 #include "timelog.h"
 #include "wl_keymap.h"
+#include "xdg-decoration-unstable-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
 
 #define COMPOSITOR_VERSION 4
 #define OUTPUT_VERSION 3
 #define SEAT_VERSION 5
 #define WM_BASE_VERSION 5
+#define DDM_VERSION 3
 
 /*
- * En wl_surface. Ytor med xdg_toplevel ligger i wl->toplevels, senast aktiv först; bara den
- * aktiva (wl->top) visas i appytan och har tangentbordsfokus.
+ * En wl_surface. Varje yta har en egen kopia av sin senaste bild (px), och appytan ritas ihop
+ * ur den aktiva toplevelns träd: undre underytor, ytan själv, övre underytor. Ytor med
+ * xdg_toplevel ligger i wl->toplevels, senast aktiv först; bara den aktiva (wl->top) visas och
+ * har tangentbordsfokus.
  */
 struct surf {
 	struct pk_wl *wl;
-	struct wl_resource *res, *xdg, *top, *popup;
+	struct wl_resource *res, *xdg, *top, *popup, *sub, *deco;
 	struct wl_list link; /* i wl->toplevels medan top finns, annars tom */
+	/* Underyta: förälder, plats i dess listor, position (ny position gäller från förälderns commit). */
+	struct surf *parent;
+	struct wl_list below, above; /* barnen, nedifrån och upp */
+	struct wl_list sublink;      /* i förälderns below eller above */
+	int x, y, pend_x, pend_y;
+	bool pend_pos;
 	/* Väntande tillstånd till nästa commit. */
 	bool attached; /* attach har kommit (buffer kan vara NULL) */
 	struct wl_resource *buffer;
 	struct wl_listener buffer_destroy;
 	struct pk_damage damage; /* i buffertkoordinater (skala 1, ingen transform) */
 	struct wl_list frames;   /* wl_callback */
-	/* Senaste bufferten medan ytan inte är aktiv: kopieras in när den lyfts. */
-	struct wl_resource *held;
-	struct wl_listener held_destroy;
 	/* Aktuellt. */
 	bool configured;
 	bool has_content; /* har en bild (en buffert har committats och inte tagits bort med NULL) */
-	bool full;        /* appytan har inte den här ytans pixlar: nästa kopia tar allt */
-	int buf_w, buf_h;
+	struct pk_fb px;  /* ytans bild, XRGB; px.px NULL = ingen */
 };
 
 struct pk_wl {
@@ -121,7 +127,7 @@ static struct wl_resource *create_inert(struct wl_client *c, const struct wl_int
 	return r;
 }
 
-/* ---- buffertar ---- */
+/* ---- buffertar och komposition ---- */
 
 static void clear_buffer(struct surf *s)
 {
@@ -138,49 +144,96 @@ static void on_buffer_destroy(struct wl_listener *l, void *data)
 	s->buffer = NULL;
 }
 
-/* Ta bufferten ur held utan att släppa den. */
-static struct wl_resource *take_held(struct surf *s)
+static struct surf *root_of(struct surf *s)
 {
-	struct wl_resource *b = s->held;
-	if (b)
-		wl_list_remove(&s->held_destroy.link);
-	s->held = NULL;
-	return b;
+	while (s->parent)
+		s = s->parent;
+	return s;
 }
 
-static void release_held(struct surf *s)
+/* Ytans läge i rotens koordinater, som är appytans. */
+static void abs_pos(const struct surf *s, int *x, int *y)
 {
-	struct wl_resource *b = take_held(s);
-	if (b && !dying(s->wl, b))
-		wl_buffer_send_release(b);
+	*x = *y = 0;
+	for (; s->parent; s = s->parent) {
+		*x += s->x;
+		*y += s->y;
+	}
 }
 
-static void on_held_destroy(struct wl_listener *l, void *data)
+/* Hör ytan till det som visas i appytan? */
+static bool shown(struct pk_wl *wl, struct surf *s)
 {
-	(void)data;
-	struct surf *s = wl_container_of(l, s, held_destroy);
-	take_held(s);
+	return wl->top && root_of(s) == wl->top;
 }
 
-static void hold(struct surf *s, struct wl_resource *b)
+static struct pk_rect grow(struct pk_rect a, struct pk_rect b)
 {
-	release_held(s);
-	s->held = b;
-	s->held_destroy.notify = on_held_destroy;
-	wl_resource_add_destroy_listener(b, &s->held_destroy);
+	return pk_rect_empty(a) ? b : pk_rect_empty(b) ? a : pk_rect_union(a, b);
 }
 
-static void clear_app(struct pk_wl *wl)
+/* Allt ytan och dess underytor täcker, med ytan i (ox, oy). */
+static struct pk_rect tree_extent(const struct surf *s, int ox, int oy)
+{
+	struct pk_rect r = { 0, 0, 0, 0 };
+	if (s->has_content)
+		r = (struct pk_rect){ ox, oy, s->px.w, s->px.h };
+	const struct surf *c;
+	wl_list_for_each(c, &s->below, sublink)
+		r = grow(r, tree_extent(c, ox + c->x, oy + c->y));
+	wl_list_for_each(c, &s->above, sublink)
+		r = grow(r, tree_extent(c, ox + c->x, oy + c->y));
+	return r;
+}
+
+static struct pk_rect extent(const struct surf *s)
+{
+	int x, y;
+	abs_pos(s, &x, &y);
+	return tree_extent(s, x, y);
+}
+
+static void draw_tree(struct pk_fb *dst, struct surf *s, int ox, int oy, struct pk_rect clip)
+{
+	struct surf *c;
+	wl_list_for_each(c, &s->below, sublink)
+		draw_tree(dst, c, ox + c->x, oy + c->y, clip);
+	if (s->has_content) {
+		struct pk_rect r = pk_rect_intersect((struct pk_rect){ ox, oy, s->px.w, s->px.h }, clip);
+		if (!pk_rect_empty(r))
+			pk_fb_blit(dst, r.x, r.y, &s->px, (struct pk_rect){ r.x - ox, r.y - oy, r.w, r.h });
+	}
+	wl_list_for_each(c, &s->above, sublink)
+		draw_tree(dst, c, ox + c->x, oy + c->y, clip);
+}
+
+/* Rita om r (appytans koordinater) ur den aktiva toplevelns träd; där inget finns blir det svart. */
+static void recompose(struct pk_wl *wl, struct pk_rect r)
 {
 	struct pk_fb *fb = pk_surface_fb(wl->comp, PK_SURF_APP);
-	struct pk_rect all = { 0, 0, fb->w, fb->h };
-	pk_fb_fill(fb, all, 0);
-	pk_surface_damage(wl->comp, PK_SURF_APP, all);
+	r = pk_rect_intersect(r, (struct pk_rect){ 0, 0, fb->w, fb->h });
+	if (pk_rect_empty(r))
+		return;
+	struct surf *t = wl->top;
+	/* Täcker roten hela r behövs ingen svart botten. */
+	if (!t || !t->has_content || !pk_rect_contains((struct pk_rect){ 0, 0, t->px.w, t->px.h }, r))
+		pk_fb_fill(fb, r, 0);
+	if (t)
+		draw_tree(fb, t, 0, 0, r);
+	pk_surface_damage(wl->comp, PK_SURF_APP, r);
 }
 
-/* Kopiera de skadade delarna (allt om s->full) av klientens buffert till appytan. false vid
- * protokollfel. */
-static bool copy_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *buffer)
+static void recompose_all(struct pk_wl *wl)
+{
+	struct pk_fb *fb = pk_surface_fb(wl->comp, PK_SURF_APP);
+	recompose(wl, (struct pk_rect){ 0, 0, fb->w, fb->h });
+}
+
+/*
+ * Kopiera de skadade delarna av klientens buffert till ytans egen bild. d får det ändrade i
+ * ytans koordinater (allt om storleken ändrats eller ytan saknade bild). false vid protokollfel.
+ */
+static bool take_buffer(struct surf *s, struct wl_resource *buffer, struct pk_damage *d)
 {
 	struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
 	if (!shm) {
@@ -195,29 +248,28 @@ static bool copy_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *bu
 		wl_resource_post_error(s->res, WL_SURFACE_ERROR_INVALID_SIZE, "stride %d för bredd %d", stride, bw);
 		return false;
 	}
-	struct pk_fb *fb = pk_surface_fb(wl->comp, PK_SURF_APP);
-	struct pk_rect clip = { 0, 0, bw < fb->w ? bw : fb->w, bh < fb->h ? bh : fb->h };
-	struct pk_damage d = s->damage;
-	/* Ny storlek eller en bild appytan inte har: allt är nytt oavsett vad klienten skadade. */
-	if (!d.n || s->full || bw != s->buf_w || bh != s->buf_h) {
-		d.n = 0;
-		pk_damage_add(&d, (struct pk_rect){ 0, 0, fb->w, fb->h });
+	struct pk_rect all = { 0, 0, bw, bh };
+	*d = s->damage;
+	if (!s->px.px || s->px.w != bw || s->px.h != bh) {
+		uint32_t *px = malloc((size_t)bw * bh * sizeof(*px));
+		if (!px) {
+			wl_client_post_no_memory(wl_resource_get_client(buffer));
+			return false;
+		}
+		free(s->px.px);
+		s->px = (struct pk_fb){ px, bw, bh, bw };
+		d->n = 0;
+	} else if (!s->has_content) {
+		d->n = 0;
 	}
-	s->buf_w = bw;
-	s->buf_h = bh;
-	s->full = false;
-
+	if (!d->n)
+		pk_damage_add(d, all);
 	wl_shm_buffer_begin_access(shm);
 	struct pk_fb src = { wl_shm_buffer_get_data(shm), bw, bh, stride / 4 };
-	for (int i = 0; i < d.n; i++) {
-		struct pk_rect r = d.r[i];
-		/* Det klienten inte täcker blir svart. */
-		struct pk_rect in = pk_rect_intersect(r, clip);
-		if (!pk_rect_contains(clip, r))
-			pk_fb_fill(fb, r, 0);
-		if (!pk_rect_empty(in))
-			pk_fb_blit(fb, in.x, in.y, &src, in);
-		pk_surface_damage(wl->comp, PK_SURF_APP, r);
+	for (int i = 0; i < d->n; i++) {
+		d->r[i] = pk_rect_intersect(d->r[i], all);
+		if (!pk_rect_empty(d->r[i]))
+			pk_fb_blit(&s->px, d->r[i].x, d->r[i].y, &src, d->r[i]);
 	}
 	wl_shm_buffer_end_access(shm);
 	return true;
@@ -254,15 +306,13 @@ static void send_configure(struct pk_wl *wl, struct surf *s)
 	xdg_surface_send_configure(s->xdg, wl_display_next_serial(wl->dpy));
 }
 
-/* Säg till skalet när "det finns ett fönster att visa" ändras. Utan fönster är appytan svart. */
+/* Säg till skalet när "det finns ett fönster att visa" ändras. */
 static void update_mapped(struct pk_wl *wl)
 {
 	bool mapped = pk_wl_mapped(wl);
 	if (mapped == wl->mapped)
 		return;
 	wl->mapped = mapped;
-	if (!mapped)
-		clear_app(wl);
 	if (wl->map_cb)
 		wl->map_cb(wl->map_data, mapped);
 }
@@ -281,16 +331,13 @@ static void cancel_touches(struct pk_wl *wl)
 				wl_touch_send_cancel(r);
 }
 
-/*
- * Gör s (eller ingen) aktiv: leave till den gamla (om wl->top fortfarande pekar på den), enter
- * till den nya. src = bufferten s just committade; annars tas en buffert ytan fick medan den inte
- * var aktiv, och finns ingen blir appytan svart tills klienten ritar om (den får en configure).
- */
-static void activate(struct pk_wl *wl, struct surf *s, struct wl_resource *src)
+/* Gör s (eller ingen) aktiv: leave till den gamla (om wl->top fortfarande pekar på den), enter
+ * till den nya, och rita appytan ur dess träd. */
+static void activate(struct pk_wl *wl, struct surf *s)
 {
 	struct surf *old = wl->top;
-	struct wl_resource *r;
 	if (old != s) {
+		struct wl_resource *r;
 		if (old && !dying(wl, old->res))
 			wl_resource_for_each(r, &wl->keyboards)
 				wl_keyboard_send_leave(r, wl_display_next_serial(wl->dpy), old->res);
@@ -301,20 +348,8 @@ static void activate(struct pk_wl *wl, struct surf *s, struct wl_resource *src)
 			wl_list_insert(&wl->toplevels, &s->link);
 			wl_resource_for_each(r, &wl->keyboards)
 				send_enter(wl, r);
-			s->full = true;
 		}
-	}
-	if (s) {
-		struct wl_resource *b = src ? src : take_held(s);
-		if (b) {
-			if (copy_buffer(wl, s, b))
-				s->has_content = true;
-			if (!src)
-				wl_buffer_send_release(b);
-		} else if (s->has_content && s->full) {
-			clear_app(wl);
-			send_configure(wl, s); /* be om en ny bild */
-		}
+		recompose_all(wl);
 	}
 	update_mapped(wl);
 }
@@ -339,14 +374,50 @@ static void remove_toplevel(struct pk_wl *wl, struct surf *s, bool alive)
 {
 	wl_list_remove(&s->link);
 	wl_list_init(&s->link);
-	release_held(s);
 	s->has_content = false;
 	if (wl->top != s)
 		return;
 	bool teardown = dying(wl, s->res);
 	if (!alive || teardown)
 		wl->top = NULL; /* ingen leave till en yta som försvinner */
-	activate(wl, teardown ? NULL : next_top(wl, NULL), NULL);
+	activate(wl, teardown ? NULL : next_top(wl, NULL));
+	if (!wl->top)
+		recompose_all(wl);
+}
+
+/* Underytan lämnar sin förälder; det den täckte ritas om. */
+static void detach_sub(struct pk_wl *wl, struct surf *s)
+{
+	if (!s->parent)
+		return;
+	bool vis = shown(wl, s);
+	struct pk_rect r = extent(s);
+	wl_list_remove(&s->sublink);
+	wl_list_init(&s->sublink);
+	s->parent = NULL;
+	if (vis)
+		recompose(wl, r);
+}
+
+/* Nya positioner för s barn gäller från s commit. */
+static void apply_positions(struct pk_wl *wl, struct surf *s)
+{
+	struct wl_list *lists[2] = { &s->below, &s->above };
+	for (int i = 0; i < 2; i++) {
+		struct surf *c;
+		wl_list_for_each(c, lists[i], sublink) {
+			if (!c->pend_pos)
+				continue;
+			c->pend_pos = false;
+			struct pk_rect before = extent(c);
+			c->x = c->pend_x;
+			c->y = c->pend_y;
+			if (shown(wl, c)) {
+				recompose(wl, before);
+				recompose(wl, extent(c));
+			}
+		}
+	}
 }
 
 /* ---- wl_surface ---- */
@@ -416,32 +487,41 @@ static void surface_set_int(struct wl_client *c, struct wl_resource *r, int32_t 
 	(void)v;
 }
 
-/* En ny bild på en toplevel-yta. */
-static void commit_toplevel(struct pk_wl *wl, struct surf *s, struct wl_resource *b)
+/* En ny bild (b) eller ingen (b == NULL) på ytan s. */
+static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *b)
 {
+	bool had = s->has_content;
+	struct pk_rect before = extent(s);
+	struct pk_damage d = { .n = 0 };
 	if (!b) {
-		/* Dold (Qt döljer dialoger så): lyft nästa om det var den aktiva. */
-		release_held(s);
-		bool was_top = s == wl->top && s->has_content;
 		s->has_content = false;
-		if (was_top)
-			activate(wl, next_top(wl, s), NULL);
-		return;
-	}
-	if (s == wl->top) {
-		if (copy_buffer(wl, s, b))
-			s->has_content = true;
-		update_mapped(wl);
-	} else if (!s->has_content) {
-		/* En ny (eller dold) toplevel blir aktiv vid sin första bild, inte förr. */
-		activate(wl, s, b);
 	} else {
-		hold(s, b); /* bakom den aktiva: sparas tills ytan lyfts */
-		return;
+		if (take_buffer(s, b, &d))
+			s->has_content = true;
+		/* Pixlarna är kopierade: klienten får bufferten tillbaka direkt. */
+		wl_buffer_send_release(b);
 	}
-	if (s == wl->top && s->has_content && wl->commit_cb)
+
+	if (s->top && !b && s == wl->top && had) {
+		/* Dold (Qt döljer dialoger så): lyft nästa. */
+		activate(wl, next_top(wl, s));
+	} else if (s->top && b && s != wl->top && !had && s->has_content) {
+		/* En ny (eller dold) toplevel blir aktiv vid sin första bild, inte förr. */
+		activate(wl, s);
+	} else if (shown(wl, s)) {
+		if (!b || !had || before.w != s->px.w || before.h != s->px.h) {
+			recompose(wl, before);
+			recompose(wl, extent(s));
+		} else {
+			int x, y;
+			abs_pos(s, &x, &y);
+			for (int i = 0; i < d.n; i++)
+				recompose(wl, (struct pk_rect){ d.r[i].x + x, d.r[i].y + y, d.r[i].w, d.r[i].h });
+		}
+	}
+	update_mapped(wl);
+	if (b && s->has_content && shown(wl, s) && wl->commit_cb)
 		wl->commit_cb(wl->commit_data, pk_now_us());
-	wl_buffer_send_release(b); /* pixlarna är kopierade: klienten får bufferten tillbaka direkt */
 }
 
 static void surface_commit(struct wl_client *c, struct wl_resource *r)
@@ -468,14 +548,15 @@ static void surface_commit(struct wl_client *c, struct wl_resource *r)
 			xdg_popup_send_popup_done(s->popup);
 		}
 	}
+	apply_positions(wl, s);
 	if (s->attached) {
 		struct wl_resource *b = s->buffer;
 		clear_buffer(s);
 		s->attached = false;
-		if (s->top)
-			commit_toplevel(wl, s, b);
+		if (s->top || s->sub)
+			commit_buffer(wl, s, b);
 		else if (b)
-			wl_buffer_send_release(b);
+			wl_buffer_send_release(b); /* ingen roll som visas (popup, markör …) */
 	}
 	s->damage.n = 0;
 }
@@ -493,10 +574,34 @@ static const struct wl_surface_interface surface_impl = {
 	.damage_buffer = surface_damage,
 };
 
+/* Barnen till en yta som försvinner blir föräldralösa och visas inte. */
+static void orphan_children(struct surf *s)
+{
+	struct wl_list *lists[2] = { &s->below, &s->above };
+	for (int i = 0; i < 2; i++) {
+		struct surf *c, *tmp;
+		wl_list_for_each_safe(c, tmp, lists[i], sublink) {
+			wl_list_remove(&c->sublink);
+			wl_list_init(&c->sublink);
+			c->parent = NULL;
+		}
+	}
+}
+
 static void surface_destroyed(struct wl_resource *r)
 {
 	struct surf *s = wl_resource_get_user_data(r);
 	struct pk_wl *wl = s->wl;
+	/* Som underyta: det den och dess barn täckte ritas om när de är borta. */
+	bool vis = s->parent && shown(wl, s);
+	struct pk_rect covered = vis ? extent(s) : (struct pk_rect){ 0, 0, 0, 0 };
+	orphan_children(s);
+	if (s->sub) {
+		wl_resource_set_user_data(s->sub, NULL);
+		detach_sub(wl, s);
+	}
+	if (vis)
+		recompose(wl, covered);
 	if (s->top) {
 		wl_resource_set_user_data(s->top, NULL);
 		s->top = NULL;
@@ -506,8 +611,9 @@ static void surface_destroyed(struct wl_resource *r)
 		wl_resource_set_user_data(s->xdg, NULL);
 	if (s->popup)
 		wl_resource_set_user_data(s->popup, NULL);
+	if (s->deco)
+		wl_resource_set_user_data(s->deco, NULL);
 	clear_buffer(s);
-	release_held(s);
 	/* Ej committade callbacks skickas aldrig: förstör dem. Rivs klienten gör libwayland det. */
 	struct wl_resource *cb, *tmp;
 	wl_resource_for_each_safe(cb, tmp, &s->frames)
@@ -519,6 +625,7 @@ static void surface_destroyed(struct wl_resource *r)
 			wl_resource_destroy(cb);
 		}
 	}
+	free(s->px.px);
 	free(s);
 }
 
@@ -538,6 +645,9 @@ static void compositor_create_surface(struct wl_client *c, struct wl_resource *r
 	s->res = res;
 	wl_list_init(&s->frames);
 	wl_list_init(&s->link);
+	wl_list_init(&s->below);
+	wl_list_init(&s->above);
+	wl_list_init(&s->sublink);
 	wl_resource_set_implementation(res, &surface_impl, s, surface_destroyed);
 }
 
@@ -559,6 +669,227 @@ static void bind_compositor(struct wl_client *c, void *data, uint32_t version, u
 		return;
 	}
 	wl_resource_set_implementation(r, &compositor_impl, data, NULL);
+}
+
+/* ---- wl_subcompositor ---- */
+
+static void subsurface_destroyed(struct wl_resource *r)
+{
+	struct surf *s = wl_resource_get_user_data(r);
+	if (!s)
+		return;
+	s->sub = NULL;
+	detach_sub(s->wl, s);
+	s->has_content = false;
+}
+
+static void subsurface_set_position(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y)
+{
+	(void)c;
+	struct surf *s = wl_resource_get_user_data(r);
+	if (!s)
+		return;
+	s->pend_x = x;
+	s->pend_y = y;
+	s->pend_pos = true;
+}
+
+/* Ordningen byts direkt (inte först vid förälderns commit, en förenkling i version 1). */
+static void restack(struct wl_resource *r, struct wl_resource *sibling, bool above)
+{
+	struct surf *s = wl_resource_get_user_data(r), *t = wl_resource_get_user_data(sibling);
+	if (!s || !s->parent)
+		return;
+	struct surf *p = s->parent;
+	if (t != p && (t == s || t->parent != p)) {
+		wl_resource_post_error(r, WL_SUBSURFACE_ERROR_BAD_SURFACE, "varken syskon eller förälder");
+		return;
+	}
+	wl_list_remove(&s->sublink);
+	if (t == p && above)
+		wl_list_insert(&p->above, &s->sublink); /* direkt ovanför föräldern */
+	else if (t == p)
+		wl_list_insert(p->below.prev, &s->sublink); /* direkt under föräldern */
+	else if (above)
+		wl_list_insert(&t->sublink, &s->sublink);
+	else
+		wl_list_insert(t->sublink.prev, &s->sublink);
+	if (shown(s->wl, s))
+		recompose(s->wl, extent(s));
+}
+
+static void subsurface_place_above(struct wl_client *c, struct wl_resource *r, struct wl_resource *sibling)
+{
+	(void)c;
+	restack(r, sibling, true);
+}
+
+static void subsurface_place_below(struct wl_client *c, struct wl_resource *r, struct wl_resource *sibling)
+{
+	(void)c;
+	restack(r, sibling, false);
+}
+
+/* Synkade underytor behandlas som osynkade i version 1: varje commit syns direkt. */
+static void subsurface_set_sync(struct wl_client *c, struct wl_resource *r)
+{
+	(void)c;
+	(void)r;
+}
+
+static const struct wl_subsurface_interface subsurface_impl = {
+	.destroy = destroy_res,
+	.set_position = subsurface_set_position,
+	.place_above = subsurface_place_above,
+	.place_below = subsurface_place_below,
+	.set_sync = subsurface_set_sync,
+	.set_desync = subsurface_set_sync,
+};
+
+static void subcompositor_get_subsurface(struct wl_client *c, struct wl_resource *r, uint32_t id,
+					 struct wl_resource *surface, struct wl_resource *parent)
+{
+	struct surf *s = wl_resource_get_user_data(surface), *p = wl_resource_get_user_data(parent);
+	if (s == p || s->sub || s->top || s->xdg) {
+		wl_resource_post_error(r, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE, "ytan har redan en roll");
+		return;
+	}
+	for (struct surf *q = p; q; q = q->parent) {
+		if (q == s) {
+			wl_resource_post_error(r, WL_SUBCOMPOSITOR_ERROR_BAD_PARENT, "föräldern är ett barn till ytan");
+			return;
+		}
+	}
+	struct wl_resource *res = wl_resource_create(c, &wl_subsurface_interface, wl_resource_get_version(r), id);
+	if (!res) {
+		wl_client_post_no_memory(c);
+		return;
+	}
+	wl_resource_set_implementation(res, &subsurface_impl, s, subsurface_destroyed);
+	s->sub = res;
+	s->parent = p;
+	s->x = s->y = 0;
+	s->pend_pos = false;
+	wl_list_insert(p->above.prev, &s->sublink); /* överst */
+	if (s->has_content && shown(s->wl, s))
+		recompose(s->wl, extent(s));
+}
+
+static const struct wl_subcompositor_interface subcompositor_impl = {
+	.destroy = destroy_res,
+	.get_subsurface = subcompositor_get_subsurface,
+};
+
+static void bind_subcompositor(struct wl_client *c, void *data, uint32_t version, uint32_t id)
+{
+	struct wl_resource *r = wl_resource_create(c, &wl_subcompositor_interface, version, id);
+	if (!r) {
+		wl_client_post_no_memory(c);
+		return;
+	}
+	wl_resource_set_implementation(r, &subcompositor_impl, data, NULL);
+}
+
+/* ---- wl_data_device_manager ---- */
+
+/* Urklipp och dra-och-släpp finns inte i version 1, men foot (m.fl.) startar inte utan
+ * managern. Källor och enheter tar emot allt och skickar aldrig något. */
+static void ddm_create_data_source(struct wl_client *c, struct wl_resource *r, uint32_t id)
+{
+	create_inert(c, &wl_data_source_interface, wl_resource_get_version(r), id, NULL, NULL);
+}
+
+static void ddm_get_data_device(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *seat)
+{
+	(void)seat;
+	create_inert(c, &wl_data_device_interface, wl_resource_get_version(r), id, NULL, NULL);
+}
+
+static const struct wl_data_device_manager_interface ddm_impl = {
+	.create_data_source = ddm_create_data_source,
+	.get_data_device = ddm_get_data_device,
+};
+
+static void bind_ddm(struct wl_client *c, void *data, uint32_t version, uint32_t id)
+{
+	struct wl_resource *r = wl_resource_create(c, &wl_data_device_manager_interface, version, id);
+	if (!r) {
+		wl_client_post_no_memory(c);
+		return;
+	}
+	wl_resource_set_implementation(r, &ddm_impl, data, NULL);
+}
+
+/* ---- zxdg_decoration_manager_v1 ---- */
+
+/* Alltid server-side: vi ritar ingen dekoration alls, så klienten ska inte heller rita någon. */
+static void deco_configure(struct wl_resource *r)
+{
+	zxdg_toplevel_decoration_v1_send_configure(r, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+	struct surf *s = wl_resource_get_user_data(r);
+	if (s && s->configured)
+		send_configure(s->wl, s); /* läget gäller från nästa xdg_surface.configure */
+}
+
+static void deco_set_mode(struct wl_client *c, struct wl_resource *r, uint32_t mode)
+{
+	(void)c;
+	(void)mode;
+	deco_configure(r);
+}
+
+static void deco_unset_mode(struct wl_client *c, struct wl_resource *r)
+{
+	(void)c;
+	deco_configure(r);
+}
+
+static const struct zxdg_toplevel_decoration_v1_interface deco_impl = {
+	.destroy = destroy_res,
+	.set_mode = deco_set_mode,
+	.unset_mode = deco_unset_mode,
+};
+
+static void deco_destroyed(struct wl_resource *r)
+{
+	struct surf *s = wl_resource_get_user_data(r);
+	if (s)
+		s->deco = NULL;
+}
+
+static void decoman_get_toplevel_decoration(struct wl_client *c, struct wl_resource *r, uint32_t id,
+					    struct wl_resource *toplevel)
+{
+	struct surf *s = wl_resource_get_user_data(toplevel);
+	if (s && s->deco) {
+		wl_resource_post_error(r, ZXDG_TOPLEVEL_DECORATION_V1_ERROR_ALREADY_CONSTRUCTED, "har redan en");
+		return;
+	}
+	struct wl_resource *d =
+		wl_resource_create(c, &zxdg_toplevel_decoration_v1_interface, wl_resource_get_version(r), id);
+	if (!d) {
+		wl_client_post_no_memory(c);
+		return;
+	}
+	wl_resource_set_implementation(d, &deco_impl, s, deco_destroyed);
+	if (s)
+		s->deco = d;
+	zxdg_toplevel_decoration_v1_send_configure(d, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+
+static const struct zxdg_decoration_manager_v1_interface decoman_impl = {
+	.destroy = destroy_res,
+	.get_toplevel_decoration = decoman_get_toplevel_decoration,
+};
+
+static void bind_decoman(struct wl_client *c, void *data, uint32_t version, uint32_t id)
+{
+	struct wl_resource *r = wl_resource_create(c, &zxdg_decoration_manager_v1_interface, version, id);
+	if (!r) {
+		wl_client_post_no_memory(c);
+		return;
+	}
+	wl_resource_set_implementation(r, &decoman_impl, data, NULL);
 }
 
 /* ---- wl_output ---- */
@@ -668,7 +999,7 @@ static void xdg_surface_get_toplevel(struct wl_client *c, struct wl_resource *r,
 	}
 	/* Visas inget annat får den fokus direkt; annars först vid sin första bild. */
 	if (!pk_wl_mapped(wl))
-		activate(wl, s, NULL);
+		activate(wl, s);
 }
 
 static void popup_destroyed(struct wl_resource *r)
@@ -872,7 +1203,10 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	    !wl_global_create(wl->dpy, &wl_compositor_interface, COMPOSITOR_VERSION, wl, bind_compositor) ||
 	    !wl_global_create(wl->dpy, &wl_output_interface, OUTPUT_VERSION, wl, bind_output) ||
 	    !wl_global_create(wl->dpy, &wl_seat_interface, SEAT_VERSION, wl, bind_seat) ||
-	    !wl_global_create(wl->dpy, &xdg_wm_base_interface, WM_BASE_VERSION, wl, bind_wm_base))
+	    !wl_global_create(wl->dpy, &xdg_wm_base_interface, WM_BASE_VERSION, wl, bind_wm_base) ||
+	    !wl_global_create(wl->dpy, &wl_subcompositor_interface, 1, wl, bind_subcompositor) ||
+	    !wl_global_create(wl->dpy, &wl_data_device_manager_interface, DDM_VERSION, wl, bind_ddm) ||
+	    !wl_global_create(wl->dpy, &zxdg_decoration_manager_v1_interface, 1, wl, bind_decoman))
 		goto fail;
 	wl->client_created.notify = on_client_created;
 	wl_display_add_client_created_listener(wl->dpy, &wl->client_created);
@@ -980,6 +1314,8 @@ void pk_wl_flip_done(struct pk_wl *wl, uint64_t t_us)
 
 void pk_wl_configure(struct pk_wl *wl)
 {
+	/* Appytan är ny och tom: rita den ur trädet. */
+	recompose_all(wl);
 	if (wl->top && wl->top->configured)
 		send_configure(wl, wl->top);
 }
