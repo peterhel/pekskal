@@ -87,6 +87,13 @@ $(B)/fake/libmpv.so.2: tests/fake_mpv.c | $(B)
 	mkdir -p $(B)/fake
 	$(CC) $(CFLAGS) $(APP_CFLAGS) -shared -fPIC -o $@ $<
 
+# pkspelare med ASan/UBSan, test_spelare körs också mot den: frigjort minne och odefinierat beteende
+# avbryter processen, och testet fallerar.
+SAN := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all
+$(B)/asan/pkspelare: $(SPELARE_O:$(B)/%.o=src/%.c) src/*.h third_party/jsmn/jsmn.h
+	mkdir -p $(B)/asan
+	$(CC) $(CFLAGS) $(SAN) $(APP_CFLAGS) -o $@ $(filter %.c,$^)
+
 $(B)/test_http: $(B)/http.o $(B)/test_http.o
 	$(CC) $(CFLAGS) -o $@ $^ $(shell pkg-config --libs libcurl)
 
@@ -109,9 +116,10 @@ $(B):
 	mkdir -p $@
 
 test: $(B)/test_musik $(B)/test_http $(B)/test_spelare $(B)/fake/libmpv.so.2 $(B)/test_wl_musik $(B)/test_launch_musik \
-		$(B)/test_overlev pkmusik pkspelare
+		$(B)/test_overlev $(B)/asan/pkspelare pkmusik pkspelare
 	@# Kontrollen av kvarlämnade processer körs också när ett test fallerar.
 	cd $(B) && ./test_musik ../tests && ./test_http && ./test_spelare ../pkspelare fake && \
+		./test_spelare asan/pkspelare fake && \
 		./test_wl_musik ../pkmusik && ./test_launch_musik ../pkmusik && \
 		./test_overlev ../pkmusik ../pkspelare; st=$$?; $(MAKE) -s -C $(CURDIR) leftovers || st=1; exit $$st
 
@@ -119,7 +127,7 @@ test: $(B)/test_musik $(B)/test_http $(B)/test_spelare $(B)/fake/libmpv.so.2 $(B
 # egen session och är inte make:s barn). Finns någon: visa, döda, och fel.
 leftovers:
 	@left=; for p in $$(pgrep -x pkspelare; pgrep -x pkmusik); do \
-		case "$$(readlink /proc/$$p/exe 2>/dev/null)" in $(CURDIR)/pkspelare|$(CURDIR)/pkmusik) left="$$left $$p";; esac; \
+		case "$$(readlink /proc/$$p/exe 2>/dev/null)" in $(CURDIR)/pkspelare|$(CURDIR)/$(B)/asan/pkspelare|$(CURDIR)/pkmusik) left="$$left $$p";; esac; \
 	done; \
 	if [ -n "$$left" ]; then ps -o pid=,args= -p "$${left# }" | sed 's/^/kvar: /'; kill $$left; exit 1; fi
 	@echo "ok: ingen pkspelare eller pkmusik kvar"
