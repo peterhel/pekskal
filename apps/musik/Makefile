@@ -36,6 +36,17 @@ SRV_H := $(B)/xdg-shell-server-protocol.h $(B)/xdg-decoration-unstable-v1-server
 $(B)/test_wl_musik: $(SRV_O) $(B)/pk_fb.o $(B)/pk_mm.o $(B)/test_wl_musik.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(SRV_LIBS)
 
+# Hela skalet (app-rutan, applistan, wl_launch) för test_launch_musik.
+SHELL_PK := fb display display_kms surface mm touch loop timelog logbuf prio repaint mixer volkeys \
+	zones font kbd ui_home ui_shell applist ui_vol volume wl_server wl_keymap wl_app wl_launch
+SHELL_O := $(SHELL_PK:%=$(B)/pk_%.o) $(B)/xdg-shell-protocol.o $(B)/xdg-decoration-unstable-v1-protocol.o
+
+$(B)/test_launch_musik: $(SHELL_O) $(B)/test_launch_musik.o
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(SRV_LIBS)
+
+$(B)/test_launch_musik.o: tests/test_launch_musik.c $(TOP)/src/*.h | $(B)
+	$(CC) $(CFLAGS) $(SRV_CFLAGS) -c -o $@ $<
+
 $(B)/test_wl_musik.o: tests/test_wl_musik.c $(TOP)/src/*.h | $(B)
 	$(CC) $(CFLAGS) $(SRV_CFLAGS) -c -o $@ $<
 
@@ -72,8 +83,9 @@ $(B)/%-protocol.o: $(B)/%-protocol.c
 $(B):
 	mkdir -p $@
 
-test: $(B)/test_musik $(B)/test_http $(B)/test_wl_musik pkmusik
-	cd $(B) && ./test_musik ../tests && ./test_http && ./test_wl_musik ../pkmusik
+test: $(B)/test_musik $(B)/test_http $(B)/test_wl_musik $(B)/test_launch_musik pkmusik
+	cd $(B) && ./test_musik ../tests && ./test_http && ./test_wl_musik ../pkmusik && \
+		./test_launch_musik ../pkmusik
 
 clean:
 	rm -rf $(B) pkmusik
