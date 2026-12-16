@@ -782,6 +782,23 @@ static void test_play_error(void)
 	mu_app_clear_error(&a); /* sen timer: gör inget */
 	CHECK_STR(ui.now_title, "P1");
 
+	/* Ljudkortet upptaget: pkspelare står pausad på kanalen och rapporterar felet tills det är
+	 * över. Det står kvar efter MU_ERROR_HOLD_S, och försvinner när rapporten inte har det. */
+	now = (struct mu_state){ .index = 0, .paused = true, .title = "P1", .src = "radio",
+				 .error = "ljudet är upptaget: audio output initialization failed", .error_title = "P1" };
+	mu_app_player(&a, &now);
+	CHECK(ui.active);
+	CHECK_STR(ui.now_title, MU_ERROR_PREFIX "ljudet är upptaget: audio output initialization failed");
+	mu_app_clear_error(&a); /* timern: felet står kvar */
+	CHECK(mu_app_error_shown(&a));
+	CHECK_STR(ui.now_title, MU_ERROR_PREFIX "ljudet är upptaget: audio output initialization failed");
+	dump(&ui, "musik_upptaget.ppm");
+	now.error = NULL;
+	now.paused = false;
+	mu_app_player(&a, &now);
+	CHECK(!mu_app_error_shown(&a));
+	CHECK_STR(ui.now_title, "P1");
+
 	fflush(stderr);
 	dup2(saved, 2);
 	close(saved);

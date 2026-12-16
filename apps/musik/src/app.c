@@ -158,7 +158,7 @@ static void play(struct mu_app *a, int start)
 		free(url);
 	}
 	if (ok) {
-		a->error_shown = false;
+		a->error_shown = a->error_held = false;
 		if (a->ops.play(a->ops.data, &pl, start)) {
 			/* Ingen uppspelning: spelaren förblir inaktiv. */
 			mu_ui_set_state(a->ui, false, false, 0);
@@ -233,8 +233,13 @@ static void show_error(struct mu_app *a, const struct mu_state *s)
 
 void mu_app_player(struct mu_app *a, const struct mu_state *s)
 {
-	if (s->error)
+	if (s->error) {
 		show_error(a, s);
+		a->error_held = s->paused && s->index >= 0;
+	} else if (a->error_held) {
+		a->error_held = false;
+		mu_app_clear_error(a);
+	}
 	if (s->index < 0 || !s->title) {
 		set_now(a, "", "");
 		mu_ui_set_state(a->ui, false, false, 0);
@@ -253,7 +258,7 @@ void mu_app_player(struct mu_app *a, const struct mu_state *s)
 
 void mu_app_lost(struct mu_app *a)
 {
-	a->error_shown = false;
+	a->error_shown = a->error_held = false;
 	set_now(a, MU_NO_PLAYER, "");
 	mu_ui_set_state(a->ui, false, false, 0);
 }
@@ -265,7 +270,7 @@ bool mu_app_error_shown(const struct mu_app *a)
 
 void mu_app_clear_error(struct mu_app *a)
 {
-	if (!a->error_shown)
+	if (!a->error_shown || a->error_held)
 		return;
 	a->error_shown = false;
 	mu_ui_set_now(a->ui, a->now_title, a->now_sub);
