@@ -6,6 +6,10 @@
  *                      {"name","sub","url","src"} (sub och src får saknas; src är "jellyfin",
  *                      "local" eller "radio"). Svar 'ok'.
  *   pause | resume | toggle | next | prev | stop     svar 'ok'
+ *   release            en annan app vill ha ljudet (skalet, '|ljud' i applistan): pausa, spara
+ *                      och avsluta processen, så att libmpv och ffmpeg släpps. Svar 'ok'; sedan
+ *                      stängs förbindelsen. Nästa anslutning startar en ny pkspelare (systemd
+ *                      eller pkmusik), som fortsätter pausad.
  *   seek SEK           till SEK sekunder in i spåret. Svar 'ok'.
  *   volume N           0–100 (mpv:s volym, inte mixerns). Svar 'ok'.
  *   state              svar: tillståndet som en rad JSON (mu_state_json)
@@ -56,6 +60,7 @@ enum mu_op {
 	MU_OP_VOLUME,
 	MU_OP_STATE,
 	MU_OP_SUBSCRIBE,
+	MU_OP_RELEASE,
 };
 
 struct mu_cmd {

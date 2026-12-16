@@ -966,7 +966,7 @@ static void test_proto(void)
 	} simple[] = {
 		{ "pause", MU_OP_PAUSE }, { "resume", MU_OP_RESUME }, { "toggle", MU_OP_TOGGLE },
 		{ "next", MU_OP_NEXT },   { "prev", MU_OP_PREV },     { "stop", MU_OP_STOP },
-		{ "state", MU_OP_STATE }, { "subscribe", MU_OP_SUBSCRIBE },
+		{ "state", MU_OP_STATE }, { "subscribe", MU_OP_SUBSCRIBE }, { "release", MU_OP_RELEASE },
 	};
 	for (size_t i = 0; i < sizeof(simple) / sizeof(simple[0]); i++) {
 		CHECK_EQ(mu_cmd_parse(simple[i].line, &c, &err), 0);

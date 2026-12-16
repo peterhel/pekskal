@@ -93,6 +93,11 @@ void mu_player_free(struct mu_player *p)
 	free(p);
 }
 
+bool mu_player_loaded(const struct mu_player *p)
+{
+	return p->mpv != NULL;
+}
+
 int mu_player_fd(const struct mu_player *p)
 {
 	return p->fd;

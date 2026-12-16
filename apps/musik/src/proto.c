@@ -124,7 +124,7 @@ static const struct {
 	{ "play", MU_OP_PLAY },     { "pause", MU_OP_PAUSE }, { "resume", MU_OP_RESUME },
 	{ "toggle", MU_OP_TOGGLE }, { "next", MU_OP_NEXT },   { "prev", MU_OP_PREV },
 	{ "seek", MU_OP_SEEK },     { "stop", MU_OP_STOP },   { "volume", MU_OP_VOLUME },
-	{ "state", MU_OP_STATE },   { "subscribe", MU_OP_SUBSCRIBE },
+	{ "state", MU_OP_STATE },   { "subscribe", MU_OP_SUBSCRIBE }, { "release", MU_OP_RELEASE },
 };
 
 /* Ett tal som är hela s. */
