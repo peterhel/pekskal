@@ -474,7 +474,9 @@ static int audio_holders(void *data, int sig)
 	struct pk_audio_holder h[16];
 	for (int i = 0; i < PK_APP_MAX; i++)
 		apps[i] = s->app.e[i].used ? s->app.e[i].pid : 0;
-	int n = pk_audio_holders("/proc", getpid(), apps, PK_APP_MAX, h, 16, sig ? stderr : NULL);
+	uid_t player = s->app.user.drop ? s->app.user.uid : getuid(); /* pkspelare kör som appanvändaren */
+	int n = pk_audio_holders("/proc", getpid(), s->vol.mx.card, player, apps, PK_APP_MAX, h, 16,
+				 sig ? stderr : NULL);
 	for (int i = 0; sig && i < n && i < 16; i++) {
 		fprintf(stderr, "pekskal: ljudet: signal %d till pid %d", sig, (int)h[i].pid);
 		if (h[i].pgrp > 1) {

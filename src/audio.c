@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -356,9 +357,14 @@ int pk_audio_find_module(const char *sys, char *out, size_t size)
 	return r;
 }
 
-/* Har processen dir (/proc/PID) en fd mot /dev/snd/pcm*? */
-static bool holds_pcm(const char *dir)
+/* Har processen dir (/proc/PID) en fd mot kortets pcm (card -1 = vilket kort som helst)? */
+static bool holds_pcm(const char *dir, int card)
 {
+	char want[32];
+	if (card >= 0)
+		snprintf(want, sizeof(want), "/dev/snd/pcmC%dD", card);
+	else
+		snprintf(want, sizeof(want), "/dev/snd/pcm");
 	char path[PK_AUDIO_PATH_MAX + 32], link[64];
 	snprintf(path, sizeof(path), "%s/fd", dir);
 	DIR *d = opendir(path);
@@ -372,15 +378,15 @@ static bool holds_pcm(const char *dir)
 		ssize_t n = readlink(path, link, sizeof(link) - 1);
 		if (n > 0) {
 			link[n] = 0;
-			found = !strncmp(link, "/dev/snd/pcm", 12);
+			found = !strncmp(link, want, strlen(want));
 		}
 	}
 	closedir(d);
 	return found;
 }
 
-int pk_audio_holders(const char *proc, pid_t self, const pid_t *apps, int napps, struct pk_audio_holder *out,
-		     int max, FILE *log)
+int pk_audio_holders(const char *proc, pid_t self, int card, uid_t player_uid, const pid_t *apps, int napps,
+		     struct pk_audio_holder *out, int max, FILE *log)
 {
 	DIR *d = opendir(proc);
 	if (!d)
@@ -392,7 +398,7 @@ int pk_audio_holders(const char *proc, pid_t self, const pid_t *apps, int napps,
 		if (*end || pid <= 1 || pid == self)
 			continue;
 		char dir[PK_AUDIO_PATH_MAX], path[PK_AUDIO_PATH_MAX + 8], buf[512];
-		if (snprintf(dir, sizeof(dir), "%s/%ld", proc, pid) >= (int)sizeof(dir) || !holds_pcm(dir))
+		if (snprintf(dir, sizeof(dir), "%s/%ld", proc, pid) >= (int)sizeof(dir) || !holds_pcm(dir, card))
 			continue;
 		/* stat: 'PID (namn) S PPID PGRP SESSION …'; namnet kan innehålla ')' och mellanslag. */
 		snprintf(path, sizeof(path), "%s/stat", dir);
@@ -413,7 +419,10 @@ int pk_audio_holders(const char *proc, pid_t self, const pid_t *apps, int napps,
 		bool app = false;
 		for (int i = 0; i < napps; i++)
 			app |= apps[i] > 1 && sid == apps[i];
-		if (!app && strcmp(comm, "pkspelare")) {
+		struct stat st;
+		bool player = !strcmp(comm, "pkspelare") && !stat(dir, &st) &&
+			      (player_uid == (uid_t)-1 || st.st_uid == player_uid);
+		if (!app && !player) {
 			if (log)
 				fprintf(log, "pekskal: ljudet: %s (pid %ld) håller ljudkortet, rörs inte\n", comm, pid);
 			continue;

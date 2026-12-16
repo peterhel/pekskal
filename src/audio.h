@@ -137,12 +137,13 @@ struct pk_audio_holder {
 	pid_t pid, pgrp;
 };
 /*
- * Leta i proc (/proc) efter processer med en fd mot /dev/snd/pcm*. Får dödas: de vars session är
- * en av apps (skalets appar, setsid) och de som heter pkspelare; aldrig self. Övriga loggas (log
- * NULL = inte). Antalet som får dödas, högst max i out.
+ * Leta i proc (/proc) efter processer med en fd mot kortets pcm (/dev/snd/pcmC<card>D…; card -1 =
+ * alla kort). Får dödas: de vars session är en av apps (skalets appar, setsid) och de som heter
+ * pkspelare och kör som player_uid (appanvändaren; (uid_t)-1 = vem som helst); aldrig self.
+ * Övriga loggas (log NULL = inte). Antalet som får dödas, högst max i out.
  */
-int pk_audio_holders(const char *proc, pid_t self, const pid_t *apps, int napps, struct pk_audio_holder *out,
-		     int max, FILE *log);
+int pk_audio_holders(const char *proc, pid_t self, int card, uid_t player_uid, const pid_t *apps, int napps,
+		     struct pk_audio_holder *out, int max, FILE *log);
 /* fork + exec utan shell, stdout och stderr som skalets fd 2. pid, -1 vid fel. */
 pid_t pk_audio_spawn(char *const argv[], FILE *log);
 

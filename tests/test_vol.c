@@ -1391,7 +1391,7 @@ static void test_audio_holders(void)
 	struct pk_audio_holder h[8];
 	pid_t apps[] = { 0, 25 };
 	FILE *log = fopen("/dev/null", "w");
-	int n = pk_audio_holders(root, 10, apps, 2, h, 8, log);
+	int n = pk_audio_holders(root, 10, 0, getuid(), apps, 2, h, 8, log);
 	CHECK_EQ(n, 3);
 	bool spelare = false, app = false, other = false;
 	for (int i = 0; i < n && i < 8; i++) {
@@ -1406,9 +1406,20 @@ static void test_audio_holders(void)
 	CHECK(app);
 	CHECK(other);
 	/* Ingen app: bara pkspelare. max 0: räknas inte in. */
-	CHECK_EQ(pk_audio_holders(root, 10, NULL, 0, h, 8, NULL), 1);
-	CHECK_EQ(pk_audio_holders(root, 10, NULL, 0, h, 0, NULL), 0);
-	CHECK_EQ(pk_audio_holders("finns_inte", 10, NULL, 0, h, 8, NULL), 0);
+	CHECK_EQ(pk_audio_holders(root, 10, 0, getuid(), NULL, 0, h, 8, NULL), 1);
+	CHECK_EQ(pk_audio_holders(root, 10, 0, getuid(), NULL, 0, h, 0, NULL), 0);
+	CHECK_EQ(pk_audio_holders("finns_inte", 10, 0, getuid(), NULL, 0, h, 8, NULL), 0);
+	/* pkspelare som en annan användare: rörs inte. Vem som helst: (uid_t)-1. */
+	CHECK_EQ(pk_audio_holders(root, 10, 0, getuid() + 1, NULL, 0, h, 8, NULL), 0);
+	CHECK_EQ(pk_audio_holders(root, 10, 0, (uid_t)-1, NULL, 0, h, 8, NULL), 1);
+	/* Ett annat kort: bara de som håller det räknas; -1 = alla kort. */
+	fake_proc(root, 80, "pkspelare", 80, "/dev/snd/pcmC1D0p");
+	CHECK_EQ(pk_audio_holders(root, 10, 0, getuid(), NULL, 0, h, 8, NULL), 1);
+	CHECK_EQ(pk_audio_holders(root, 10, 1, getuid(), NULL, 0, h, 8, NULL), 1);
+	CHECK_EQ(h[0].pid, 80);
+	CHECK_EQ(pk_audio_holders(root, 10, -1, getuid(), NULL, 0, h, 8, NULL), 2);
+	fake_proc(root, 90, "pkspelare", 90, "/dev/snd/pcmC10D0p"); /* C10 är inte C1 */
+	CHECK_EQ(pk_audio_holders(root, 10, 1, getuid(), NULL, 0, h, 8, NULL), 1);
 	fclose(log);
 	remove("proc_dummy");
 	char cmd[64];
