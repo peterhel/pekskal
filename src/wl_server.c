@@ -51,6 +51,8 @@ struct pk_wl {
 	size_t keymap_len;
 	pk_wl_map_cb map_cb;
 	void *map_data;
+	pk_wl_commit_cb commit_cb;
+	void *commit_data;
 };
 
 static uint32_t now_ms(void)
@@ -319,8 +321,11 @@ static void surface_commit(struct wl_client *c, struct wl_resource *r)
 		if (s == wl->top) {
 			if (!b)
 				set_mapped(wl, s, false);
-			else if (copy_buffer(wl, s, b))
+			else if (copy_buffer(wl, s, b)) {
 				set_mapped(wl, s, true);
+				if (wl->commit_cb)
+					wl->commit_cb(wl->commit_data, pk_now_us());
+			}
 		}
 		/* Pixlarna är kopierade: klienten får bufferten tillbaka direkt. */
 		if (b)
@@ -728,6 +733,12 @@ void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data)
 {
 	wl->map_cb = cb;
 	wl->map_data = data;
+}
+
+void pk_wl_set_commit_cb(struct pk_wl *wl, pk_wl_commit_cb cb, void *data)
+{
+	wl->commit_cb = cb;
+	wl->commit_data = data;
 }
 
 void pk_wl_dispatch(struct pk_wl *wl)

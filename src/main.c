@@ -19,6 +19,7 @@
 #include "timelog.h"
 #include "touch.h"
 #include "ui_shell.h"
+#include "wl_app.h"
 #include "wl_server.h"
 
 struct shell {
@@ -30,15 +31,14 @@ struct shell {
 	struct pk_timelog log;
 	struct pk_ui ui;
 	struct pk_wl *wl;
+	struct pk_app app;
 	int sfd;
 };
 
 static void on_touch(void *data, const struct pk_touch_event *ev)
 {
 	struct shell *s = data;
-	if (pk_wl_touch(s->wl, ev))
-		return;
-	pk_ui_touch(&s->ui, ev); /* loggar trycket om det ritade något */
+	pk_app_touch(&s->app, ev); /* klienten, annars tangentbord och hem */
 }
 
 static void on_flip(void *data, uint64_t t_us)
@@ -54,13 +54,6 @@ static void on_wl(void *data, int fd, short revents)
 	(void)revents;
 	struct shell *s = data;
 	pk_wl_dispatch(s->wl);
-}
-
-/* Klientens fönster syns när det har innehåll. */
-static void on_map(void *data, bool mapped)
-{
-	struct shell *s = data;
-	pk_surface_set_visible(&s->comp, PK_SURF_APP, mapped);
 }
 
 static void prepare(void *data)
@@ -215,9 +208,6 @@ int main(int argc, char **argv)
 		goto out;
 	s.ui.log = &s.log;
 
-	/* Appytan: hela skärmen tills vidare; byter den storlek ska pk_wl_configure anropas. */
-	if (pk_surface_alloc(&s.comp, PK_SURF_APP, 0, 0, s.m.w_px, s.m.h_px))
-		goto out;
 	s.wl = pk_wl_create(&s.comp, s.disp, s.m.w_mm, s.m.h_mm);
 	if (!s.wl)
 		goto out;
@@ -227,7 +217,8 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	fprintf(stderr, "pekskal: WAYLAND_DISPLAY=%s\n", pk_wl_socket(s.wl));
-	pk_wl_set_map_cb(s.wl, on_map, &s);
+	if (pk_app_init(&s.app, &s.ui, s.wl, &s.log))
+		goto out;
 
 	pk_loop_init(&s.loop);
 	pk_loop_set_prepare(&s.loop, prepare, &s);

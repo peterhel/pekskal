@@ -16,6 +16,8 @@
 #include "timelog.h"
 #include "wl_client.h"
 #include "wl_keymap.h"
+#include "ui_shell.h"
+#include "wl_app.h"
 #include "wl_server.h"
 
 static int failed, checks;
@@ -53,13 +55,20 @@ static struct srv {
 	struct pk_loop loop;
 	struct pk_wl *wl;
 	int flips, maps, unmaps;
+	/* Bara i test_integration: */
+	struct pk_ui ui;
+	struct pk_app app;
+	struct pk_timelog log;
 } S;
+
+#define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 static void srv_prepare(void *data)
 {
 	(void)data;
 	if (pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp)) {
 		pk_comp_paint(&S.comp, pk_display_back(S.disp));
+		pk_timelog_drawn(&S.log, pk_now_us());
 		pk_display_flip(S.disp);
 	}
 	pk_wl_flush(S.wl);
@@ -69,6 +78,8 @@ static void srv_flip(void *data, uint64_t t_us)
 {
 	(void)data;
 	S.flips++;
+	if (S.log.out)
+		pk_timelog_flip(&S.log, t_us);
 	pk_wl_flip_done(S.wl, t_us);
 }
 
@@ -400,6 +411,142 @@ static void test_socket(void)
 	pump(NULL, NULL);
 }
 
+/* Hela vägen som i main: hem, tangentbord, app-yta mellan dem, loggning. */
+static void tap_at(int x, int y)
+{
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, x, y, pk_now_us() };
+	pk_app_touch(&S.app, &ev);
+	ev.type = PK_TOUCH_UP;
+	pk_app_touch(&S.app, &ev);
+}
+
+static void tap_key(const char *utf8)
+{
+	int k = pk_kbd_find(&S.ui.kbd, utf8);
+	CHECK(k >= 0);
+	if (k < 0)
+		return;
+	struct pk_rect z = S.ui.kbd.zones.z[k].px;
+	tap_at(z.x + z.w / 2, z.y + z.h / 2);
+}
+
+static void test_integration(void)
+{
+	memset(&S, 0, sizeof(S));
+	struct pk_metrics m = { SCREEN_W, SCREEN_H, 107, 172 };
+	char *logbuf = NULL;
+	size_t loglen = 0;
+	FILE *lf = open_memstream(&logbuf, &loglen);
+	pk_timelog_init(&S.log, lf);
+	S.disp = pk_display_open_headless(SCREEN_W, SCREEN_H);
+	pk_display_set_flip_cb(S.disp, srv_flip, NULL);
+	pk_comp_init(&S.comp, SCREEN_W, SCREEN_H);
+	CHECK_EQ(pk_ui_init(&S.ui, &S.comp, &m, FONT), 0);
+	S.ui.log = &S.log;
+	S.wl = pk_wl_create(&S.comp, S.disp, m.w_mm, m.h_mm);
+	CHECK(S.wl != NULL);
+	if (!S.wl)
+		return;
+	CHECK_EQ(pk_app_init(&S.app, &S.ui, S.wl, &S.log), 0);
+	pk_loop_init(&S.loop);
+	pk_loop_set_prepare(&S.loop, srv_prepare, NULL);
+	pk_loop_add(&S.loop, pk_wl_fd(S.wl), srv_wl, NULL);
+	struct pk_rect area = pk_ui_app_area(&S.ui);
+	CHECK(pk_rect_contains(S.comp.surf[PK_SURF_APP].rect, area) &&
+	      pk_rect_contains(area, S.comp.surf[PK_SURF_APP].rect));
+
+	/* Utan klient: tangenten skriver i hemmets textrad. */
+	tap_key("å");
+	pump(NULL, NULL);
+	CHECK(!strcmp(S.ui.home.text, "å"));
+
+	/* Klienten får app-ytans storlek och visas när den mappar. */
+	struct tc_state st;
+	struct tc *c = connect_client(&st);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	pump(c, NULL);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	CHECK_EQ(st.cfg_w, area.w);
+	CHECK_EQ(st.cfg_h, area.h);
+	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	CHECK(S.app.shown);
+	CHECK(S.ui.home.app_shown);
+	CHECK_EQ(screen_px(10, area.y + 10), 0x336699);
+	CHECK(S.comp.surf[PK_SURF_KBD].visible); /* tangentbordet syns under appen */
+
+	/* Med appen synlig: 'å' går till klienten som KEY_LEFTBRACE, inte till hemmet. */
+	fflush(lf);
+	size_t log0 = loglen;
+	tap_key("å");
+	pump(c, NULL);
+	CHECK_EQ(st.nkey, 2);
+	CHECK_EQ(st.key[0].key, KEY_LEFTBRACE);
+	CHECK_EQ(st.key[0].pressed, 1);
+	CHECK_EQ(st.key[1].pressed, 0);
+	CHECK(!strcmp(S.ui.home.text, "å"));
+	/* Trycket väntar på klientens bild; tangentens egen ritning räknas inte. */
+	fflush(lf);
+	CHECK_EQ(loglen, log0);
+	tc_draw(c, area.w, area.h, 0xff00ff00, 0, 0, 10, 10);
+	pump(c, NULL);
+	fflush(lf);
+	CHECK(loglen > log0 && strstr(logbuf + log0, "(klient: commit="));
+
+	/* Tryck i appen: koordinater i appens yta, loggat input → commit → flip. */
+	log0 = loglen;
+	tap_at(100, area.y + 50);
+	pump(c, NULL);
+	CHECK_EQ(st.ntouch, 4);
+	CHECK_EQ(st.touch[0].type, TC_DOWN);
+	CHECK_EQ(st.touch[0].x, 100);
+	CHECK_EQ(st.touch[0].y, 50);
+	fflush(lf);
+	CHECK_EQ(loglen, log0);
+	tc_draw(c, area.w, area.h, 0xff0000ff, 0, 0, 10, 10);
+	pump(c, NULL);
+	fflush(lf);
+	CHECK(loglen > log0 && strstr(logbuf + log0, "touch x=100") && strstr(logbuf + log0, "(klient: commit="));
+
+	/* Hem-zonen i textraden (minst 8 mm hög) döljer appen; då skriver tangenterna i hemmet. */
+	struct pk_rect line = S.ui.home.line;
+	CHECK(line.h >= pk_mm_to_px_y(&m, 8));
+	tap_at(line.x + line.w / 2, line.y + line.h / 2);
+	pump(c, NULL);
+	CHECK(!S.app.shown);
+	CHECK(!S.comp.surf[PK_SURF_APP].visible);
+	CHECK(pk_wl_mapped(S.wl));
+	CHECK_EQ(st.ntouch, 4);
+	tap_key("ä");
+	pump(c, NULL);
+	CHECK(!strcmp(S.ui.home.text, "åä"));
+	CHECK_EQ(st.nkey, 2);
+
+	/* App-rutan visar den igen. */
+	struct pk_rect t = S.ui.home.tile[0];
+	tap_at(t.x + t.w / 2, t.y + t.h / 2);
+	pump(c, NULL);
+	CHECK(S.app.shown);
+	CHECK_EQ(screen_px(10, area.y + 20), 0x336699);
+
+	/* Klienten går: appen döljs, app-rutan gör inget. */
+	tc_disconnect(c);
+	pump(NULL, NULL);
+	CHECK(!S.app.shown);
+	tap_at(t.x + t.w / 2, t.y + t.h / 2);
+	CHECK(!S.app.shown);
+
+	pk_wl_destroy(S.wl);
+	pk_ui_finish(&S.ui);
+	pk_comp_finish(&S.comp);
+	pk_display_close(S.disp);
+	fclose(lf);
+	free(logbuf);
+}
+
 int main(void)
 {
 	snprintf(rundir, sizeof(rundir), "/tmp/pekskal-test-XXXXXX");
@@ -421,6 +568,7 @@ int main(void)
 	test_client();
 	test_socket();
 	srv_stop();
+	test_integration();
 	rmdir(rundir);
 
 	if (failed) {

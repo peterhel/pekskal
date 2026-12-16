@@ -21,6 +21,8 @@ struct pk_wl;
 
 /* mapped: klientens toplevel har fått (true) eller tappat (false) sitt innehåll. */
 typedef void (*pk_wl_map_cb)(void *data, bool mapped);
+/* Klientens fönster fick en ny bild i appytan (t_us = CLOCK_MONOTONIC). */
+typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us);
 
 /*
  * Starta servern. Appytan i comp ska vara allokerad; dess storlek blir toplevelns.
@@ -36,6 +38,7 @@ const char *pk_wl_socket(const struct pk_wl *wl);
 /* Ta in en klient på en redan ansluten fd (socketpair, WAYLAND_SOCKET). Servern äger fd:n. -1 vid fel. */
 int pk_wl_add_client_fd(struct pk_wl *wl, int fd);
 void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data);
+void pk_wl_set_commit_cb(struct pk_wl *wl, pk_wl_commit_cb cb, void *data);
 /* Har klienten ett fönster med innehåll i appytan? */
 bool pk_wl_mapped(const struct pk_wl *wl);
 
