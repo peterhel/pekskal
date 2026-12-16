@@ -1,0 +1,40 @@
+/* Pixelbuffertar och rektanglar. XRGB8888, ingen alfa. */
+#ifndef PK_FB_H
+#define PK_FB_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct pk_rect {
+	int x, y, w, h;
+};
+
+/* En CPU-buffert. stride räknas i pixlar, inte byte. */
+struct pk_fb {
+	uint32_t *px;
+	int w, h, stride;
+};
+
+static inline uint32_t pk_rgb(uint8_t r, uint8_t g, uint8_t b)
+{
+	return (uint32_t)r << 16 | (uint32_t)g << 8 | b;
+}
+
+static inline uint32_t *pk_fb_at(const struct pk_fb *fb, int x, int y)
+{
+	return fb->px + (long)y * fb->stride + x;
+}
+
+bool pk_rect_empty(struct pk_rect r);
+struct pk_rect pk_rect_intersect(struct pk_rect a, struct pk_rect b);
+struct pk_rect pk_rect_union(struct pk_rect a, struct pk_rect b); /* omslutande */
+bool pk_rect_contains(struct pk_rect outer, struct pk_rect inner);
+
+/* Fyll r (klipps mot bufferten). */
+void pk_fb_fill(struct pk_fb *fb, struct pk_rect r, uint32_t color);
+/* Kopiera src-rektangeln sr till dst med övre vänstra hörnet i (dx, dy). Ingen klippning. */
+void pk_fb_blit(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, struct pk_rect sr);
+/* Skriv bufferten som binär PPM (P6). 0 vid lyckat, -1 annars. */
+int pk_fb_write_ppm(const struct pk_fb *fb, const char *path);
+
+#endif

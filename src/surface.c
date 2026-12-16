@@ -1,0 +1,128 @@
+#include "surface.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+void pk_damage_add(struct pk_damage *d, struct pk_rect r)
+{
+	if (pk_rect_empty(r))
+		return;
+	for (int i = 0; i < d->n; i++)
+		if (pk_rect_contains(d->r[i], r))
+			return;
+	if (d->n == PK_DAMAGE_MAX) {
+		struct pk_rect all = r;
+		for (int i = 0; i < d->n; i++)
+			all = pk_rect_union(all, d->r[i]);
+		d->r[0] = all;
+		d->n = 1;
+		return;
+	}
+	d->r[d->n++] = r;
+}
+
+void pk_comp_init(struct pk_comp *c, int w, int h)
+{
+	memset(c, 0, sizeof(*c));
+	c->w = w;
+	c->h = h;
+}
+
+void pk_comp_finish(struct pk_comp *c)
+{
+	for (int i = 0; i < PK_SURF_COUNT; i++)
+		free(c->surf[i].fb.px);
+	memset(c->surf, 0, sizeof(c->surf));
+}
+
+static struct pk_rect screen(const struct pk_comp *c)
+{
+	return (struct pk_rect){ 0, 0, c->w, c->h };
+}
+
+int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h)
+{
+	struct pk_surface *s = &c->surf[id];
+	uint32_t *px = calloc((size_t)w * h, sizeof(uint32_t));
+	if (!px)
+		return -1;
+	if (s->visible)
+		pk_damage_add(&c->cur, pk_rect_intersect(s->rect, screen(c)));
+	free(s->fb.px);
+	s->fb = (struct pk_fb){ px, w, h, w };
+	s->rect = (struct pk_rect){ x, y, w, h };
+	s->visible = false;
+	return 0;
+}
+
+struct pk_fb *pk_surface_fb(struct pk_comp *c, enum pk_surface_id id)
+{
+	return &c->surf[id].fb;
+}
+
+void pk_surface_damage(struct pk_comp *c, enum pk_surface_id id, struct pk_rect r)
+{
+	struct pk_surface *s = &c->surf[id];
+	if (!s->visible)
+		return;
+	r = pk_rect_intersect(r, (struct pk_rect){ 0, 0, s->rect.w, s->rect.h });
+	r.x += s->rect.x;
+	r.y += s->rect.y;
+	pk_damage_add(&c->cur, pk_rect_intersect(r, screen(c)));
+}
+
+void pk_surface_set_visible(struct pk_comp *c, enum pk_surface_id id, bool visible)
+{
+	struct pk_surface *s = &c->surf[id];
+	if (s->visible == visible || !s->fb.px)
+		return;
+	s->visible = visible;
+	pk_damage_add(&c->cur, pk_rect_intersect(s->rect, screen(c)));
+}
+
+void pk_comp_damage_all(struct pk_comp *c)
+{
+	pk_damage_add(&c->cur, screen(c));
+}
+
+bool pk_comp_has_damage(const struct pk_comp *c)
+{
+	return c->cur.n > 0;
+}
+
+static void paint_rect(struct pk_comp *c, struct pk_fb *dst, struct pk_rect r)
+{
+	/* Bakifrån: hitta den lägsta ytan som täcker allt, så slipper vi rensa under den. */
+	int first = 0;
+	for (int i = PK_SURF_COUNT - 1; i >= 0; i--) {
+		struct pk_surface *s = &c->surf[i];
+		if (s->visible && pk_rect_contains(s->rect, r)) {
+			first = i;
+			break;
+		}
+	}
+	struct pk_surface *f = &c->surf[first];
+	if (!(f->visible && pk_rect_contains(f->rect, r)))
+		pk_fb_fill(dst, r, c->clear);
+	for (int i = first; i < PK_SURF_COUNT; i++) {
+		struct pk_surface *s = &c->surf[i];
+		if (!s->visible)
+			continue;
+		struct pk_rect o = pk_rect_intersect(r, s->rect);
+		if (pk_rect_empty(o))
+			continue;
+		struct pk_rect src = { o.x - s->rect.x, o.y - s->rect.y, o.w, o.h };
+		pk_fb_blit(dst, o.x, o.y, &s->fb, src);
+	}
+}
+
+void pk_comp_paint(struct pk_comp *c, struct pk_fb *dst)
+{
+	struct pk_damage all = c->cur;
+	for (int i = 0; i < c->prev.n; i++)
+		pk_damage_add(&all, c->prev.r[i]);
+	for (int i = 0; i < all.n; i++)
+		paint_rect(c, dst, all.r[i]);
+	c->prev = c->cur;
+	c->cur.n = 0;
+}

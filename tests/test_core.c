@@ -1,0 +1,534 @@
+/* Värdtester. Rör aldrig /dev/dri eller /dev/input: allt går mot headless och inspelade händelser. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "display.h"
+#include "loop.h"
+#include "mm.h"
+#include "surface.h"
+#include "timelog.h"
+#include "touch.h"
+
+static int failed, checks;
+
+#define CHECK(c)                                                                     \
+	do {                                                                         \
+		checks++;                                                            \
+		if (!(c)) {                                                          \
+			failed++;                                                    \
+			fprintf(stderr, "%s:%d: FEL: %s\n", __FILE__, __LINE__, #c); \
+		}                                                                    \
+	} while (0)
+
+#define CHECK_EQ(a, b)                                                                     \
+	do {                                                                               \
+		long long _a = (a), _b = (b);                                              \
+		checks++;                                                                  \
+		if (_a != _b) {                                                            \
+			failed++;                                                          \
+			fprintf(stderr, "%s:%d: FEL: %s = %lld, väntade %lld\n", __FILE__, \
+				__LINE__, #a, _a, _b);                                     \
+		}                                                                          \
+	} while (0)
+
+static void test_abs_scaling(void)
+{
+	/* Plattan: 0..799 x 0..1279 till 800x1280, identitet. */
+	CHECK_EQ(pk_abs_to_px(0, 0, 799, 800), 0);
+	CHECK_EQ(pk_abs_to_px(400, 0, 799, 800), 400);
+	CHECK_EQ(pk_abs_to_px(799, 0, 799, 800), 799);
+	CHECK_EQ(pk_abs_to_px(1279, 0, 1279, 1280), 1279);
+	/* Generellt: 0..4095 till 800. */
+	CHECK_EQ(pk_abs_to_px(0, 0, 4095, 800), 0);
+	CHECK_EQ(pk_abs_to_px(2048, 0, 4095, 800), 400);
+	CHECK_EQ(pk_abs_to_px(4095, 0, 4095, 800), 799);
+	/* Förskjutet intervall och värden utanför. */
+	CHECK_EQ(pk_abs_to_px(100, 100, 899, 800), 0);
+	CHECK_EQ(pk_abs_to_px(899, 100, 899, 800), 799);
+	CHECK_EQ(pk_abs_to_px(50, 100, 899, 800), 0);
+	CHECK_EQ(pk_abs_to_px(5000, 0, 4095, 800), 799);
+	/* Trasigt intervall. */
+	CHECK_EQ(pk_abs_to_px(5, 10, 10, 800), 0);
+}
+
+static void test_mm(void)
+{
+	struct pk_metrics m = { 800, 1280, PK_DEFAULT_W_MM, PK_DEFAULT_H_MM };
+	CHECK_EQ(pk_mm_to_px_x(&m, 0), 0);
+	CHECK_EQ(pk_mm_to_px_x(&m, 94), 800);
+	CHECK_EQ(pk_mm_to_px_y(&m, 151), 1280);
+	CHECK_EQ(pk_mm_to_px_x(&m, 10), 85);  /* 85.1 */
+	CHECK_EQ(pk_mm_to_px_y(&m, 10), 85);  /* 84.77 */
+	CHECK_EQ(pk_mm_to_px_x(&m, 8), 68);   /* 68.09 */
+	CHECK_EQ(pk_mm_to_px_x(&m, -10), -85);
+	struct pk_metrics m2 = { 1000, 1000, 100, 50 };
+	CHECK_EQ(pk_mm_to_px_x(&m2, 1), 10);
+	CHECK_EQ(pk_mm_to_px_y(&m2, 1), 20);
+}
+
+static void test_rects(void)
+{
+	struct pk_rect a = { 0, 0, 10, 10 }, b = { 5, 5, 10, 10 };
+	struct pk_rect i = pk_rect_intersect(a, b);
+	CHECK(i.x == 5 && i.y == 5 && i.w == 5 && i.h == 5);
+	struct pk_rect u = pk_rect_union(a, b);
+	CHECK(u.x == 0 && u.y == 0 && u.w == 15 && u.h == 15);
+	CHECK(pk_rect_empty(pk_rect_intersect(a, (struct pk_rect){ 10, 0, 5, 5 })));
+	CHECK(pk_rect_contains(u, a));
+	CHECK(!pk_rect_contains(a, b));
+
+	struct pk_damage d = { 0 };
+	pk_damage_add(&d, (struct pk_rect){ 0, 0, 0, 5 });
+	CHECK_EQ(d.n, 0);
+	pk_damage_add(&d, a);
+	pk_damage_add(&d, (struct pk_rect){ 2, 2, 3, 3 }); /* ryms i a */
+	CHECK_EQ(d.n, 1);
+	for (int k = 0; k < PK_DAMAGE_MAX + 3; k++)
+		pk_damage_add(&d, (struct pk_rect){ 20 * k, 100, 2, 2 });
+	CHECK(d.n <= PK_DAMAGE_MAX);
+	struct pk_rect all = { 0 };
+	for (int k = 0; k < d.n; k++)
+		all = pk_rect_union(all, d.r[k]);
+	CHECK(pk_rect_contains(all, (struct pk_rect){ 20 * (PK_DAMAGE_MAX + 2), 100, 2, 2 }));
+	CHECK(pk_rect_contains(all, a));
+}
+
+#define RED pk_rgb(255, 0, 0)
+#define GREEN pk_rgb(0, 255, 0)
+#define BLUE pk_rgb(0, 0, 255)
+#define WHITE pk_rgb(255, 255, 255)
+
+static uint32_t px(struct pk_display *d, int x, int y)
+{
+	return *pk_fb_at(pk_display_front(d), x, y);
+}
+
+static void frame(struct pk_comp *c, struct pk_display *d)
+{
+	pk_comp_paint(c, pk_display_back(d));
+	CHECK_EQ(pk_display_flip(d), 0);
+}
+
+static int flips;
+static void count_flip(void *data, uint64_t t_us)
+{
+	(void)data;
+	(void)t_us;
+	flips++;
+}
+
+static void test_composition(void)
+{
+	enum { W = 64, H = 96 };
+	struct pk_display *d = pk_display_open_headless(W, H);
+	CHECK(d != NULL);
+	if (!d)
+		return;
+	pk_display_set_flip_cb(d, count_flip, NULL);
+	int w_mm, h_mm;
+	pk_display_mm(d, &w_mm, &h_mm);
+	CHECK(w_mm == 0 && h_mm == 0);
+	CHECK_EQ(pk_display_fd(d), -1);
+
+	struct pk_comp c;
+	pk_comp_init(&c, W, H);
+	CHECK(!pk_comp_has_damage(&c));
+	CHECK_EQ(pk_surface_alloc(&c, PK_SURF_BG, 0, 0, W, H), 0);
+	CHECK_EQ(pk_surface_alloc(&c, PK_SURF_APP, 8, 8, 16, 16), 0);
+	CHECK_EQ(pk_surface_alloc(&c, PK_SURF_KBD, 0, 64, W, 32), 0);
+	CHECK(!pk_comp_has_damage(&c)); /* osynliga från början */
+	pk_fb_fill(pk_surface_fb(&c, PK_SURF_BG), (struct pk_rect){ 0, 0, W, H }, RED);
+	pk_fb_fill(pk_surface_fb(&c, PK_SURF_APP), (struct pk_rect){ 0, 0, 16, 16 }, GREEN);
+	pk_fb_fill(pk_surface_fb(&c, PK_SURF_KBD), (struct pk_rect){ 0, 0, W, 32 }, BLUE);
+
+	/* Bild 1: bara bakgrund. */
+	pk_surface_set_visible(&c, PK_SURF_BG, true);
+	CHECK(pk_comp_has_damage(&c));
+	frame(&c, d);
+	CHECK_EQ(flips, 1);
+	CHECK(!pk_comp_has_damage(&c));
+	CHECK_EQ(px(d, 0, 0), RED);
+	CHECK_EQ(px(d, W - 1, H - 1), RED);
+
+	/* Bild 2: app och tangentbord över, i ordning. */
+	pk_surface_set_visible(&c, PK_SURF_APP, true);
+	pk_surface_set_visible(&c, PK_SURF_KBD, true);
+	frame(&c, d);
+	CHECK_EQ(px(d, 7, 7), RED);
+	CHECK_EQ(px(d, 8, 8), GREEN);
+	CHECK_EQ(px(d, 23, 23), GREEN);
+	CHECK_EQ(px(d, 24, 24), RED);
+	CHECK_EQ(px(d, 0, 63), RED);
+	CHECK_EQ(px(d, 0, 64), BLUE);
+	CHECK_EQ(px(d, W - 1, H - 1), BLUE);
+
+	/*
+	 * Bild 3: måla hela bakgrunden vit men skada bara en liten ruta. Bara rutan ska ändras.
+	 * Den här bufferten visade bild 1, så bild 2:s ändringar (app, tangentbord) ska också med.
+	 */
+	pk_fb_fill(pk_surface_fb(&c, PK_SURF_BG), (struct pk_rect){ 0, 0, W, H }, WHITE);
+	pk_surface_damage(&c, PK_SURF_BG, (struct pk_rect){ 40, 10, 4, 4 });
+	frame(&c, d);
+	CHECK_EQ(px(d, 40, 10), WHITE);
+	CHECK_EQ(px(d, 43, 13), WHITE);
+	CHECK_EQ(px(d, 44, 13), RED);
+	CHECK_EQ(px(d, 39, 10), RED);
+	CHECK_EQ(px(d, 0, 0), RED);
+	CHECK_EQ(px(d, 8, 8), GREEN);
+	CHECK_EQ(px(d, 0, 64), BLUE);
+
+	/* Bild 4 (bild 2:s buffert): ingen ny skada, men bild 3:s ruta ska komma med. */
+	pk_surface_damage(&c, PK_SURF_BG, (struct pk_rect){ 0, 0, 1, 1 });
+	frame(&c, d);
+	CHECK_EQ(px(d, 40, 10), WHITE);
+	CHECK_EQ(px(d, 0, 0), WHITE);
+	CHECK_EQ(px(d, 1, 0), RED);
+	CHECK_EQ(px(d, 8, 8), GREEN);
+
+	/* Skada under en annan yta: tangentbordet ligger över, ska fortfarande synas. */
+	pk_surface_damage(&c, PK_SURF_BG, (struct pk_rect){ 0, 60, W, 10 });
+	frame(&c, d);
+	CHECK_EQ(px(d, 0, 63), WHITE);
+	CHECK_EQ(px(d, 0, 64), BLUE);
+
+	/* Göm tangentbordet: bakgrunden under syns. Skada på osynlig yta räknas inte. */
+	pk_surface_set_visible(&c, PK_SURF_KBD, false);
+	frame(&c, d);
+	CHECK_EQ(px(d, 0, 64), WHITE);
+	frame(&c, d);
+	pk_surface_damage(&c, PK_SURF_KBD, (struct pk_rect){ 0, 0, W, 32 });
+	CHECK(!pk_comp_has_damage(&c));
+
+	/* Ingen yta alls: clear-färgen. */
+	c.clear = pk_rgb(1, 2, 3);
+	pk_surface_set_visible(&c, PK_SURF_BG, false);
+	frame(&c, d);
+	CHECK_EQ(px(d, 0, 0), pk_rgb(1, 2, 3));
+	CHECK_EQ(px(d, 8, 8), GREEN);
+
+	/* Yta som sticker ut utanför skärmen klipps. */
+	CHECK_EQ(pk_surface_alloc(&c, PK_SURF_KBD, W - 8, H - 8, 16, 16), 0);
+	pk_fb_fill(pk_surface_fb(&c, PK_SURF_KBD), (struct pk_rect){ 0, 0, 16, 16 }, BLUE);
+	pk_surface_set_visible(&c, PK_SURF_KBD, true);
+	frame(&c, d);
+	CHECK_EQ(px(d, W - 1, H - 1), BLUE);
+	CHECK_EQ(px(d, W - 9, H - 9), pk_rgb(1, 2, 3));
+
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(d), "comp.ppm"), 0);
+	FILE *f = fopen("comp.ppm", "rb");
+	CHECK(f != NULL);
+	if (f) {
+		char hdr[16] = { 0 };
+		CHECK(fread(hdr, 1, 11, f) == 11);
+		CHECK(strcmp(hdr, "P6\n64 96\n25") == 0);
+		fseek(f, 0, SEEK_END);
+		CHECK_EQ(ftell(f), 13 + W * H * 3);
+		fclose(f);
+	}
+
+	pk_comp_finish(&c);
+	pk_display_close(d);
+}
+
+/* ---- evdev ---- */
+
+static struct pk_touch_event got[32];
+static int ngot;
+
+static void record(void *data, const struct pk_touch_event *ev)
+{
+	(void)data;
+	if (ngot < 32)
+		got[ngot++] = *ev;
+}
+
+#define EV(sec, usec, t, c, v) \
+	{ .input_event_sec = (sec), .input_event_usec = (usec), .type = (t), .code = (c), .value = (v) }
+#define SYN(sec, usec) EV(sec, usec, EV_SYN, SYN_REPORT, 0)
+
+static int32_t fake_id[PK_TOUCH_SLOTS], fake_x[PK_TOUCH_SLOTS], fake_y[PK_TOUCH_SLOTS];
+
+static int fake_get_slots(struct pk_touch *t, unsigned code, int32_t *vals, int n)
+{
+	(void)t;
+	const int32_t *src = code == ABS_MT_TRACKING_ID ? fake_id
+			     : code == ABS_MT_POSITION_X ? fake_x
+			     : fake_y;
+	memcpy(vals, src, sizeof(int32_t) * n);
+	return 0;
+}
+
+static void feed(struct pk_touch *t, const struct input_event *ev, size_t n)
+{
+	for (size_t i = 0; i < n; i++)
+		pk_touch_feed(t, &ev[i]);
+}
+
+static void test_evdev(void)
+{
+	struct pk_touch t;
+	/* Goodix-liknande: 0..799 x 0..1279, men skärmen 400x640 så skalningen syns. */
+	pk_touch_init(&t, (struct pk_touch_axis){ 0, 799, 400 }, (struct pk_touch_axis){ 0, 1279, 640 },
+		      record, NULL);
+
+	/* Inspelad ström: ett finger ned, flytt, andra fingret ned, första upp, andra upp. */
+	static const struct input_event s[] = {
+		EV(10, 1000, EV_ABS, ABS_MT_SLOT, 0),
+		EV(10, 1000, EV_ABS, ABS_MT_TRACKING_ID, 7),
+		EV(10, 1000, EV_ABS, ABS_MT_POSITION_X, 200),
+		EV(10, 1000, EV_ABS, ABS_MT_POSITION_Y, 600),
+		EV(10, 1000, EV_ABS, ABS_MT_TOUCH_MAJOR, 30), /* ignoreras */
+		EV(10, 1000, EV_KEY, BTN_TOUCH, 1),           /* ignoreras */
+		EV(10, 1000, EV_ABS, ABS_X, 200),             /* ignoreras */
+		SYN(10, 1000),
+		EV(10, 9000, EV_ABS, ABS_MT_POSITION_X, 210),
+		SYN(10, 9000),
+		EV(10, 17000, EV_ABS, ABS_MT_SLOT, 1),
+		EV(10, 17000, EV_ABS, ABS_MT_TRACKING_ID, 8),
+		EV(10, 17000, EV_ABS, ABS_MT_POSITION_X, 798),
+		EV(10, 17000, EV_ABS, ABS_MT_POSITION_Y, 1279),
+		SYN(10, 17000),
+		EV(10, 25000, EV_ABS, ABS_MT_SLOT, 0),
+		EV(10, 25000, EV_ABS, ABS_MT_TRACKING_ID, -1),
+		SYN(10, 25000),
+		EV(10, 33000, EV_ABS, ABS_MT_SLOT, 1),
+		EV(10, 33000, EV_ABS, ABS_MT_TRACKING_ID, -1),
+		EV(10, 33000, EV_KEY, BTN_TOUCH, 0),
+		SYN(11, 0),
+	};
+	ngot = 0;
+	feed(&t, s, sizeof(s) / sizeof(s[0]));
+	CHECK_EQ(ngot, 5);
+	CHECK(got[0].type == PK_TOUCH_DOWN && got[0].slot == 0);
+	CHECK_EQ(got[0].x, 100);
+	CHECK_EQ(got[0].y, 300);
+	CHECK_EQ(got[0].t_us, 10001000);
+	CHECK(got[1].type == PK_TOUCH_MOTION && got[1].slot == 0);
+	CHECK_EQ(got[1].x, 105);
+	CHECK_EQ(got[1].y, 300);
+	CHECK_EQ(got[1].t_us, 10009000);
+	CHECK(got[2].type == PK_TOUCH_DOWN && got[2].slot == 1);
+	CHECK_EQ(got[2].x, 399);
+	CHECK_EQ(got[2].y, 639);
+	CHECK(got[3].type == PK_TOUCH_UP && got[3].slot == 0);
+	CHECK_EQ(got[3].x, 105);
+	CHECK(got[4].type == PK_TOUCH_UP && got[4].slot == 1);
+	CHECK_EQ(got[4].t_us, 11000000);
+
+	/* Ingen SYN_REPORT, inget ut. */
+	static const struct input_event half[] = {
+		EV(12, 0, EV_ABS, ABS_MT_SLOT, 0),
+		EV(12, 0, EV_ABS, ABS_MT_TRACKING_ID, 9),
+		EV(12, 0, EV_ABS, ABS_MT_POSITION_X, 0),
+		EV(12, 0, EV_ABS, ABS_MT_POSITION_Y, 0),
+	};
+	ngot = 0;
+	feed(&t, half, 4);
+	CHECK_EQ(ngot, 0);
+	static const struct input_event rest[] = { SYN(12, 500) };
+	feed(&t, rest, 1);
+	CHECK_EQ(ngot, 1);
+	CHECK(got[0].type == PK_TOUCH_DOWN && got[0].x == 0 && got[0].y == 0);
+
+	/*
+	 * SYN_DROPPED: det trasiga paketet slängs och alla slots läses om. Under tappet lyftes
+	 * slot 0 och ett nytt finger kom i slot 1.
+	 */
+	for (int i = 0; i < PK_TOUCH_SLOTS; i++)
+		fake_id[i] = -1;
+	fake_id[1] = 20, fake_x[1] = 400, fake_y[1] = 640;
+	t.get_slots = fake_get_slots;
+	static const struct input_event drop[] = {
+		EV(13, 0, EV_ABS, ABS_MT_POSITION_X, 300), /* före tappet, i det trasiga paketet */
+		EV(13, 0, EV_SYN, SYN_DROPPED, 0),
+		EV(13, 0, EV_ABS, ABS_MT_POSITION_X, 777),
+		SYN(13, 4000),
+		EV(13, 8000, EV_ABS, ABS_MT_SLOT, 1),
+		EV(13, 8000, EV_ABS, ABS_MT_POSITION_Y, 0),
+		SYN(13, 8000),
+	};
+	ngot = 0;
+	feed(&t, drop, 7);
+	CHECK_EQ(ngot, 3);
+	CHECK(got[0].type == PK_TOUCH_UP && got[0].slot == 0 && got[0].x == 0);
+	CHECK_EQ(got[0].t_us, 13004000);
+	CHECK(got[1].type == PK_TOUCH_DOWN && got[1].slot == 1);
+	CHECK_EQ(got[1].x, 200);
+	CHECK_EQ(got[1].y, 320);
+	CHECK(got[2].type == PK_TOUCH_MOTION && got[2].slot == 1 && got[2].y == 0);
+
+	/* Fingret i slot 1 lyftes och sattes ned igen under tappet (nytt id): UP och sen DOWN. */
+	fake_id[1] = 21, fake_x[1] = 0, fake_y[1] = 0;
+	static const struct input_event drop2[] = {
+		EV(15, 0, EV_SYN, SYN_DROPPED, 0),
+		SYN(15, 0),
+	};
+	ngot = 0;
+	feed(&t, drop2, 2);
+	CHECK_EQ(ngot, 2);
+	CHECK(got[0].type == PK_TOUCH_UP && got[0].slot == 1);
+	CHECK(got[1].type == PK_TOUCH_DOWN && got[1].slot == 1 && got[1].x == 0);
+
+	/* Går slots inte att läsa: alla fingrar lyfts, så inget fastnar nere. */
+	t.get_slots = NULL;
+	ngot = 0;
+	feed(&t, drop2, 2);
+	CHECK_EQ(ngot, 1);
+	CHECK(got[0].type == PK_TOUCH_UP && got[0].slot == 1);
+	static const struct input_event again[] = {
+		EV(16, 0, EV_ABS, ABS_MT_SLOT, 1),
+		EV(16, 0, EV_ABS, ABS_MT_TRACKING_ID, 22),
+		SYN(16, 0),
+	};
+	ngot = 0;
+	feed(&t, again, 3);
+	CHECK_EQ(ngot, 1);
+	CHECK(got[0].type == PK_TOUCH_DOWN);
+
+	/* Ned och upp i samma rapport ger inget; slot utanför intervallet ignoreras. */
+	static const struct input_event odd[] = {
+		EV(14, 0, EV_ABS, ABS_MT_SLOT, 3),
+		EV(14, 0, EV_ABS, ABS_MT_TRACKING_ID, 10),
+		EV(14, 0, EV_ABS, ABS_MT_TRACKING_ID, -1),
+		EV(14, 0, EV_ABS, ABS_MT_SLOT, 99),
+		EV(14, 0, EV_ABS, ABS_MT_TRACKING_ID, 11),
+		SYN(14, 0),
+	};
+	ngot = 0;
+	feed(&t, odd, 6);
+	CHECK_EQ(ngot, 0);
+}
+
+static struct pk_touch_event tap(unsigned flags, struct pk_touch_axis ax, struct pk_touch_axis ay,
+				 int raw_x, int raw_y)
+{
+	struct pk_touch t;
+	pk_touch_init(&t, ax, ay, record, NULL);
+	t.flags = flags;
+	const struct input_event ev[] = {
+		EV(1, 0, EV_ABS, ABS_MT_TRACKING_ID, 1),
+		EV(1, 0, EV_ABS, ABS_MT_POSITION_X, raw_x),
+		EV(1, 0, EV_ABS, ABS_MT_POSITION_Y, raw_y),
+		SYN(1, 0),
+	};
+	ngot = 0;
+	feed(&t, ev, 4);
+	CHECK_EQ(ngot, 1);
+	return got[0];
+}
+
+static void test_touch_flags(void)
+{
+	/* Skärm 800x1280. Utan swap: X 0..799 -> 800, Y 0..1279 -> 1280. */
+	struct pk_touch_axis x = { 0, 799, 800 }, y = { 0, 1279, 1280 };
+	struct pk_touch_event e = tap(0, x, y, 10, 20);
+	CHECK(e.x == 10 && e.y == 20);
+	e = tap(PK_TOUCH_INVERT_X, x, y, 10, 20);
+	CHECK(e.x == 789 && e.y == 20);
+	e = tap(PK_TOUCH_INVERT_Y, x, y, 10, 20);
+	CHECK(e.x == 10 && e.y == 1259);
+	e = tap(PK_TOUCH_INVERT_X | PK_TOUCH_INVERT_Y, x, y, 0, 0);
+	CHECK(e.x == 799 && e.y == 1279);
+
+	/*
+	 * Liggande pekpanel på stående skärm: enhetens X 0..1279 längs skärmens höjd, Y 0..799
+	 * längs bredden (så som pk_touch_open sätter px med swap).
+	 */
+	struct pk_touch_axis sx = { 0, 1279, 1280 }, sy = { 0, 799, 800 };
+	e = tap(PK_TOUCH_SWAP_XY, sx, sy, 1000, 30);
+	CHECK(e.x == 30 && e.y == 1000);
+	e = tap(PK_TOUCH_SWAP_XY | PK_TOUCH_INVERT_X, sx, sy, 1000, 30);
+	CHECK(e.x == 769 && e.y == 1000);
+	e = tap(PK_TOUCH_SWAP_XY | PK_TOUCH_INVERT_Y, sx, sy, 1279, 799);
+	CHECK(e.x == 799 && e.y == 0);
+}
+
+/* ---- tidslogg ---- */
+
+static void test_timelog(void)
+{
+	char buf[1024] = { 0 };
+	FILE *f = fmemopen(buf, sizeof(buf), "w");
+	struct pk_timelog l;
+	pk_timelog_init(&l, f);
+	pk_timelog_input(&l, 1000000, 1, 2);
+	pk_timelog_drawn(&l, 1002000);
+	pk_timelog_input(&l, 1003000, 3, 4); /* kom efter ritningen: nästa bild */
+	pk_timelog_flip(&l, 1016000);
+	CHECK_EQ(l.n, 1);
+	pk_timelog_drawn(&l, 1017000);
+	pk_timelog_flip(&l, 1032000);
+	CHECK_EQ(l.n, 0);
+	fclose(f);
+	CHECK(strstr(buf, "touch x=1 y=2 input=1000.000 drawn=1002.000 flip=1016.000 "
+			  "input->drawn=2.000 input->flip=16.000 ms\n") == buf);
+	CHECK(strstr(buf, "touch x=3 y=4 input=1003.000 drawn=1017.000 flip=1032.000 "
+			  "input->drawn=14.000 input->flip=29.000 ms\n") != NULL);
+
+	pk_timelog_init(&l, NULL); /* av */
+	pk_timelog_input(&l, 1, 0, 0);
+	CHECK_EQ(l.n, 0);
+}
+
+/* ---- loop ---- */
+
+static int hits;
+static void on_pipe(void *data, int fd, short revents)
+{
+	struct pk_loop *l = data;
+	(void)revents;
+	char c;
+	if (read(fd, &c, 1) == 1)
+		hits++;
+	pk_loop_remove(l, fd);
+	l->quit = true;
+}
+
+static int prepared;
+static void on_prepare(void *data)
+{
+	(void)data;
+	prepared++;
+}
+
+static void test_loop(void)
+{
+	int p[2];
+	CHECK_EQ(pipe(p), 0);
+	struct pk_loop l;
+	pk_loop_init(&l);
+	pk_loop_set_prepare(&l, on_prepare, NULL);
+	CHECK_EQ(pk_loop_add(&l, p[0], on_pipe, &l), 0);
+	CHECK_EQ(pk_loop_once(&l, 0), 0); /* inget att läsa */
+	CHECK_EQ(hits, 0);
+	CHECK_EQ(write(p[1], "x", 1), 1);
+	CHECK_EQ(pk_loop_run(&l), 0);
+	CHECK_EQ(hits, 1);
+	CHECK_EQ(prepared, 2);
+	CHECK_EQ(l.n, 0);
+	for (int i = 0; i < PK_LOOP_MAX_FDS; i++)
+		pk_loop_add(&l, p[0], on_pipe, &l);
+	CHECK_EQ(pk_loop_add(&l, p[0], on_pipe, &l), -1);
+	close(p[0]);
+	close(p[1]);
+}
+
+int main(void)
+{
+	test_abs_scaling();
+	test_mm();
+	test_rects();
+	test_composition();
+	test_evdev();
+	test_touch_flags();
+	test_timelog();
+	test_loop();
+	if (failed) {
+		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
+		return 1;
+	}
+	printf("ok: %d kontroller\n", checks);
+	return 0;
+}
