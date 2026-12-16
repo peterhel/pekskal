@@ -54,6 +54,11 @@ static void damage(struct pk_comp *c, struct pk_rect r)
 
 int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h)
 {
+	return pk_surface_alloc_rot(c, id, x, y, w, h, false);
+}
+
+int pk_surface_alloc_rot(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h, bool rot)
+{
 	struct pk_surface *s = &c->surf[id];
 	uint32_t *px = calloc((size_t)w * h, sizeof(uint32_t));
 	if (!px)
@@ -64,10 +69,19 @@ int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int
 	if (s->visible)
 		damage(c, s->rect);
 	free(s->fb.px);
-	s->fb = (struct pk_fb){ px, w, h, w };
+	s->fb = rot ? (struct pk_fb){ px, h, w, h } : (struct pk_fb){ px, w, h, w };
 	s->rect = (struct pk_rect){ x, y, w, h };
 	s->visible = false;
+	s->rot = rot;
 	return 0;
+}
+
+void pk_surface_from_screen(const struct pk_surface *s, int x, int y, int *sx, int *sy)
+{
+	x -= s->rect.x;
+	y -= s->rect.y;
+	*sx = s->rot ? y : x;
+	*sy = s->rot ? s->rect.w - 1 - x : y;
 }
 
 struct pk_fb *pk_surface_fb(struct pk_comp *c, enum pk_surface_id id)
@@ -80,7 +94,9 @@ void pk_surface_damage(struct pk_comp *c, enum pk_surface_id id, struct pk_rect 
 	struct pk_surface *s = &c->surf[id];
 	if (!s->visible)
 		return;
-	r = pk_rect_intersect(r, (struct pk_rect){ 0, 0, s->rect.w, s->rect.h });
+	r = pk_rect_intersect(r, (struct pk_rect){ 0, 0, s->fb.w, s->fb.h });
+	if (s->rot)
+		r = (struct pk_rect){ s->rect.w - r.y - r.h, r.x, r.h, r.w };
 	r.x += s->rect.x;
 	r.y += s->rect.y;
 	damage(c, r);
@@ -126,8 +142,11 @@ static void paint_rect(const struct pk_comp *c, struct pk_fb *dst, struct pk_rec
 		struct pk_rect o = pk_rect_intersect(r, s->rect);
 		if (pk_rect_empty(o))
 			continue;
-		struct pk_rect src = { o.x - s->rect.x, o.y - s->rect.y, o.w, o.h };
-		pk_fb_blit(dst, o.x, o.y, &s->fb, src);
+		int lx = o.x - s->rect.x, ly = o.y - s->rect.y;
+		if (s->rot)
+			pk_fb_blit_rot(dst, o.x, o.y, &s->fb, (struct pk_rect){ ly, s->rect.w - lx - o.w, o.h, o.w });
+		else
+			pk_fb_blit(dst, o.x, o.y, &s->fb, (struct pk_rect){ lx, ly, o.w, o.h });
 	}
 }
 
