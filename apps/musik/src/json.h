@@ -33,7 +33,7 @@ double mu_json_num(const struct mu_json *j, int i, double def);
 /* true/false i token i; def om token saknas eller är något annat. */
 bool mu_json_bool(const struct mu_json *j, int i, bool def);
 
-/* s som en JSON-sträng med citattecken; NULL blir null. */
+/* s som en JSON-sträng med citattecken; NULL blir null. Ogiltig UTF-8 skrivs som U+FFFD. */
 void mu_json_put_str(FILE *f, const char *s);
 
 #endif

@@ -14,6 +14,7 @@
 #include "conf.h"
 #include "gesture.h"
 #include "jf.h"
+#include "json.h"
 #include "localdir.h"
 #include "proto.h"
 #include "ui.h"
@@ -886,6 +887,41 @@ static void test_scroll_render(void)
 
 /* ---- pkspelares protokoll ---- */
 
+/* Ogiltig UTF-8 (en ICY-titel i Latin-1, trasigt minne) skrivs som U+FFFD: JSON ut är alltid
+ * giltig UTF-8. Giltiga tecken, också 4-byte, går igenom orörda. */
+static char *put_str(const char *s)
+{
+	char *out = NULL;
+	size_t n = 0;
+	FILE *f = open_memstream(&out, &n);
+	mu_json_put_str(f, s);
+	fclose(f);
+	return out;
+}
+
+static void test_json_utf8(void)
+{
+	static const struct {
+		const char *in, *out;
+	} v[] = {
+		{ "Låt – ☃ 😀", "\"Låt – ☃ 😀\"" },
+		{ "R\xe4ksm\xf6rg\xe5s", "\"R\uFFFDksm\uFFFDrg\uFFFDs\"" }, /* Latin-1 */
+		{ "1\x19\x89\x97\xbf[", "\"1\\u0019\uFFFD\uFFFD\uFFFD[\"" }, /* från plattan */
+		{ "\xc3", "\"\uFFFD\"" },                     /* avklippt */
+		{ "\xc3(", "\"\uFFFD(\"" },                   /* fortsättning saknas */
+		{ "\xe2\x82", "\"\uFFFD\"" },               /* avklippt mitt i, en ersättning */
+		{ "\xc0\xaf", "\"\uFFFD\uFFFD\"" },         /* överlång */
+		{ "\xed\xa0\x80", "\"\uFFFD\uFFFD\uFFFD\"" }, /* surrogat */
+		{ "\xf4\x90\x80\x80", "\"\uFFFD\uFFFD\uFFFD\uFFFD\"" }, /* över U+10FFFF */
+		{ "\xff", "\"\uFFFD\"" },
+	};
+	for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); i++) {
+		char *js = put_str(v[i].in);
+		CHECK_STR(js, v[i].out);
+		free(js);
+	}
+}
+
 static void test_proto(void)
 {
 	struct mu_playlist l = { 0 };
@@ -1062,6 +1098,7 @@ int main(int argc, char **argv)
 	test_app();
 	test_play_error();
 	test_scroll_render();
+	test_json_utf8();
 	test_proto();
 	rm_tmp();
 	pk_font_close(font);

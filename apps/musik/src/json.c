@@ -174,6 +174,39 @@ bool mu_json_bool(const struct mu_json *j, int i, bool def)
 	return def;
 }
 
+/* Längden på den giltiga UTF-8-sekvensen i p, 0 om ogiltig. *bad = byte att ersätta med en
+ * U+FFFD (den längsta början som kunde ha blivit giltig, minst 1). */
+static int utf8_len(const unsigned char *p, int *bad)
+{
+	int n;
+	unsigned char lo = 0x80, hi = 0xbf; /* tillåtet för andra byten */
+	if (*p < 0xc2 || *p > 0xf4)
+		n = 0;
+	else if (*p < 0xe0)
+		n = 2;
+	else if (*p < 0xf0) {
+		n = 3;
+		if (*p == 0xe0)
+			lo = 0xa0; /* överlång */
+		else if (*p == 0xed)
+			hi = 0x9f; /* surrogat */
+	} else {
+		n = 4;
+		if (*p == 0xf0)
+			lo = 0x90;
+		else if (*p == 0xf4)
+			hi = 0x8f; /* över U+10FFFF */
+	}
+	int i = 1;
+	for (; i < n; i++) {
+		if (p[i] < lo || p[i] > hi)
+			break;
+		lo = 0x80, hi = 0xbf;
+	}
+	*bad = i;
+	return n && i == n ? n : 0;
+}
+
 void mu_json_put_str(FILE *f, const char *s)
 {
 	if (!s) {
@@ -181,13 +214,22 @@ void mu_json_put_str(FILE *f, const char *s)
 		return;
 	}
 	fputc('"', f);
-	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+	for (const unsigned char *p = (const unsigned char *)s; *p;) {
 		if (*p == '"' || *p == '\\')
-			fprintf(f, "\\%c", *p);
+			fprintf(f, "\\%c", *p++);
 		else if (*p < 0x20)
-			fprintf(f, "\\u%04x", *p);
-		else
-			fputc(*p, f);
+			fprintf(f, "\\u%04x", *p++);
+		else if (*p < 0x80)
+			fputc(*p++, f);
+		else {
+			/* Ogiltig UTF-8 (en ICY-titel i Latin-1) blir U+FFFD: JSON ut är alltid giltig. */
+			int bad, n = utf8_len(p, &bad);
+			if (n)
+				fwrite(p, 1, n, f);
+			else
+				fputs("\xef\xbf\xbd", f);
+			p += n ? n : bad;
+		}
 	}
 	fputc('"', f);
 }
