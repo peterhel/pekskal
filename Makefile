@@ -6,7 +6,7 @@ WAYLAND_SCANNER ?= wayland-scanner
 
 B := build
 CORE := fb display display_kms surface mm touch loop timelog repaint mixer volkeys
-UI := zones font kbd ui_home ui_shell applist
+UI := zones font kbd ui_home ui_shell applist ui_vol
 WL := wl_server wl_keymap wl_app wl_launch xdg-shell-protocol xdg-decoration-unstable-v1-protocol
 CORE_O := $(CORE:%=$(B)/%.o)
 UI_O := $(UI:%=$(B)/%.o)

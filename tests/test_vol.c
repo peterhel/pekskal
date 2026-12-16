@@ -15,8 +15,13 @@
 #include <sound/asound.h>
 #include <sound/tlv.h>
 
+#include "display.h"
 #include "mixer.h"
+#include "ui_shell.h"
+#include "ui_vol.h"
 #include "volkeys.h"
+
+#define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 static int failed, checks;
 
@@ -377,12 +382,152 @@ static void test_volkeys(void)
 	CHECK_EQ(pk_volkeys_deadline(&k), t + 3400 * MS);
 }
 
+/* ---- Listen, headless ---- */
+
+struct rig {
+	struct pk_display *d;
+	struct pk_comp c;
+	struct pk_metrics m;
+	struct pk_ui ui;
+};
+
+static void frame(struct rig *r)
+{
+	pk_comp_paint(&r->c, pk_display_back(r->d));
+	CHECK_EQ(pk_display_flip(r->d), 0);
+}
+
+static int rig_open(struct rig *r)
+{
+	memset(r, 0, sizeof(*r));
+	r->m = (struct pk_metrics){ 800, 1280, 107, 172 };
+	r->d = pk_display_open_headless(r->m.w_px, r->m.h_px);
+	pk_comp_init(&r->c, r->m.w_px, r->m.h_px);
+	int ret = pk_ui_init(&r->ui, &r->c, &r->m, FONT);
+	CHECK_EQ(ret, 0);
+	if (ret)
+		return -1;
+	frame(r);
+	frame(r);
+	return 0;
+}
+
+static void rig_close(struct rig *r)
+{
+	pk_ui_finish(&r->ui);
+	pk_comp_finish(&r->c);
+	pk_display_close(r->d);
+}
+
+static uint32_t screen_px(struct rig *r, int x, int y)
+{
+	return *pk_fb_at(pk_display_front(r->d), x, y) & 0xffffff;
+}
+
+static struct pk_touch_event tev(enum pk_touch_type type, int slot, int x, int y)
+{
+	return (struct pk_touch_event){ type, slot, x, y, 0 };
+}
+
+static void test_volbar(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	struct pk_volbar b;
+	int y0 = r.ui.home.line.y + r.ui.home.line.h;
+	CHECK_EQ(pk_volbar_init(&b, &r.c, r.ui.font, &r.m, y0), 0);
+	CHECK(!pk_volbar_visible(&b));
+	CHECK(!pk_comp_has_damage(&r.c));
+	CHECK_EQ(pk_volbar_deadline(&b), 0);
+	/* 12 mm hög, hela bredden, under textraden. */
+	CHECK_EQ(b.rect.y, y0);
+	CHECK_EQ(b.rect.w, 800);
+	CHECK_EQ(b.rect.h, pk_mm_to_px_y(&r.m, 12));
+	int bx = b.rect.x + b.track.x, by = b.rect.y + b.rect.h / 2, bw = b.track.w;
+	uint32_t home = screen_px(&r, 400, by);
+
+	int pct;
+	struct pk_touch_event ev = tev(PK_TOUCH_DOWN, 0, 400, by);
+	CHECK(!pk_volbar_touch(&b, &ev, 0, &pct)); /* osynlig: tar inget */
+	pk_volbar_set(&b, 30, false);
+	CHECK(!pk_comp_has_damage(&r.c)); /* osynlig: ritas inte */
+
+	uint64_t t = 1000 * MS;
+	pk_volbar_show(&b, 45, false, t);
+	CHECK(pk_volbar_visible(&b));
+	/* Bara listen är skadad. */
+	CHECK_EQ(r.c.cur.n, 1);
+	CHECK(pk_rect_contains(b.rect, r.c.cur.r[0]) && pk_rect_contains(r.c.cur.r[0], b.rect));
+	frame(&r);
+	CHECK_EQ(screen_px(&r, bx + 2, by), 0x3090e0);           /* stapeln */
+	CHECK_EQ(screen_px(&r, bx + bw - 2, by), 0x505050);      /* resten */
+	CHECK_EQ(screen_px(&r, 2, b.rect.y + 2), 0x181818);      /* listens kant */
+	CHECK_EQ(screen_px(&r, 400, b.rect.y + b.rect.h), home); /* under listen: hemmet */
+	/* Procenten i mitten: vita pixlar där. */
+	int white = 0;
+	for (int x = bx + bw / 2 - 40; x < bx + bw / 2 + 40; x++)
+		white += screen_px(&r, x, by) == 0xffffff;
+	CHECK(white > 0);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "volbar.ppm"), 0);
+	CHECK_EQ(pk_volbar_deadline(&b), t + 1500 * MS);
+
+	/* Visas igen: tiden förlängs, samma nivå ritar inget. */
+	pk_volbar_show(&b, 45, false, t + 500 * MS);
+	CHECK(!pk_comp_has_damage(&r.c));
+	CHECK_EQ(pk_volbar_deadline(&b), t + 2000 * MS);
+
+	/* Tryck och drag: nivån under fingret; inte gömd medan fingret ligger kvar. */
+	ev = tev(PK_TOUCH_DOWN, 1, bx + (bw - 1) * 3 / 4, by);
+	CHECK(pk_volbar_touch(&b, &ev, t + 600 * MS, &pct));
+	CHECK_EQ(pct, 75);
+	CHECK_EQ(pk_volbar_deadline(&b), 0);
+	ev = tev(PK_TOUCH_DOWN, 2, bx + 10, by); /* ett finger till: inte listens */
+	CHECK(!pk_volbar_touch(&b, &ev, t + 600 * MS, &pct));
+	ev = tev(PK_TOUCH_MOTION, 2, bx + 10, by);
+	CHECK(!pk_volbar_touch(&b, &ev, t + 600 * MS, &pct));
+	ev = tev(PK_TOUCH_MOTION, 1, 0, 600); /* drag långt utanför: ändå listens, 0 % */
+	CHECK(pk_volbar_touch(&b, &ev, t + 700 * MS, &pct));
+	CHECK_EQ(pct, 0);
+	ev = tev(PK_TOUCH_MOTION, 1, 799, by);
+	CHECK(pk_volbar_touch(&b, &ev, t + 700 * MS, &pct));
+	CHECK_EQ(pct, 100);
+	pk_volbar_tick(&b, t + 5000 * MS);
+	CHECK(pk_volbar_visible(&b));
+	ev = tev(PK_TOUCH_UP, 1, 799, by);
+	CHECK(pk_volbar_touch(&b, &ev, t + 5000 * MS, &pct));
+	CHECK_EQ(pct, -1);
+	CHECK_EQ(pk_volbar_deadline(&b), t + 6500 * MS);
+	ev = tev(PK_TOUCH_DOWN, 1, 400, b.rect.y + b.rect.h + 5); /* under listen */
+	CHECK(!pk_volbar_touch(&b, &ev, t + 5000 * MS, &pct));
+
+	/* Tyst: grå stapel med den sparade nivån. */
+	pk_volbar_set(&b, 50, true);
+	CHECK(pk_comp_has_damage(&r.c));
+	frame(&r);
+	CHECK_EQ(screen_px(&r, bx + 2, by), 0x808080);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "volbar-tyst.ppm"), 0);
+
+	/* Gömd i tid: hemmet syns igen där listen var. */
+	pk_volbar_tick(&b, t + 6499 * MS);
+	CHECK(pk_volbar_visible(&b));
+	pk_volbar_tick(&b, t + 6500 * MS);
+	CHECK(!pk_volbar_visible(&b));
+	CHECK_EQ(pk_volbar_deadline(&b), 0);
+	frame(&r);
+	CHECK_EQ(screen_px(&r, 400, by), home);
+	frame(&r); /* den andra buffern får också hemmet */
+	CHECK_EQ(screen_px(&r, 400, by), home);
+	rig_close(&r);
+}
+
 int main(void)
 {
 	test_pct_linear();
 	test_pct_db();
 	test_mixer();
 	test_volkeys();
+	test_volbar();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;
