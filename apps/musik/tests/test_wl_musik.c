@@ -73,10 +73,10 @@ static void on_wl(void *data, int fd, short revents)
 	pk_wl_dispatch(S.wl);
 }
 
-static void on_map(void *data, bool mapped)
+static void on_map(void *data, struct wl_client *c, bool mapped)
 {
-	(void)data;
-	pk_surface_set_visible(&S.comp, PK_SURF_APP, mapped);
+	(void)data, (void)c, (void)mapped;
+	pk_surface_set_visible(&S.comp, PK_SURF_APP, pk_wl_mapped(S.wl));
 }
 
 static void on_commit(void *data, uint64_t t)
@@ -213,8 +213,10 @@ int main(int argc, char **argv)
 	char errlog[300];
 	snprintf(errlog, sizeof(errlog), "%s/stderr.log", tmp);
 	int sv[2];
-	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) || !pk_wl_add_client_fd(S.wl, sv[0]))
+	struct wl_client *wc;
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) || !(wc = pk_wl_add_client_fd(S.wl, sv[0])))
 		return 2;
+	pk_wl_show(S.wl, wc); /* som skalet när appen startas: den visas i appytan */
 	pid_t pid = fork();
 	if (pid == 0) {
 		char fd[16];
