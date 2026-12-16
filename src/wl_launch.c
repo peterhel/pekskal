@@ -33,10 +33,13 @@ int pk_launch_user(struct pk_launch_user *u, const char *name)
 	return 0;
 }
 
-/* I barnet: skriv orsaken och avbryt. Appen startas aldrig halvfärdig. */
+/*
+ * I barnet: skriv orsaken och avbryt. Appen startas aldrig halvfärdig. Rakt på fd 2: skalets
+ * stderr är en loggbuffert i minnet, och barnets kopia av den skrivs aldrig.
+ */
 static void die(const char *what)
 {
-	fprintf(stderr, "pekskal: appen startas inte: %s: %s\n", what, strerror(errno));
+	dprintf(STDERR_FILENO, "pekskal: appen startas inte: %s: %s\n", what, strerror(errno));
 	_exit(127);
 }
 

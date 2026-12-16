@@ -3,6 +3,7 @@
  * i loopen, så den syns i nästa flip. Varje tryck loggas med input-, ritnings- och flip-tid.
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <poll.h>
 #include <pwd.h>
@@ -17,6 +18,7 @@
 
 #include "applist.h"
 #include "display.h"
+#include "logbuf.h"
 #include "loop.h"
 #include "mm.h"
 #include "repaint.h"
@@ -49,7 +51,13 @@ struct shell {
 	bool keys_dropped, jack_dropped; /* SYN_DROPPED: vänta på SYN_REPORT */
 	int vfd;              /* volymens timer: knapparnas upprepning, listen göms */
 	uint64_t vol_armed;   /* vfd:s tid, 0 = inte armerad */
+	/* stderr och tidsloggen (--log) går via minnet; skrivs när loopen är ledig. */
+	struct pk_logbuf errb, fileb;
+	bool verbose;
+	int frames; /* bildrutor sedan loopens senaste mätrad */
 };
+
+#define LOOP_STATS 100
 
 static void on_touch(void *data, const struct pk_touch_event *ev)
 {
@@ -65,6 +73,15 @@ static void on_flip(void *data, uint64_t t_us)
 	pk_timelog_flip(&s->log, t_us);
 	pk_repaint_flip(&s->rp, t_us);
 	pk_wl_flip_done(s->wl, t_us);
+	if (++s->frames == LOOP_STATS && s->log.out) {
+		/* Stopp i loopen: längsta varv från poll-retur till nästa poll. */
+		const char *fmt = "loop: längsta varv %.3f ms på %d bildrutor\n";
+		fprintf(s->log.out, fmt, s->loop.busy_max_us / 1000.0, LOOP_STATS);
+		if (s->verbose && s->log.out != stderr)
+			fprintf(stderr, fmt, s->loop.busy_max_us / 1000.0, LOOP_STATS);
+		s->loop.busy_max_us = 0;
+		s->frames = 0;
+	}
 }
 
 static void on_wl(void *data, int fd, short revents)
@@ -115,6 +132,17 @@ static void arm_vol_timer(struct shell *s)
 		s->vol_armed = d;
 }
 
+/* Loggen skrivs bara när loopen är ledig (efter flip, inget skadat), högst var 5:e s. */
+static void flush_log(struct shell *s, struct pk_logbuf *b, bool idle)
+{
+	uint64_t now = pk_now_us();
+	int64_t wait = pk_logbuf_wait(b, now);
+	if (wait == 0 && idle)
+		pk_logbuf_flush(b, now);
+	else if (wait > 0 && (s->loop.wake_ms < 0 || wait / 1000 + 1 < s->loop.wake_ms))
+		s->loop.wake_ms = (int)(wait / 1000 + 1);
+}
+
 /*
  * Skadat och ingen flip på väg: måla i repaint-fönstret före nästa vblank (timern), så att det
  * som kommer under tiden, t.ex. klientens commit efter ett tryck, följer med i samma flip.
@@ -142,6 +170,9 @@ static void prepare(void *data)
 	}
 	pk_app_reap(&s->app); /* även utan signalfd: ett dött barn väcker loopen via sin socket */
 	pk_wl_flush(s->wl);
+	bool idle = !pk_comp_has_damage(&s->comp) && !pk_display_flip_pending(s->disp) && !s->timer_armed;
+	flush_log(s, &s->errb, idle);
+	flush_log(s, &s->fileb, idle);
 }
 
 static void on_drm(void *data, int fd, short revents)
@@ -358,11 +389,23 @@ int main(int argc, char **argv)
 	s.tfd = -1;
 	s.vfd = s.keys_fd = s.jack_fd = -1;
 	s.vol.mx.fd = -1;
-	FILE *logf = stderr;
-	if (logpath && !(logf = fopen(logpath, "we"))) {
+	s.verbose = verbose;
+	int logfd = -1;
+	if (logpath && (logfd = open(logpath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)) < 0) {
 		fprintf(stderr, "pekskal: %s: %s\n", logpath, strerror(errno));
 		return 1;
 	}
+	/*
+	 * Från och med nu går stderr till minnet. Alla fprintf(stderr, …), även i modulerna, blir då
+	 * en memcpy; write() görs i loopen när den är ledig och vid avslut. Barnet skriver med fd 2.
+	 */
+	FILE *real_err = stderr, *logf;
+	pk_logbuf_init(&s.errb, STDERR_FILENO, NULL);
+	pk_logbuf_init(&s.fileb, logfd, NULL);
+	FILE *errf = pk_logbuf_file(&s.errb);
+	if (errf)
+		stderr = errf;
+	logf = logfd < 0 ? stderr : pk_logbuf_file(&s.fileb);
 	pk_timelog_init(&s.log, logf);
 	pk_repaint_init(&s.rp, repaint_ms, stderr);
 	if (repaint_ms && (s.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK)) < 0)
@@ -476,7 +519,15 @@ out:
 		close(s.sfd);
 	if (s.tfd >= 0)
 		close(s.tfd);
-	if (logf != stderr)
+	if (logfd >= 0 && logf)
 		fclose(logf);
+	if (errf) {
+		stderr = real_err;
+		fclose(errf);
+	}
+	pk_logbuf_flush(&s.fileb, pk_now_us());
+	pk_logbuf_flush(&s.errb, pk_now_us());
+	if (logfd >= 0)
+		close(logfd);
 	return ret;
 }
