@@ -253,6 +253,8 @@ static void drop_client(struct pk_ctl *c, int fd)
 
 void pk_ctl_finish(struct pk_ctl *c)
 {
+	if (!c->loop) /* aldrig startad */
+		return;
 	for (int i = 0; i < PK_CTL_CLIENTS; i++)
 		if (c->cl[i] >= 0)
 			drop_client(c, c->cl[i]);

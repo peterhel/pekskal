@@ -102,7 +102,7 @@ int pk_ctl_listen(struct pk_ctl *c, const char *path);
 /* En ansluten klient (från accept eller en socketpair i tester). Inte root, eller fullt: svar
  * 'fel …' och fd:n stängs, -1. */
 int pk_ctl_add_client(struct pk_ctl *c, int fd);
-/* Stäng allt och ta bort socketen. */
+/* Stäng allt och ta bort socketen. Går bra på en nollställd struct som aldrig startats. */
 void pk_ctl_finish(struct pk_ctl *c);
 
 #endif
