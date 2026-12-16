@@ -428,6 +428,34 @@ static int listen_on(struct spelare *s, const char *path)
 	return 0;
 }
 
+/*
+ * systemd-socketaktivering (sd_listen_fds utan libsystemd): LISTEN_PID är vi och LISTEN_FDS >= 1,
+ * då är fd 3 socketen. Den äger systemd: den lyssnar redan, och tas inte bort när vi slutar, så
+ * anslutningar under en omstart väntar i kön. 3 = aktiverad, -1 = inte, -2 = fel på fd 3.
+ */
+static int activated(void)
+{
+	const char *pid = getenv("LISTEN_PID"), *n = getenv("LISTEN_FDS");
+	bool mine = pid && n && strtol(pid, NULL, 10) == (long)getpid() && atoi(n) >= 1;
+	unsetenv("LISTEN_PID");
+	unsetenv("LISTEN_FDS");
+	unsetenv("LISTEN_FDNAMES");
+	if (!mine)
+		return -1;
+	int type = 0, listening = 0;
+	socklen_t len = sizeof(type);
+	getsockopt(3, SOL_SOCKET, SO_TYPE, &type, &len);
+	len = sizeof(listening);
+	getsockopt(3, SOL_SOCKET, SO_ACCEPTCONN, &listening, &len);
+	if (type != SOCK_SEQPACKET || !listening) {
+		fprintf(stderr, "pkspelare: LISTEN_FDS: fd 3 är ingen lyssnande SOCK_SEQPACKET-socket\n");
+		return -2;
+	}
+	fcntl(3, F_SETFD, FD_CLOEXEC);
+	fcntl(3, F_SETFL, fcntl(3, F_GETFL) | O_NONBLOCK);
+	return 3;
+}
+
 static void usage(void)
 {
 	fprintf(stderr, "användning: pkspelare [--socket SÖKVÄG ($XDG_RUNTIME_DIR/pkspelare, \"\" = ingen)]\n"
@@ -464,8 +492,14 @@ int main(int argc, char **argv)
 		s.cl[i].fd = -1;
 	s.now = (struct mu_now){ .pos = -1, .idle = true, .error_pos = -1 };
 
+	int afd = activated();
+	if (afd == -2)
+		return 1;
 	char path[sizeof(s.sock)];
-	if (!sock) {
+	if (afd >= 0) {
+		s.lfd = afd;
+		sock = ""; /* systemd äger sökvägen */
+	} else if (!sock) {
 		if (mu_sock_path(path, sizeof(path))) {
 			fprintf(stderr, "pkspelare: ingen katalog för socketen (XDG_RUNTIME_DIR)\n");
 			return 1;
@@ -539,10 +573,10 @@ int main(int argc, char **argv)
 	for (int i = 0; i < CLIENTS; i++)
 		if (s.cl[i].fd >= 0)
 			close(s.cl[i].fd);
-	if (s.lfd >= 0) {
+	if (s.lfd >= 0)
 		close(s.lfd);
+	if (*s.sock)
 		unlink(s.sock);
-	}
 	mu_player_free(s.player);
 	mu_playlist_clear(&s.list);
 	free(s.statefile);

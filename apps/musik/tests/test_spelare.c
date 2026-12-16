@@ -191,6 +191,115 @@ static pid_t peer_pid(int fd)
 	return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) ? -1 : cr.pid;
 }
 
+/* pkspelare som systemd startar den vid socketaktivering: fd 3, LISTEN_PID och LISTEN_FDS.
+ * pid = LISTEN_PID (0 = barnets egen). --socket pekar någon annanstans och får inte skapas. */
+static pid_t start_activated(int lfd, pid_t pid, const char *other)
+{
+	pid_t child = fork();
+	if (child == 0) {
+		int err = open(errlog, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+		if (err >= 0)
+			dup2(err, 2);
+		if (dup2(lfd, 3) != 3)
+			_exit(126);
+		char p[16];
+		snprintf(p, sizeof(p), "%d", pid ? (int)pid : (int)getpid());
+		setenv("LISTEN_PID", p, 1);
+		setenv("LISTEN_FDS", "1", 1);
+		execl(bin, bin, "--state", "", "--ao", "null", "--socket", other, (char *)NULL);
+		_exit(127);
+	}
+	return child;
+}
+
+static int dial_path(const char *path)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	snprintf(a.sun_path, sizeof(a.sun_path), "%s", path);
+	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	if (fd >= 0 && connect(fd, (struct sockaddr *)&a, sizeof(a))) {
+		close(fd);
+		fd = -1;
+	}
+	return fd;
+}
+
+/* Socketaktivering: systemd (testet) äger den lyssnande socketen. Anslutningar som görs medan
+ * ingen pkspelare kör väntar i kön och besvaras av nästa; en pkspelare utan aktivering på samma
+ * sökväg avslutar direkt ("kör redan"), så två kör aldrig samtidigt. */
+static void test_activation(void)
+{
+	char asock[300], other[300];
+	snprintf(asock, sizeof(asock), "%s/aktiverad", tmp);
+	snprintf(other, sizeof(other), "%s/annan", tmp);
+	int wst;
+
+	/* fd 3 som inte lyssnar: vägrar. Fel LISTEN_PID: miljön gäller inte den här processen. */
+	int sv[2];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) == 0) {
+		pid_t p = start_activated(sv[0], 0, "");
+		waitpid(p, &wst, 0);
+		CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 1);
+		p = start_activated(sv[0], 1, "");
+		usleep(300000); /* signalfd på plats */
+		kill(p, SIGTERM); /* inte aktiverad, ingen socket: kör tills den avslutas */
+		waitpid(p, &wst, 0);
+		CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+		close(sv[0]);
+		close(sv[1]);
+	}
+	if (!real) {
+		printf("test_spelare: socketaktivering med riktig socket provas inte (sandlåda)\n");
+		return;
+	}
+
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	CHECK(strlen(asock) < sizeof(a.sun_path));
+	memcpy(a.sun_path, asock, strnlen(asock, sizeof(a.sun_path) - 1));
+	int lfd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	CHECK(lfd >= 0 && bind(lfd, (struct sockaddr *)&a, sizeof(a)) == 0 && listen(lfd, 4) == 0);
+
+	/* Ansluten innan någon pkspelare kör (som under en omstart av tjänsten). */
+	int early = dial_path(asock);
+	CHECK(early >= 0);
+	pid_t p1 = start_activated(lfd, 0, other);
+	struct mu_state s;
+	CHECK(ask_state(early, &s) == 0 && s.index == -1);
+	mu_state_clear(&s);
+	CHECK(peer_pid(early) == getpid()); /* socketen är testets (systemds), inte pkspelares */
+	CHECK(access(other, F_OK) != 0);
+
+	/* En andra pkspelare på samma sökväg, utan aktivering: kör redan, avslutar. */
+	pid_t p2 = fork();
+	if (p2 == 0) {
+		int nul = open("/dev/null", O_WRONLY);
+		dup2(nul, 2);
+		execl(bin, bin, "--state", "", "--ao", "null", "--socket", asock, (char *)NULL);
+		_exit(127);
+	}
+	waitpid(p2, &wst, 0);
+	CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	CHECK(!strcmp(ask(early, "volume 40"), "ok")); /* den första svarar fortfarande */
+
+	/* Omstart: socketen blir kvar, och en anslutning under tiden besvaras av nästa. */
+	kill(p1, SIGTERM);
+	waitpid(p1, &wst, 0);
+	CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	CHECK(access(asock, F_OK) == 0);
+	close(early);
+	int during = dial_path(asock);
+	CHECK(during >= 0);
+	pid_t p3 = start_activated(lfd, 0, other);
+	CHECK(ask_state(during, &s) == 0 && s.volume == 100); /* en ny process */
+	mu_state_clear(&s);
+	kill(p3, SIGTERM);
+	waitpid(p3, &wst, 0);
+	CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	close(during);
+	close(lfd);
+	unlink(asock);
+}
+
 int main(int argc, char **argv)
 {
 	bin = argc > 1 ? argv[1] : "../pkspelare";
@@ -352,6 +461,8 @@ int main(int argc, char **argv)
 	CHECK(!strstr(log, "HEMLIG") && !strstr(log, "api_key") && !strstr(log, "127.0.0.1"));
 	CHECK(!strstr(all, "HEMLIG") && !strstr(all, "api_key"));
 	mu_playlist_clear(&l);
+
+	test_activation();
 
 	char cmd[300];
 	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", tmp);
