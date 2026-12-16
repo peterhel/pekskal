@@ -2,7 +2,8 @@
  * pkmusiks förbindelse med pkspelare (proto.h): ansluter, prenumererar och lämnar varje
  * tillstånd till en callback. Svarar ingen på socketen startas pkspelare (fork+exec, egen
  * session, inte pkmusiks eller skalets barn). Bryts förbindelsen försöker klienten igen, först
- * tätt och sedan var 2:a sekund.
+ * tätt och sedan var 2:a sekund. Första försöket görs från loopen (timern), inte i
+ * mu_pclient_new, så att appen hinner rita innan något händer här.
  *
  * PKSPELARE_SOCKET=N i miljön: fd N är redan ansluten (som WAYLAND_SOCKET); används först.
  */

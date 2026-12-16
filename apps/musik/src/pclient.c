@@ -53,9 +53,12 @@ static void spawn(struct mu_pclient *c)
 			sigset_t none;
 			sigemptyset(&none);
 			sigprocmask(SIG_SETMASK, &none, NULL);
+			/* stderr blir kvar (loggen); stdin och stdout håller inga rör öppna. */
 			int nul = open("/dev/null", O_RDWR);
-			if (nul >= 0)
+			if (nul >= 0) {
 				dup2(nul, 0);
+				dup2(nul, 1);
+			}
 			close_range(3, ~0U, 0);
 			execl(c->spelare, c->spelare, "--socket", c->sock, "--ao", c->ao, (char *)NULL);
 			dprintf(2, "pkmusik: kan inte starta %s: %s\n", c->spelare, strerror(errno));
@@ -149,7 +152,8 @@ struct mu_pclient *mu_pclient_new(const char *sock, const char *spelare, const c
 		mu_pclient_free(c);
 		return NULL;
 	}
-	try_connect(c);
+	/* Första försöket från loopen: inget (anslutning, start av pkspelare) före första bilden. */
+	arm(c, 1);
 	return c;
 }
 
