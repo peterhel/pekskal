@@ -41,7 +41,8 @@ struct spelare {
 	bool started;    /* mpv har listan */
 	bool parked;     /* inte startad efter en paus: now (längd, titel) gäller fortfarande */
 	double at;       /* inte startad: position att börja från */
-	struct mu_now now; /* senaste från mpv */
+	struct mu_now now; /* senaste från mpv; titel och artist pekar på de egna kopiorna nedan */
+	char *media_title, *artist; /* mpv:s frigörs när mpv stoppas (paus), de här står kvar */
 	int volume;
 	long last_sec;   /* positionen (hela s) i senaste rapporten */
 	int ticks;
@@ -246,6 +247,21 @@ static void ao_failed(struct spelare *s, const struct mu_now *now)
 	set_ticking(s);
 }
 
+/* now in i s->now, med egna kopior av strängarna: mpv:s gäller bara till nästa
+ * mu_player_events. */
+static void keep_now(struct spelare *s, const struct mu_now *now)
+{
+	char *mt = now->media_title ? strdup(now->media_title) : NULL;
+	char *ar = now->artist ? strdup(now->artist) : NULL;
+	free(s->media_title);
+	free(s->artist);
+	s->media_title = mt;
+	s->artist = ar;
+	s->now = *now;
+	s->now.media_title = mt;
+	s->now.artist = ar;
+}
+
 static void player_events(struct spelare *s)
 {
 	struct mu_now now;
@@ -257,7 +273,7 @@ static void player_events(struct spelare *s)
 		ao_failed(s, &now);
 		return;
 	}
-	s->now = now;
+	keep_now(s, &now);
 	int index = now.idle || now.pos < 0 || now.pos >= s->list.n ? -1 : now.pos;
 	if (now.error)
 		fprintf(stderr, "pkspelare: kunde inte spela \"%s\": %s\n",
@@ -682,6 +698,8 @@ int main(int argc, char **argv)
 		unlink(s.sock);
 	mu_player_free(s.player);
 	mu_playlist_clear(&s.list);
+	free(s.media_title);
+	free(s.artist);
 	free(s.statefile);
 	return 0;
 }
