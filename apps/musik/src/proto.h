@@ -81,7 +81,8 @@ struct mu_state {
 	char *title, *sub, *src;    /* spellistans rad */
 	char *media_title, *artist; /* ur filen eller strömmen (radio: låten som spelas) */
 	/* Ett spår kunde inte spelas: felet som text och spårets namn. Bara i den rapport där
-	 * det hände. */
+	 * det hände, utom när ljudutgången inte går att öppna: då står pkspelare pausad på spåret
+	 * och felet ("ljudet är upptaget: …") står i varje rapport tills något spelar igen. */
 	char *error, *error_title;
 };
 

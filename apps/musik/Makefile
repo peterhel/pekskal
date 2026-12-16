@@ -82,6 +82,11 @@ $(B)/test_spelare: $(B)/proto.o $(B)/json.o $(B)/test_spelare.o
 $(B)/test_spelare.o: tests/test_spelare.c src/proto.h | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# Falsk libmpv för test_spelare (ljudkortet upptaget), laddas av pkspelare via LD_LIBRARY_PATH.
+$(B)/fake/libmpv.so.2: tests/fake_mpv.c | $(B)
+	mkdir -p $(B)/fake
+	$(CC) $(CFLAGS) $(APP_CFLAGS) -shared -fPIC -o $@ $<
+
 $(B)/test_http: $(B)/http.o $(B)/test_http.o
 	$(CC) $(CFLAGS) -o $@ $^ $(shell pkg-config --libs libcurl)
 
@@ -103,10 +108,10 @@ $(B)/%-protocol.o: $(B)/%-protocol.c
 $(B):
 	mkdir -p $@
 
-test: $(B)/test_musik $(B)/test_http $(B)/test_spelare $(B)/test_wl_musik $(B)/test_launch_musik \
+test: $(B)/test_musik $(B)/test_http $(B)/test_spelare $(B)/fake/libmpv.so.2 $(B)/test_wl_musik $(B)/test_launch_musik \
 		$(B)/test_overlev pkmusik pkspelare
 	@# Kontrollen av kvarlämnade processer körs också när ett test fallerar.
-	cd $(B) && ./test_musik ../tests && ./test_http && ./test_spelare ../pkspelare && \
+	cd $(B) && ./test_musik ../tests && ./test_http && ./test_spelare ../pkspelare fake && \
 		./test_wl_musik ../pkmusik && ./test_launch_musik ../pkmusik && \
 		./test_overlev ../pkmusik ../pkspelare; st=$$?; $(MAKE) -s -C $(CURDIR) leftovers || st=1; exit $$st
 

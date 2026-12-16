@@ -62,6 +62,7 @@ struct mu_player {
 	char *title, *artist;
 	int volume;
 	double at; /* hoppa hit när nästa fil laddats (s, 0 = nej) */
+	bool halted; /* ljudutgången föll: inga fler fel förrän nästa mu_player_play */
 };
 
 struct mu_player *mu_player_new(const char *ao)
@@ -167,6 +168,7 @@ int mu_player_play(struct mu_player *p, char *const *urls, int n, int first, dou
 		return -1;
 	M.set_property_string(p->mpv, "pause", "no");
 	p->at = at;
+	p->halted = false;
 	return 0;
 }
 
@@ -245,11 +247,18 @@ bool mu_player_events(struct mu_player *p, struct mu_now *now)
 		}
 		if (ev->event_id == MPV_EVENT_END_FILE) {
 			mpv_event_end_file *ef = ev->data;
-			if (ef->reason == MPV_END_FILE_REASON_ERROR) {
+			if (ef->reason == MPV_END_FILE_REASON_ERROR && !p->halted) {
 				/* playlist-pos har inte flyttats än: det är spåret som föll. */
 				p->now.error = M.error_string(ef->error);
 				p->now.error_pos = p->now.pos;
 				changed = true;
+				if (ef->error == MPV_ERROR_AO_INIT_FAILED) {
+					/* Ljudkortet är upptaget: alla spår faller likadant. Gå inte vidare. */
+					p->halted = true;
+					p->now.ao_failed = true;
+					p->at = 0;
+					cmd(p, "stop", NULL, NULL);
+				}
 			}
 			continue;
 		}
@@ -271,6 +280,7 @@ bool mu_player_events(struct mu_player *p, struct mu_now *now)
 	p->now.artist = p->artist;
 	*now = p->now;
 	p->now.error = NULL; /* rapporteras en gång */
+	p->now.ao_failed = false;
 	return changed;
 }
 

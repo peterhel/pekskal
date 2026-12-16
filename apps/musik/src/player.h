@@ -19,6 +19,9 @@ struct mu_now {
 	 * Bara i den rapport där det hände, annars NULL. */
 	const char *error;
 	int error_pos;
+	/* Felet var ljudutgången (mpv:s ao-init), inte källan: nästa spår faller likadant. mpv har
+	 * stoppats (spellistan tömd) i stället för att gå vidare. */
+	bool ao_failed;
 };
 
 struct mu_player;

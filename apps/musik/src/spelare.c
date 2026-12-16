@@ -27,6 +27,8 @@
 
 #define CLIENTS 8
 #define SAVE_EVERY_S 30 /* positionen sparas så här ofta medan något spelar */
+#define AO_RETRY_S 4     /* ljudutgången föll: försök igen efter så här många s … */
+#define AO_RETRIES 3     /* … högst så här många gånger, sedan först vid resume */
 
 struct spelare {
 	struct mu_player *player;
@@ -39,8 +41,14 @@ struct spelare {
 	long last_sec;   /* positionen (hela s) i senaste rapporten */
 	int ticks;
 	bool ticking;
+	int begin_index;   /* senaste start(): spåret och positionen */
+	double begin_at;
+	/* Ljudutgången gick inte att öppna (ljudkortet upptaget): felet står i tillståndet tills
+	 * något spelat ett par sekunder. "" = inget. */
+	char stall[160];
+	int retries;
 
-	int lfd, tfd, sfd;
+	int lfd, tfd, sfd, rfd;
 	struct {
 		int fd; /* -1 = ledig */
 		bool sub;
@@ -150,6 +158,9 @@ static void build(struct spelare *s, struct mu_state *st, const struct mu_now *n
 	if (now->error) {
 		st->error = (char *)now->error;
 		st->error_title = now->error_pos >= 0 && now->error_pos < s->list.n ? s->list.v[now->error_pos].name : "";
+	} else if (s->stall[0]) {
+		st->error = s->stall;
+		st->error_title = st->index >= 0 ? st->title : "";
 	}
 }
 
@@ -192,13 +203,54 @@ static void set_ticking(struct spelare *s)
 	s->ticks = 0;
 }
 
+static void retry_in(struct spelare *s, int sec)
+{
+	struct itimerspec it = { .it_value.tv_sec = sec };
+	timerfd_settime(s->rfd, 0, &it, NULL);
+}
+
+static void clear_stall(struct spelare *s)
+{
+	s->stall[0] = 0;
+	s->retries = 0;
+	retry_in(s, 0);
+}
+
 /* ---- mpv ---- */
+
+/* Ljudutgången gick inte att öppna: stanna pausad på spåret (mpv är stoppad), med felet i
+ * tillståndet, och försök igen om en stund. */
+static void ao_failed(struct spelare *s, const struct mu_now *now)
+{
+	int i = now->error_pos >= 0 && now->error_pos < s->list.n ? now->error_pos : s->index;
+	if (i < 0 || i >= s->list.n)
+		i = 0;
+	s->started = false;
+	s->index = i;
+	s->at = i == s->begin_index ? s->begin_at : 0;
+	snprintf(s->stall, sizeof(s->stall), "ljudet är upptaget: %s", now->error);
+	fprintf(stderr, "pkspelare: kan inte spela \"%s\": %s\n", s->list.v[i].name, s->stall);
+	s->now = (struct mu_now){ .pos = -1, .idle = true, .error_pos = -1 };
+	save(s);
+	push(s, &s->now);
+	if (s->retries < AO_RETRIES) {
+		s->retries++;
+		retry_in(s, AO_RETRY_S);
+	}
+	set_ticking(s);
+}
 
 static void player_events(struct spelare *s)
 {
 	struct mu_now now;
 	if (!mu_player_events(s->player, &now))
 		return;
+	if (!s->started)
+		return; /* det sista från mpv efter stop eller ett fel i ljudutgången */
+	if (s->list.n && now.ao_failed) {
+		ao_failed(s, &now);
+		return;
+	}
 	s->now = now;
 	int index = now.idle || now.pos < 0 || now.pos >= s->list.n ? -1 : now.pos;
 	if (now.error)
@@ -223,7 +275,8 @@ static int start(struct spelare *s, int index, double at)
 	int r = mu_player_play(s->player, urls, s->list.n, index, at);
 	free(urls);
 	s->started = r == 0;
-	s->index = index;
+	s->begin_index = s->index = index;
+	s->begin_at = at;
 	s->at = 0;
 	s->now = (struct mu_now){ .pos = index, .error_pos = -1 };
 	if (r) {
@@ -251,6 +304,7 @@ static void command(struct spelare *s, int i, const char *line)
 	bool changed = true, have = s->index >= 0 && s->index < s->list.n;
 	switch (c.op) {
 	case MU_OP_PLAY:
+		clear_stall(s);
 		mu_playlist_clear(&s->list);
 		s->list = c.list;
 		c.list = (struct mu_playlist){ 0 };
@@ -259,14 +313,17 @@ static void command(struct spelare *s, int i, const char *line)
 		break;
 	case MU_OP_RESUME:
 	case MU_OP_TOGGLE:
-		if (s->started)
+		if (s->started) {
 			c.op == MU_OP_TOGGLE ? mu_player_toggle(s->player) : mu_player_pause(s->player, false);
-		else if (have)
+		} else if (have) {
+			clear_stall(s); /* faller ljudutgången igen kommer felet direkt */
 			start(s, s->index, s->at);
+		}
 		else
 			changed = false;
 		break;
 	case MU_OP_PAUSE:
+		retry_in(s, 0); /* pausad efter ett ljudfel: inga fler försök */
 		mu_player_pause(s->player, true);
 		changed = false; /* mpv rapporterar pausen */
 		break;
@@ -294,6 +351,7 @@ static void command(struct spelare *s, int i, const char *line)
 			s->at = c.num;
 		break;
 	case MU_OP_STOP:
+		clear_stall(s);
 		mu_player_stop(s->player);
 		mu_playlist_clear(&s->list);
 		s->started = false;
@@ -521,8 +579,9 @@ int main(int argc, char **argv)
 	sigprocmask(SIG_BLOCK, &sigs, NULL);
 	s.sfd = signalfd(-1, &sigs, SFD_CLOEXEC | SFD_NONBLOCK);
 	s.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	s.rfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	s.player = mu_player_new(ao);
-	if (s.sfd < 0 || s.tfd < 0 || !s.player) {
+	if (s.sfd < 0 || s.tfd < 0 || s.rfd < 0 || !s.player) {
 		fprintf(stderr, "pkspelare: kan inte starta\n");
 		return 1;
 	}
@@ -536,13 +595,14 @@ int main(int argc, char **argv)
 	}
 	restore(&s);
 
-	struct pollfd fds[4 + CLIENTS];
+	struct pollfd fds[5 + CLIENTS];
 	while (!s.quit) {
 		int n = 0;
 		fds[n++] = (struct pollfd){ .fd = s.lfd, .events = POLLIN };
 		fds[n++] = (struct pollfd){ .fd = s.sfd, .events = POLLIN };
 		fds[n++] = (struct pollfd){ .fd = s.tfd, .events = POLLIN };
 		fds[n++] = (struct pollfd){ .fd = mu_player_fd(s.player), .events = POLLIN };
+		fds[n++] = (struct pollfd){ .fd = s.rfd, .events = POLLIN };
 		for (int i = 0; i < CLIENTS; i++)
 			fds[n++] = (struct pollfd){ .fd = s.cl[i].fd, .events = POLLIN };
 		if (poll(fds, n, -1) < 0) {
@@ -557,14 +617,28 @@ int main(int argc, char **argv)
 		if (fds[2].revents & POLLIN) {
 			uint64_t t;
 			if (read(s.tfd, &t, sizeof(t)) > 0) {
+				/* Ett par sekunder spelat efter ett ljudfel: ljudkortet är ledigt igen. */
+				if (s.stall[0] && s.ticking && s.ticks >= 1)
+					clear_stall(&s);
 				if (s.ticking && (long)position(&s) != s.last_sec)
 					push(&s, &s.now);
 				if (++s.ticks % SAVE_EVERY_S == 0 && !radio(&s))
 					save(&s);
 			}
 		}
+		if (fds[4].revents & POLLIN) {
+			uint64_t t;
+			if (read(s.rfd, &t, sizeof(t)) > 0 && s.stall[0] && !s.started && s.index >= 0 &&
+			    s.index < s.list.n) {
+				fprintf(stderr, "pkspelare: försöker spela igen (%d av %d)\n", s.retries, AO_RETRIES);
+				start(&s, s.index, s.at);
+				push(&s, &s.now);
+				s.now.error = NULL;
+				set_ticking(&s);
+			}
+		}
 		for (int i = 0; i < CLIENTS; i++)
-			if (fds[4 + i].fd >= 0 && s.cl[i].fd == fds[4 + i].fd && (fds[4 + i].revents & (POLLIN | POLLHUP | POLLERR)))
+			if (fds[5 + i].fd >= 0 && s.cl[i].fd == fds[5 + i].fd && (fds[5 + i].revents & (POLLIN | POLLHUP | POLLERR)))
 				client_readable(&s, i);
 		if (fds[0].revents & POLLIN)
 			accept_client(&s);
