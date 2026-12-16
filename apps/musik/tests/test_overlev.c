@@ -99,11 +99,6 @@ static void on_wl(void *data, int fd, short revents)
 	pk_wl_dispatch(S.wl);
 }
 
-static void on_map(void *data, struct wl_client *c, bool mapped)
-{
-	(void)data, (void)c, (void)mapped;
-}
-
 #define RUN_UNTIL(cond, ms)                                           \
 	do {                                                          \
 		long _end = now_ms() + (ms);                          \
@@ -210,7 +205,6 @@ static void shell(int round, int out, int pfd, unsigned long expect)
 	if (pk_ui_init(&S.ui, &S.comp, &m, FONT) || !(S.wl = pk_wl_create(&S.comp, S.disp, W_MM, H_MM)) ||
 	    pk_app_init(&S.app, &S.ui, S.wl, NULL))
 		exit(2);
-	pk_wl_set_map_cb(S.wl, on_map, NULL);
 	pk_loop_init(&S.loop);
 	pk_loop_set_prepare(&S.loop, prepare, NULL);
 	pk_loop_add(&S.loop, pk_wl_fd(S.wl), on_wl, NULL);
