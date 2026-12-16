@@ -1,5 +1,6 @@
 /*
- * Applistan: en app per rad, 'Namn|kommando' eller 'Namn|kommando|#rrggbb' (rutans färg).
+ * Applistan: en app per rad, 'Namn|kommando' med valfria fält efter: '|#rrggbb' (rutans färg)
+ * och '|landscape' (appen visas liggande, se pk_wl_set_landscape).
  * Tomma rader och rader som börjar med '#' hoppas över tyst; felaktiga rader hoppas över med en
  * rad på stderr. Läses från /etc/pekskal/apps.conf och sedan appanvändarens
  * ~/.config/pekskal/apps.conf (en app med samma namn ersätts på sin plats, nya läggs sist), eller
@@ -24,6 +25,7 @@ struct pk_app_def {
 	char cmd[PK_APP_CMD_MAX];
 	bool has_color;
 	uint32_t color; /* 0xrrggbb */
+	bool landscape;
 };
 
 struct pk_applist {
