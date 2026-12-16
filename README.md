@@ -31,7 +31,7 @@ Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root
 
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
               [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
-              [--card-id rt5640] [--keys DEV] [--jack DEV] [--verbose]
+              [--card-id rt5640] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
 
 Hemmet visar en ruta per app (så många som ryms mellan textraden och tangentbordet). Listan
 läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal/apps.conf` (samma
@@ -57,3 +57,11 @@ Vid ändring syns en volymlist under textraden i 1,5 s, där tryck och drag änd
 hemmet visar högtalarfältet till höger i textraden nivån och visar listen vid tryck. Hörlurar in
 (`SW_HEADPHONE_INSERT`, eller `--jack DEV`): högtalaren av och hörlurarna på, ut: tvärtom.
 Nivån sparas inte av skalet. `--verbose` loggar kortens och mixerns elementnamn.
+
+Under last (tar/gzip mot eMMC, swap) ska skalet inte stanna: det går med nice `--nice` (-10) och
+ioprio best-effort 0, och apparna det startar får nice 0 och vanlig ioprio. Efter start låses
+skalets minne (`mlockall`, antalet MB loggas) och egna ytor som skapas senare låses var för sig;
+klienternas shm låses inte. stderr och `--log` samlas i minnet och skrivs högst var 5:e s, bara
+när loopen är ledig efter en flip; blir bufferten full slängs de äldsta raderna och antalet
+loggas. Tidsloggen får en rad per 100 bildrutor med längsta varvet i loopen (från poll-retur till
+nästa poll), med `--verbose` även på stderr.
