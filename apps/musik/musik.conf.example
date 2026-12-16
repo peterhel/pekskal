@@ -1,0 +1,17 @@
+# pkmusik: kopiera till ~/.config/pekskal/musik.conf
+# Rader "nyckel = värde". Rader som börjar med # är kommentarer; # längre in hör till värdet.
+
+# Jellyfin: serverns adress, användarens id och en API-nyckel
+# (Kontrollpanelen → API-nycklar; användar-id syns i adressen under Användare).
+# jellyfin_url = http://jellyfin.example:8096
+# jellyfin_user_id = 0123456789abcdef0123456789abcdef
+# jellyfin_token = 0123456789abcdef0123456789abcdef
+
+# Lokala filer: en mapp per album. Standard är ~/Musik.
+# music_dir = ~/Musik
+
+# Webbradio: radio = Namn|URL, i den ordning de ska visas.
+radio = Sveriges Radio P1|https://http-live.sr.se/p1-mp3-192
+radio = Sveriges Radio P2|https://http-live.sr.se/p2-mp3-192
+radio = Sveriges Radio P3|https://http-live.sr.se/p3-mp3-192
+radio = P4 Stockholm|https://http-live.sr.se/p4stockholm-mp3-192
