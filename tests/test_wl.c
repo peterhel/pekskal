@@ -155,6 +155,7 @@ static struct {
 	int starts, ends;
 	bool open, bad_order;
 	uint32_t fill;
+	long vm_kb; /* VmSize vid senaste START, medan bufferten är mappad */
 } SY;
 
 static int test_sync(void *data, int fd, bool start)
@@ -164,6 +165,7 @@ static int test_sync(void *data, int fd, bool start)
 		SY.bad_order |= SY.open;
 		SY.open = true;
 		SY.starts++;
+		SY.vm_kb = status_kb("VmSize");
 		off_t n = lseek(fd, 0, SEEK_END);
 		uint32_t *m = SY.fill && n > 0 ? mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
 		if (m != MAP_FAILED) {
@@ -1057,6 +1059,14 @@ static void test_dmabuf(void)
 	pump(c, NULL);
 	CHECK_EQ(screen_px(0, y0), 0x778899);
 	CHECK_EQ(screen_px(W - 1, kbd_rect.y - 1), 0x778899);
+	/* En stor fd med bilden en bit in (offset utanför sidgräns): bara bilden mappas, inte fd:n. */
+	long vm = status_kb("VmSize");
+	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff13579b, .offset = 3 * 4096 + 4,
+					       .size = 512L << 20, .immed = true });
+	pump(c, NULL);
+	CHECK_EQ(screen_px(0, y0), 0x13579b);
+	CHECK_EQ(screen_px(W - 1, kbd_rect.y - 1), 0x13579b);
+	CHECK(SY.vm_kb - vm < 64 << 10); /* hela fd:n hade varit 512 MB */
 
 	/* Läsningen sker efter START: det synken skrev syns, inte det klienten skrev. */
 	SY.fill = 0xffabcdef;

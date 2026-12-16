@@ -58,10 +58,10 @@ struct params {
 struct pk_dmabuf {
 	struct pk_dmabuf_ctx *ctx;
 	int fd;
-	const uint8_t *map;
+	const uint8_t *map; /* från offset nedrundat till en sida */
 	size_t map_len;
 	int w, h;
-	uint32_t offset, stride;
+	uint32_t offset, stride; /* offset räknat från map */
 	bool swap;
 };
 
@@ -247,13 +247,15 @@ static struct pk_dmabuf *import(struct wl_resource *r, int32_t w, int32_t h, uin
 	*fatal = false;
 	if (size < 0 || flags || !p->ctx->check(fd))
 		return NULL; /* ingen dma-buf, storleken går inte att se, eller y-invert/interlaced */
+	/* Bara det bilden använder mappas, inte hela fd:n. */
+	uint64_t start = offset & ~(uint64_t)(sysconf(_SC_PAGESIZE) - 1), len = offset + stride * h - start;
 	struct pk_dmabuf *b = calloc(1, sizeof(*b));
-	void *map = b ? mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
+	void *map = b ? mmap(NULL, len, PROT_READ, MAP_SHARED, fd, start) : MAP_FAILED;
 	if (map == MAP_FAILED) {
 		free(b);
 		return NULL;
 	}
-	*b = (struct pk_dmabuf){ p->ctx, fd, map, size, w, h, offset, stride, formats[fi].swap };
+	*b = (struct pk_dmabuf){ p->ctx, fd, map, len, w, h, offset - start, stride, formats[fi].swap };
 	p->plane[0].fd = -1; /* bufferten äger fd:n nu */
 	return b;
 }
