@@ -239,6 +239,9 @@ int main(int argc, char **argv)
 	CHECK(px(SCREEN_W - 5, app.y + app.h - 5) == 0x1e2a30);
 	pk_fb_write_ppm(pk_display_front(S.disp), "wl_kallor.ppm");
 	unsigned long sources = sum(0, head + 3 * row);
+	/* Spelarens inforad när inget spelas ("Inget spelas"). */
+	int info_y = app.h - mm_y(MU_CTRL_MM) - mm_y(10), info_h = mm_y(10);
+	unsigned long idle_info = sum(info_y, info_h);
 
 	/* Vila: ingen ny bild och (nästan) ingen CPU på en sekund. */
 	int c0 = S.commits;
@@ -315,8 +318,6 @@ int main(int argc, char **argv)
 
 	/* Radio mot en port som vägrar (riktig mpv, ao=null): felet syns på spelarens rad, står
 	 * där i MU_ERROR_HOLD_S och loggas utan adress. */
-	int info_y = app.h - mm_y(MU_CTRL_MM) - mm_y(10), info_h = mm_y(10);
-	unsigned long idle_info = sum(info_y, info_h);
 	tap(200, head + 2 * row + row / 2);
 	pump(300);
 	tap(200, head + row / 2);
@@ -338,7 +339,7 @@ int main(int argc, char **argv)
 	pump(2500);
 	CHECK(sum(info_y, info_h) != idle_info); /* fortfarande efter 2,5 s */
 	pump(3500);
-	CHECK(sum(info_y, info_h) == idle_info); /* borta efter 5 s */
+	CHECK(sum(info_y, info_h) == idle_info); /* borta efter 5 s: inget spelar */
 	tap(mm_x(8), mm_y(5));
 	pump(300);
 	CHECK(sum(0, head + 3 * row) == sources);
