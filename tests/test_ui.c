@@ -1,8 +1,11 @@
 /* Värdtester för zoner, font, tangentbord och hem. Allt headless; skärmen dumpas som PPM i build/. */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
+#include "applist.h"
 #include "display.h"
 #include "font.h"
 #include "kbd.h"
@@ -160,14 +163,37 @@ static void check_layout(int w_mm, int h_mm)
 		CHECK_EQ(row_w[r], m.w_px); /* raderna täcker hela bredden utan glapp */
 	double unit = (double)w_mm / PK_KBD_COLS;
 	CHECK(unit >= 8.0 && unit <= 10.0);
-	/* Hemmet: textraden överst, appens ruta mellan den och tangentbordet. */
+	/* Hemmet: textraden överst, rutnätet mellan den och tangentbordet: rutor minst 12 mm,
+	 * minst 2 mm mellan dem, namnet under rutan, inget utanför ytan eller över något annat. */
 	struct pk_rect area = pk_ui_app_area(&ui);
-	CHECK_EQ(ui.home.line.y, 0);
-	CHECK(pk_rect_contains(area, ui.home.tile[0]));
-	CHECK(!overlaps(ui.home.tile[0], ui.home.line));
-	CHECK(!overlaps(ui.home.tile[0], k->rect));
-	CHECK(!overlaps(ui.home.line, k->rect));
+	struct pk_home *h = &ui.home;
+	CHECK_EQ(h->line.y, 0);
+	CHECK(!overlaps(h->line, k->rect));
 	CHECK(area.h > 0);
+	CHECK(h->ntiles >= 1);
+	CHECK(h->close.w >= pk_mm_to_px_x(&m, 8) && pk_rect_contains(h->line, h->close));
+	CHECK_EQ(h->close.x + h->close.w, m.w_px);
+	int min_px = pk_mm_to_px_x(&m, 12), gap_px = pk_mm_to_px_x(&m, 2);
+	for (int i = 0; i < h->ntiles; i++) {
+		struct pk_rect t = h->tile[i].r, l = h->tile[i].label;
+		CHECK(t.w >= min_px && t.h >= pk_mm_to_px_y(&m, 12));
+		CHECK(pk_rect_contains(area, t) && pk_rect_contains(area, l));
+		CHECK_EQ(l.y, t.y + t.h); /* namnet direkt under */
+		CHECK(l.x <= t.x && l.x + l.w >= t.x + t.w);
+		for (int j = 0; j < i; j++) {
+			struct pk_rect u = h->tile[j].r;
+			CHECK(!overlaps(l, h->tile[j].label));
+			/* Mellanrum: grannar i samma rad, eller raden ovanför med sitt namn. */
+			if (u.y == t.y)
+				CHECK(t.x - (u.x + u.w) >= gap_px);
+			else
+				CHECK(t.y - (h->tile[j].label.y + h->tile[j].label.h) >= pk_mm_to_px_y(&m, 2));
+		}
+	}
+	/* Det som inte ryms: en rad till får inte plats ovanför tangentbordet. */
+	struct pk_rect last = h->tile[h->ntiles - 1].label;
+	CHECK(last.y + last.h + pk_mm_to_px_y(&m, 2 + 16 + 5) > k->rect.y);
+	printf("hem %dx%d mm: %d rutor\n", w_mm, h_mm, h->ntiles);
 	pk_ui_finish(&ui);
 	pk_comp_finish(&c);
 }
@@ -393,10 +419,41 @@ static void test_typing(void)
 
 	/* Appens ruta. */
 	pk_home_set_on_app(&r.ui.home, on_app, NULL);
-	struct pk_rect t = r.ui.home.tile[0];
+	struct pk_rect t = r.ui.home.tile[0].r;
 	struct pk_touch_event ev = { PK_TOUCH_DOWN, 2, t.x + 2, t.y + 2, 0 };
+	CHECK(!pk_ui_touch(&r.ui, &ev)); /* tom ruta: ingen app */
+	CHECK_EQ(app_hits, 0);
+	pk_home_set_tile(&r.ui.home, 0, "Terminal", PK_HOME_TILE_COLOR);
+	pk_home_set_tile(&r.ui.home, 1, "Ett mycket långt appnamn", 0x3366cc);
 	CHECK(pk_ui_touch(&r.ui, &ev));
 	CHECK_EQ(app_hits, 1);
+	/* Namnet under rutan träffar också; ruta 1 ger index 1. */
+	struct pk_rect l1 = r.ui.home.tile[1].label;
+	ev.y = l1.y + l1.h / 2;
+	ev.x = r.ui.home.tile[1].r.x + 2;
+	CHECK(pk_ui_touch(&r.ui, &ev));
+	CHECK_EQ(app_hits, 3);
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 2, t.x + 2, t.y + 2, 0 };
+	app_hits = 1;
+	/* Kör-markeringen ritar i rutans hörn. */
+	frame(&r);
+	struct pk_rect t1 = r.ui.home.tile[1].r;
+	int mx = t1.x + t1.w - pk_mm_to_px_x(&r.m, 2.5), my = t1.y + pk_mm_to_px_y(&r.m, 2.5);
+	uint32_t before = *pk_fb_at(pk_display_front(r.d), mx, my);
+	CHECK_EQ(before, 0x3366cc);
+	pk_home_set_tile_state(&r.ui.home, 1, true, false, false);
+	frame(&r);
+	CHECK(*pk_fb_at(pk_display_front(r.d), mx, my) != before);
+	pk_home_set_tile_state(&r.ui.home, 1, false, false, false);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), mx, my), before);
+	/* Stänger: rutan grå. */
+	pk_home_set_tile_state(&r.ui.home, 1, true, false, true);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t1.x + 1, t1.y + 1), 0x909090);
+	pk_home_set_tile_state(&r.ui.home, 1, false, false, false);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t1.x + 1, t1.y + 1), 0x3366cc);
 	ev.type = PK_TOUCH_UP;
 	CHECK(!pk_ui_touch(&r.ui, &ev));
 	/* Mellan rutan och tangentbordet: ingen tar trycket. */
@@ -560,8 +617,103 @@ static void test_timelog(void)
 	rig_close(&r);
 }
 
+/* Applistan: giltiga rader, kommentarer, felrader (en rad på stderr var), samma namn ersätts. */
+static void test_applist(void)
+{
+	struct pk_applist l = { .n = 0 };
+	char *errbuf = NULL;
+	size_t errlen = 0;
+	FILE *err = open_memstream(&errbuf, &errlen);
+	const char *text = "# kommentar\n"
+			   "\n"
+			   "Terminal|foot\n"
+			   "  Webb | epiphany --new-window |#3366cc \r\n"
+			   "utan streck\n"
+			   "|tomt namn\n"
+			   "Tom|  \n"
+			   "Färg|x|blå\n"
+			   "Färg2|x|#12345\n"
+			   "Kort|a|b|#123456\n"
+			   "Sist|sist";
+	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 3);
+	fclose(err);
+	CHECK_EQ(l.n, 3);
+	CHECK(!strcmp(l.a[0].name, "Terminal") && !strcmp(l.a[0].cmd, "foot") && !l.a[0].has_color);
+	CHECK(!strcmp(l.a[1].name, "Webb") && !strcmp(l.a[1].cmd, "epiphany --new-window"));
+	CHECK(l.a[1].has_color);
+	CHECK_EQ(l.a[1].color, 0x3366cc);
+	CHECK(!strcmp(l.a[2].name, "Sist") && !strcmp(l.a[2].cmd, "sist"));
+	int lines = 0;
+	for (size_t i = 0; i < errlen; i++)
+		lines += errbuf[i] == '\n';
+	CHECK_EQ(lines, 6);
+	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
+	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
+	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
+	CHECK(strstr(errbuf, "test.conf:8: färgen"));
+	CHECK(strstr(errbuf, "test.conf:9: färgen"));
+	CHECK(strstr(errbuf, "test.conf:10: färgen"));
+	free(errbuf);
+
+	/* Användarens fil efter systemets: samma namn ersätts på sin plats, nya sist. */
+	CHECK_EQ(pk_applist_parse(&l, "Webb|firefox\nNy|ny|#ffffff\n", "user.conf", NULL), 2);
+	CHECK_EQ(l.n, 4);
+	CHECK(!strcmp(l.a[1].name, "Webb") && !strcmp(l.a[1].cmd, "firefox") && !l.a[1].has_color);
+	CHECK(!strcmp(l.a[3].name, "Ny"));
+
+	/* För långa fält, och en full lista. */
+	char longline[400];
+	memset(longline, 'x', sizeof(longline));
+	longline[0] = 'A';
+	longline[1] = '|';
+	longline[sizeof(longline) - 1] = 0;
+	l.n = 0;
+	CHECK_EQ(pk_applist_parse(&l, longline, "lång", NULL), 0);
+	for (int i = 0; i < PK_APPLIST_MAX + 3; i++) {
+		char line[32];
+		snprintf(line, sizeof(line), "App%d|cmd", i);
+		pk_applist_parse(&l, line, "full", NULL);
+	}
+	CHECK_EQ(l.n, PK_APPLIST_MAX);
+
+	/* Saknad fil; --app som en lista med en rad; standardlistan. */
+	CHECK_EQ(pk_applist_load(&l, "/finns/inte/apps.conf", NULL), -1);
+	CHECK_EQ(pk_applist_single(&l, "/usr/bin/foot -e htop", NULL), 0);
+	CHECK_EQ(l.n, 1);
+	CHECK(!strcmp(l.a[0].name, "foot") && !strcmp(l.a[0].cmd, "/usr/bin/foot -e htop"));
+	/* För långt --app och för stor fil: avvisas med en rad, inte kapade. */
+	char longcmd[PK_APP_CMD_MAX + 10];
+	memset(longcmd, 'x', sizeof(longcmd) - 1);
+	longcmd[sizeof(longcmd) - 1] = 0;
+	errbuf = NULL;
+	err = open_memstream(&errbuf, &errlen);
+	CHECK_EQ(pk_applist_single(&l, longcmd, err), -1);
+	CHECK_EQ(l.n, 0);
+	char path[256];
+	snprintf(path, sizeof(path), "%s/apps-stor.conf", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+	FILE *big = fopen(path, "w");
+	CHECK(big != NULL);
+	if (big) {
+		for (int i = 0; ftell(big) <= PK_APPLIST_FILE_MAX; i++)
+			fprintf(big, "App%d|cmd\n", i);
+		fclose(big);
+		CHECK_EQ(pk_applist_load(&l, path, err), -1);
+		CHECK_EQ(errno, EFBIG);
+		CHECK_EQ(l.n, 0);
+		unlink(path);
+	}
+	fclose(err);
+	CHECK(strstr(errbuf, "--app: kommandot är längre än 255 byte"));
+	CHECK(strstr(errbuf, "större än 65536 byte"));
+	free(errbuf);
+	pk_applist_default(&l);
+	CHECK_EQ(l.n, 1);
+	CHECK(!strcmp(l.a[0].name, "Terminal") && !strcmp(l.a[0].cmd, "foot"));
+}
+
 int main(void)
 {
+	test_applist();
 	test_zones();
 	test_font();
 	test_layout();

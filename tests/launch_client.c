@@ -1,8 +1,14 @@
 /*
- * Appen som test_wl startar via app-rutan (pk_app_set_command). Skriver det den ärvde till
- * argv[1] (uid, öppna fd:er, signalmask, WAYLAND_SOCKET, XDG_RUNTIME_DIR), ansluter via
- * WAYLAND_SOCKET, visar ett enfärgat fönster i den storlek configure säger och avslutar vid
- * första tangenttryck.
+ * Appen som test_wl startar via app-rutorna. Skriver det den ärvde till RAPPORT (uid, öppna
+ * fd:er, signalmask, WAYLAND_SOCKET, XDG_RUNTIME_DIR), ansluter via WAYLAND_SOCKET och visar ett
+ * enfärgat fönster i den storlek configure säger; ritar om vid varje configure. Lägger sedan
+ * till en rad i RAPPORT per händelse: enter, leave, key, close.
+ *
+ *   launch_client [-c RRGGBB] [-i] [-t] [-e] [RAPPORT]
+ *   -c  färgen (2468ac)
+ *   -i  strunta i close och tangenter (annars avslutar båda)
+ *   -t  strunta i SIGTERM
+ *   -e  vid tangent: ett protokollfel (klienten kopplas bort) och sedan vänta, levande
  */
 #include <dirent.h>
 #include <signal.h>
@@ -16,21 +22,31 @@
 
 #include "xdg-shell-client-protocol.h"
 
-#define COLOR 0xff2468ac
-
 static struct wl_compositor *comp;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wm;
 static struct wl_seat *seat;
-static int cfg_w, cfg_h, configured, quit;
+static struct wl_surface *surf;
+static struct wl_buffer *buf;
+static struct xdg_surface *xs;
+static struct wl_display *dpy;
+static int cfg_w, cfg_h, configured, quit, ignore, fail;
+static uint32_t color = 0xff2468ac;
+static FILE *rep;
 
 static void nop() {}
 
-static void report(const char *path)
+static void event(const char *what)
 {
-	FILE *f = fopen(path, "w");
-	if (!f)
-		exit(2);
+	if (rep) {
+		fprintf(rep, "%s\n", what);
+		fflush(rep);
+	}
+}
+
+static void report(void)
+{
+	FILE *f = rep;
 	fprintf(f, "uid=%u\n", (unsigned)getuid());
 	fprintf(f, "fds=");
 	DIR *d = opendir("/proc/self/fd");
@@ -51,13 +67,23 @@ static void report(const char *path)
 	fprintf(f, "blocked=%d\n", blocked);
 	fprintf(f, "wayland_socket=%s\n", getenv("WAYLAND_SOCKET") ? getenv("WAYLAND_SOCKET") : "");
 	fprintf(f, "xdg_runtime_dir=%s\n", getenv("XDG_RUNTIME_DIR") ? getenv("XDG_RUNTIME_DIR") : "");
-	fclose(f);
+	fflush(f);
 }
 
 static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t key, uint32_t state)
 {
 	(void)d, (void)k, (void)serial, (void)time, (void)key;
-	if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
+	if (state != WL_KEYBOARD_KEY_STATE_PRESSED)
+		return;
+	event("key");
+	if (fail) {
+		/* Som en GL-app vars buffert servern inte tar: bortkopplad, men processen lever. */
+		xdg_surface_destroy(xs);
+		wl_display_flush(dpy);
+		for (;;)
+			pause();
+	}
+	if (!ignore)
 		quit = 1;
 }
 
@@ -67,8 +93,20 @@ static void keymap(void *d, struct wl_keyboard *k, uint32_t format, int32_t fd, 
 	close(fd);
 }
 
+static void enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys)
+{
+	(void)d, (void)k, (void)serial, (void)s, (void)keys;
+	event("enter");
+}
+
+static void leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s)
+{
+	(void)d, (void)k, (void)serial, (void)s;
+	event("leave");
+}
+
 static const struct wl_keyboard_listener kbd_l = {
-	.keymap = keymap, .enter = nop, .leave = nop, .key = key, .modifiers = nop, .repeat_info = nop,
+	.keymap = keymap, .enter = enter, .leave = leave, .key = key, .modifiers = nop, .repeat_info = nop,
 };
 
 static void caps(void *d, struct wl_seat *s, uint32_t c)
@@ -88,11 +126,21 @@ static void ping(void *d, struct xdg_wm_base *w, uint32_t serial)
 
 static const struct xdg_wm_base_listener wm_l = { .ping = ping };
 
+/* Hela bilden igen (samma buffert), som en riktig klient gör efter configure. */
+static void redraw(void)
+{
+	wl_surface_attach(surf, buf, 0, 0);
+	wl_surface_damage_buffer(surf, 0, 0, INT32_MAX, INT32_MAX);
+	wl_surface_commit(surf);
+}
+
 static void xsurf_cfg(void *d, struct xdg_surface *x, uint32_t serial)
 {
 	(void)d;
 	xdg_surface_ack_configure(x, serial);
 	configured = 1;
+	if (buf)
+		redraw();
 }
 
 static const struct xdg_surface_listener xsurf_l = { .configure = xsurf_cfg };
@@ -104,8 +152,16 @@ static void top_cfg(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struc
 	cfg_h = h;
 }
 
+static void top_close(void *d, struct xdg_toplevel *t)
+{
+	(void)d, (void)t;
+	event("close");
+	if (!ignore)
+		quit = 1;
+}
+
 static const struct xdg_toplevel_listener top_l = {
-	.configure = top_cfg, .close = nop, .configure_bounds = nop, .wm_capabilities = nop,
+	.configure = top_cfg, .close = top_close, .configure_bounds = nop, .wm_capabilities = nop,
 };
 
 static void global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t v)
@@ -128,17 +184,30 @@ static const struct wl_registry_listener reg_l = { .global = global, .global_rem
 
 int main(int argc, char **argv)
 {
-	if (argc > 1)
-		report(argv[1]);
-	struct wl_display *dpy = wl_display_connect(NULL); /* WAYLAND_SOCKET */
+	for (int o; (o = getopt(argc, argv, "c:ite")) != -1;) {
+		switch (o) {
+		case 'c': color = 0xff000000 | (uint32_t)strtoul(optarg, NULL, 16); break;
+		case 'i': ignore = 1; break;
+		case 't': signal(SIGTERM, SIG_IGN); break;
+		case 'e': fail = 1; break;
+		default: return 2;
+		}
+	}
+	if (optind < argc) {
+		rep = fopen(argv[optind], "w");
+		if (!rep)
+			return 2;
+		report();
+	}
+	dpy = wl_display_connect(NULL); /* WAYLAND_SOCKET */
 	if (!dpy)
 		return 3;
 	wl_registry_add_listener(wl_display_get_registry(dpy), &reg_l, NULL);
 	wl_display_roundtrip(dpy);
 	if (!comp || !shm || !wm)
 		return 4;
-	struct wl_surface *surf = wl_compositor_create_surface(comp);
-	struct xdg_surface *xs = xdg_wm_base_get_xdg_surface(wm, surf);
+	surf = wl_compositor_create_surface(comp);
+	xs = xdg_wm_base_get_xdg_surface(wm, surf);
 	xdg_surface_add_listener(xs, &xsurf_l, NULL);
 	xdg_toplevel_add_listener(xdg_surface_get_toplevel(xs), &top_l, NULL);
 	wl_surface_commit(surf);
@@ -150,11 +219,10 @@ int main(int argc, char **argv)
 		return 5;
 	uint32_t *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	for (int i = 0; i < w * h; i++)
-		px[i] = COLOR;
+		px[i] = color;
 	struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
-	wl_surface_attach(surf, wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_XRGB8888), 0, 0);
-	wl_surface_damage_buffer(surf, 0, 0, w, h);
-	wl_surface_commit(surf);
+	buf = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_XRGB8888);
+	redraw();
 	while (!quit && wl_display_dispatch(dpy) >= 0)
 		;
 	wl_display_disconnect(dpy);

@@ -24,6 +24,8 @@ struct tc_state {
 	int deco_mode; /* senaste zxdg_toplevel_decoration_v1.configure, 0 = ingen */
 	int configures;
 	int cfg_w, cfg_h;
+	bool activated; /* senaste toplevel-configure hade ACTIVATED */
+	int closes;     /* xdg_toplevel.close */
 	int frames_done;
 	int releases;
 	int out_w_mm, out_h_mm, mode_w, mode_h;
@@ -64,6 +66,8 @@ void tc_select(struct tc *c, int win);
 void tc_make_toplevel(struct tc *c);
 /* Ny shm-buffert w x h fylld med argb; damage (x, y, dw, dh), frame-callback, commit. */
 void tc_draw(struct tc *c, int w, int h, uint32_t argb, int x, int y, int dw, int dh);
+/* Samma buffert som senaste tc_draw igen (den får inte ha släppts), commit. */
+void tc_recommit(struct tc *c);
 /* frame-callback och commit utan ny buffert. */
 void tc_frame_commit(struct tc *c);
 /* frame-callback utan commit. */

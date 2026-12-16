@@ -4,7 +4,8 @@ Ett minimalt pekskal för gamla phablets. Först ut är Lamina T701BR: Atom Z373
 i915, en 800x1280-panel och Goodix-pekskärm.
 
 Skalet är en enda process i C. Den tar skärmen själv via KMS och läser pekskärmen via evdev,
-ritar i CPU och har en minimal Wayland-server för en app i taget. Målet: en bokstav syns i
+ritar i CPU och har en minimal Wayland-server för apparna: flera kan köra samtidigt, en visas åt
+gången. Målet: en bokstav syns i
 bildrutan direkt efter trycket, och skalet ryms under 40 MB.
 
 Uppmätt på plattan (2026-12-16):
@@ -29,7 +30,20 @@ Kräver libdrm, freetype2 och libwayland-server (dev-paketen) samt wayland-scann
 Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root:
 
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
-              [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
+              [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
 
-App-rutan startar `--app` som `--app-user` via `WAYLAND_SOCKET`. Raden överst blir en
-Hem-knapp när appen visas.
+Hemmet visar en ruta per app (så många som ryms mellan textraden och tangentbordet). Listan
+läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal/apps.conf` (samma
+namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
+rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
+
+    # Namn|kommando[|#rrggbb]
+    Terminal|foot
+    Webb|epiphany|#3366cc
+
+Felaktiga rader hoppas över med en rad på stderr. Ett tryck på rutan startar appen som
+`--app-user` via `WAYLAND_SOCKET`, eller visar den om den redan kör (rutan har då en liten
+markering). Medan en app visas är raden överst `< Hem`, appens namn och `×`, som stänger appen:
+`xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till SIGKILL. Dolda appar får inga bilder
+kopierade och frame-callbacks en gång per sekund. En klient som ansluter via socketen blir en
+egen app, 'okänd'.

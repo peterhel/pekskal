@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <getopt.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include <sys/timerfd.h>
 #include <unistd.h>
 
+#include "applist.h"
 #include "display.h"
 #include "loop.h"
 #include "mm.h"
@@ -157,8 +159,41 @@ static void usage(void)
 	fprintf(stderr, "användning: pekskal [--card /dev/dri/card1] [--input /dev/input/event0]\n"
 			"                [--mm BREDDxHÖJD] [--log FIL] [--font TTF] [--socket NAMN]\n"
 			"                [--repaint-ms MS (6, 0 = måla direkt)]\n"
-			"                [--app KOMMANDO (foot, \"\" = ingen)] [--app-user ANVÄNDARE (phablet)]\n"
+			"                [--apps FIL] [--app KOMMANDO (\"\" = ingen)] [--app-user ANVÄNDARE (phablet)]\n"
 			"                [--swap-xy] [--invert-x] [--invert-y]\n");
+}
+
+/*
+ * Applistan: --apps FIL vinner, sedan --app (en rad), annars /etc/pekskal/apps.conf följd av
+ * appanvändarens ~/.config/pekskal/apps.conf. Ingen lista alls: 'Terminal|foot'.
+ */
+static void load_apps(struct pk_applist *l, const char *apps, const char *app_cmd, const char *app_user)
+{
+	l->n = 0;
+	if (apps) {
+		if (pk_applist_load(l, apps, stderr) >= 0)
+			return;
+		if (errno == ENOENT)
+			fprintf(stderr, "pekskal: %s: %s\n", apps, strerror(errno));
+	} else if (app_cmd) {
+		if (*app_cmd)
+			pk_applist_single(l, app_cmd, stderr);
+		return;
+	} else {
+		int found = pk_applist_load(l, PK_APPLIST_SYSTEM, stderr) >= 0;
+		/* Som root är det appanvändarens hem; annars vårt eget. */
+		const char *home = geteuid() == 0 ? NULL : getenv("HOME");
+		struct passwd *pw = geteuid() == 0 ? getpwnam(app_user) : NULL;
+		if (pw)
+			home = pw->pw_dir;
+		char path[512];
+		if (home && snprintf(path, sizeof(path), "%s/%s", home, PK_APPLIST_USER) < (int)sizeof(path))
+			found |= pk_applist_load(l, path, stderr) >= 0;
+		if (found)
+			return;
+	}
+	fprintf(stderr, "pekskal: ingen applista, en ruta Terminal|foot\n");
+	pk_applist_default(l);
 }
 
 int main(int argc, char **argv)
@@ -167,7 +202,7 @@ int main(int argc, char **argv)
 	const char *font = PK_DEFAULT_FONT;
 	const char *socket = NULL;
 	int repaint_ms = PK_REPAINT_DEFAULT_MS;
-	const char *app_cmd = PK_APP_DEFAULT_CMD, *app_user = PK_APP_DEFAULT_USER;
+	const char *app_cmd = NULL, *apps = NULL, *app_user = PK_APP_DEFAULT_USER;
 	int flag_w_mm = 0, flag_h_mm = 0;
 	unsigned touch_flags = 0;
 	static const struct option opts[] = {
@@ -179,6 +214,7 @@ int main(int argc, char **argv)
 		{ "socket", required_argument, NULL, 'w' },
 		{ "repaint-ms", required_argument, NULL, 'r' },
 		{ "app", required_argument, NULL, 'a' },
+		{ "apps", required_argument, NULL, 'A' },
 		{ "app-user", required_argument, NULL, 'u' },
 		{ "swap-xy", no_argument, NULL, 's' },
 		{ "invert-x", no_argument, NULL, 'x' },
@@ -194,6 +230,7 @@ int main(int argc, char **argv)
 		case 'f': font = optarg; break;
 		case 'w': socket = optarg; break;
 		case 'a': app_cmd = optarg; break;
+		case 'A': apps = optarg; break;
 		case 'u': app_user = optarg; break;
 		case 'r':
 			if (sscanf(optarg, "%d", &repaint_ms) != 1 || repaint_ms < 0 || repaint_ms > 16) {
@@ -291,8 +328,10 @@ int main(int argc, char **argv)
 		fprintf(stderr, "pekskal: WAYLAND_DISPLAY=%s\n", pk_wl_socket(s.wl));
 	if (pk_app_init(&s.app, &s.ui, s.wl, &s.log))
 		goto out;
-	if (pk_app_set_command(&s.app, app_cmd, app_user))
-		fprintf(stderr, "pekskal: app-rutan startar ingen app\n");
+	static struct pk_applist apps_list;
+	load_apps(&apps_list, apps, app_cmd, app_user);
+	if (pk_app_set_apps(&s.app, &apps_list, app_user))
+		fprintf(stderr, "pekskal: app-rutorna startar inga appar\n");
 
 	pk_loop_init(&s.loop);
 	pk_loop_set_prepare(&s.loop, prepare, &s);

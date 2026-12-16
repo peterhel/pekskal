@@ -1,23 +1,71 @@
 #include "wl_app.h"
 
+#include <signal.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <wayland-server-core.h>
 
-void pk_app_show(struct pk_app *a, bool show)
+#define UNKNOWN_COLOR 0xa0a0a0
+
+static int index_of(struct pk_app *a, struct pk_app_entry *e)
 {
-	a->shown = show;
-	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, show);
-	pk_home_set_app_shown(&a->ui->home, show);
+	return (int)(e - a->e);
+}
+
+static struct pk_app_entry *by_client(struct pk_app *a, struct wl_client *c)
+{
+	for (int i = 0; c && i < PK_APP_MAX; i++)
+		if (a->e[i].used && a->e[i].client == c)
+			return &a->e[i];
+	return NULL;
+}
+
+static struct pk_app_entry *by_pid(struct pk_app *a, pid_t pid)
+{
+	for (int i = 0; pid > 0 && i < PK_APP_MAX; i++)
+		if (a->e[i].used && a->e[i].pid == pid)
+			return &a->e[i];
+	return NULL;
+}
+
+/* Rutans markeringar: kör (process eller klient), startar. */
+static void update_tile(struct pk_app_entry *e)
+{
+	struct pk_app *a = e->a;
+	pk_home_set_tile_state(&a->ui->home, index_of(a, e), e->pid > 0 || e->client, e->launching, e->closing);
+}
+
+static void stop_closing(struct pk_app_entry *e)
+{
+	e->closing = 0;
+	if (e->close_timer)
+		wl_event_source_timer_update(e->close_timer, 0);
+	update_tile(e);
+}
+
+void pk_app_show(struct pk_app *a, int i)
+{
+	struct pk_app_entry *e = i >= 0 && i < PK_APP_MAX && a->e[i].used && a->e[i].client ? &a->e[i] : NULL;
+	if (e && e->closing) {
+		/* Visas den igen (en 'spara ändringar?'-dialog, eller ett tryck på rutan) ska den inte
+		 * dödas medan den syns. */
+		fprintf(stderr, "pekskal: %s visas igen, stängs inte\n", e->name);
+		stop_closing(e);
+	}
+	a->cur = e ? i : -1;
+	pk_wl_show(a->wl, e ? e->client : NULL);
+	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, e != NULL);
+	pk_home_set_app_shown(&a->ui->home, e ? e->name : NULL);
 }
 
 static void on_key(void *data, const char *utf8, uint32_t keysym)
 {
 	struct pk_app *a = data;
-	if (a->shown && pk_wl_mapped(a->wl)) {
+	if (a->cur >= 0 && pk_wl_mapped(a->wl)) {
 		/* Tangentbordets keysyms är xkb:s, samma som i klientens karta. */
 		if (!pk_wl_send_keysym(a->wl, keysym))
 			a->key_sent = true;
@@ -26,98 +74,274 @@ static void on_key(void *data, const char *utf8, uint32_t keysym)
 	pk_home_type(&a->ui->home, utf8, keysym);
 }
 
-static void set_launching(struct pk_app *a, bool on)
+static void set_launching(struct pk_app_entry *e, bool on)
 {
-	a->launching = on;
-	pk_home_set_busy(&a->ui->home, on);
-	if (a->launch_timer)
-		wl_event_source_timer_update(a->launch_timer, on ? a->launch_ms : 0);
+	e->launching = on;
+	if (e->launch_timer)
+		wl_event_source_timer_update(e->launch_timer, on ? e->a->launch_ms : 0);
+	update_tile(e);
 }
 
 static int on_launch_timeout(void *data)
 {
-	struct pk_app *a = data;
-	if (a->launching) {
-		fprintf(stderr, "pekskal: appen har inte visat något på %.1f s\n", a->launch_ms / 1000.0);
-		set_launching(a, false);
+	struct pk_app_entry *e = data;
+	if (e->launching) {
+		fprintf(stderr, "pekskal: %s har inte visat något på %.1f s\n", e->name, e->a->launch_ms / 1000.0);
+		set_launching(e, false);
 	}
 	return 0;
 }
 
-static void launch(struct pk_app *a)
+/* close fick inte appen att gå (eller den har inget fönster att få close på): SIGTERM till
+ * processgruppen, sedan SIGKILL. En klient utan process (via socketen) kopplas bara bort. */
+static int on_close_timeout(void *data)
 {
+	struct pk_app_entry *e = data;
+	struct pk_app *a = e->a;
+	if (!e->closing || (!e->client && !e->pid)) {
+		stop_closing(e);
+		return 0;
+	}
+	if (e->closing == 1 && e->pid) {
+		fprintf(stderr, "pekskal: %s (pid %d) har inte stängt, SIGTERM\n", e->name, (int)e->pid);
+		kill(-e->pid, SIGTERM);
+		e->closing = 2;
+		wl_event_source_timer_update(e->close_timer, a->term_ms);
+	} else if (e->pid) {
+		fprintf(stderr, "pekskal: %s (pid %d) lever efter SIGTERM, SIGKILL\n", e->name, (int)e->pid);
+		kill(-e->pid, SIGKILL);
+		stop_closing(e);
+	} else {
+		fprintf(stderr, "pekskal: %s har inte stängt, kopplas bort\n", e->name);
+		stop_closing(e);
+		wl_client_destroy(e->client); /* client_cb rensar posten */
+	}
+	return 0;
+}
+
+void pk_app_close(struct pk_app *a, int i)
+{
+	if (i < 0 || i >= PK_APP_MAX || !a->e[i].used)
+		return;
+	struct pk_app_entry *e = &a->e[i];
+	if (a->cur == i)
+		pk_app_show(a, -1);
+	if ((!e->client && !e->pid) || e->closing)
+		return;
+	if (!e->close_timer)
+		e->close_timer = pk_wl_add_timer(a->wl, on_close_timeout, e);
+	e->closing = 1;
+	update_tile(e);
+	/* Inget fönster som kan få close (klienten borta men processen lever, eller inget
+	 * mappat): direkt till signalerna. */
+	if (!e->client || !pk_wl_close(a->wl, e->client)) {
+		fprintf(stderr, "pekskal: stänger %s, som inte har något fönster\n", e->name);
+		on_close_timeout(e);
+		return;
+	}
+	fprintf(stderr, "pekskal: stänger %s\n", e->name);
+	if (e->close_timer)
+		wl_event_source_timer_update(e->close_timer, a->close_ms);
+}
+
+static void launch(struct pk_app_entry *e)
+{
+	struct pk_app *a = e->a;
 	int sv[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv)) {
 		perror("pekskal: socketpair");
 		return;
 	}
-	if (!pk_wl_add_client_fd(a->wl, sv[0])) {
+	a->adding = e; /* on_client: klienten är den här appens, inte en okänd */
+	struct wl_client *c = pk_wl_add_client_fd(a->wl, sv[0]);
+	a->adding = NULL;
+	if (!c) {
 		close(sv[1]);
 		return;
 	}
-	pid_t pid = pk_launch(a->cmd, &a->user, sv[1]);
+	e->client = c;
+	pid_t pid = pk_launch(e->cmd, &a->user, sv[1]);
 	close(sv[1]); /* barnet har sin kopia; dör det får servern HUP och släpper klienten */
 	if (pid < 0)
 		return;
-	a->pid = pid;
-	fprintf(stderr, "pekskal: startade appen '%s' (pid %d)\n", a->cmd, (int)pid);
-	set_launching(a, true);
+	e->pid = pid;
+	fprintf(stderr, "pekskal: startade %s: '%s' (pid %d)\n", e->name, e->cmd, (int)pid);
+	if (!e->launch_timer)
+		e->launch_timer = pk_wl_add_timer(a->wl, on_launch_timeout, e);
+	set_launching(e, true);
+	/* Visad från början (fast appytan är dold tills den mappar), så att första bilden kopieras. */
+	pk_wl_show(a->wl, c);
 }
 
 static void on_app(void *data, int app)
 {
 	struct pk_app *a = data;
-	if (app == PK_HOME_HOME)
-		pk_app_show(a, false);
-	else if (pk_wl_mapped(a->wl))
-		pk_app_show(a, true);
-	else if (a->cmd && !a->pid && !pk_wl_has_client(a->wl))
-		launch(a);
+	if (app == PK_HOME_HOME) {
+		pk_app_show(a, -1);
+		return;
+	}
+	if (app == PK_HOME_CLOSE) {
+		pk_app_close(a, a->cur);
+		return;
+	}
+	if (app < 0 || app >= PK_APP_MAX || !a->e[app].used)
+		return;
+	struct pk_app_entry *e = &a->e[app];
+	if (e->client && pk_wl_client_mapped(a->wl, e->client))
+		pk_app_show(a, app);
+	else if (e->launching || e->closing)
+		return; /* rutan är markerad: vänta */
+	else if (e->client || e->pid)
+		pk_app_close(a, app); /* kör men går inte att visa: stäng, sedan kan den startas igen */
+	else if (e->cmd[0] && a->can_launch)
+		launch(e);
 }
 
-static void on_map(void *data, bool mapped)
+static void on_map(void *data, struct wl_client *c, bool mapped)
 {
 	struct pk_app *a = data;
-	if (mapped && a->launching)
-		set_launching(a, false);
-	pk_app_show(a, mapped);
+	struct pk_app_entry *e = by_client(a, c);
+	if (!e)
+		return;
+	int i = index_of(a, e);
+	if (mapped) {
+		if (e->launching)
+			set_launching(e, false);
+		/* Startad eller ny klient som ingen annan app har tagit platsen från: visa den. */
+		if (a->cur < 0 && pk_wl_shown(a->wl) == c)
+			pk_app_show(a, i);
+	} else if (a->cur == i) {
+		pk_app_show(a, -1);
+	}
+	update_tile(e);
+}
+
+static void clear_entry(struct pk_app_entry *e)
+{
+	struct pk_app *a = e->a;
+	struct wl_event_source *lt = e->launch_timer, *ct = e->close_timer;
+	if (lt)
+		wl_event_source_timer_update(lt, 0);
+	if (ct)
+		wl_event_source_timer_update(ct, 0);
+	*e = (struct pk_app_entry){ .a = a, .launch_timer = lt, .close_timer = ct };
+	pk_home_set_tile(&a->ui->home, index_of(a, e), NULL, 0);
+}
+
+/* En klient som skalet inte startat blir en egen app (visas om inget annat visas); en klient som går släpps. */
+static void on_client(void *data, struct wl_client *c, bool connected)
+{
+	struct pk_app *a = data;
+	if (connected && a->adding) {
+		a->adding->client = c;
+		return;
+	}
+	if (connected) {
+		/* Bara poster med en ruta: utan ruta vore appen onåbar efter Hem. */
+		struct pk_app_entry *e = NULL;
+		for (int i = 0; i < a->ui->home.ntiles && !e; i++)
+			if (!a->e[i].used)
+				e = &a->e[i];
+		if (!e) {
+			fprintf(stderr, "pekskal: ingen ledig ruta för en app till; klienten kopplas bort\n");
+			wl_client_post_implementation_error(c, "pekskal: ingen ledig ruta på hemmet");
+			return;
+		}
+		e->used = e->unknown = true;
+		snprintf(e->name, sizeof(e->name), "%s", PK_APP_UNKNOWN_NAME);
+		e->color = UNKNOWN_COLOR;
+		e->client = c;
+		pk_home_set_tile(&a->ui->home, index_of(a, e), e->name, e->color);
+		update_tile(e);
+		if (a->cur < 0 && !pk_wl_shown(a->wl))
+			pk_wl_show(a->wl, c);
+		return;
+	}
+	struct pk_app_entry *e = by_client(a, c);
+	if (!e)
+		return;
+	e->client = NULL;
+	if (a->cur == index_of(a, e))
+		pk_app_show(a, -1);
+	if (e->unknown) {
+		clear_entry(e);
+		return;
+	}
+	if (e->closing && !e->pid)
+		stop_closing(e);
+	update_tile(e);
+}
+
+int pk_app_set_apps(struct pk_app *a, const struct pk_applist *l, const char *user)
+{
+	struct pk_home *h = &a->ui->home;
+	pk_app_show(a, -1);
+	for (int i = 0; i < PK_APP_MAX; i++)
+		clear_entry(&a->e[i]);
+	int n = l->n < h->ntiles ? l->n : h->ntiles;
+	for (int i = 0; i < n; i++) {
+		struct pk_app_entry *e = &a->e[i];
+		const struct pk_app_def *d = &l->a[i];
+		e->used = true;
+		snprintf(e->name, sizeof(e->name), "%s", d->name);
+		snprintf(e->cmd, sizeof(e->cmd), "%s", d->cmd);
+		e->color = d->has_color ? d->color : PK_HOME_TILE_COLOR;
+		pk_home_set_tile(h, i, e->name, e->color);
+	}
+	if (l->n > n) {
+		fprintf(stderr, "pekskal: %d av %d appar får inte plats på hemmet:", l->n - n, l->n);
+		for (int i = n; i < l->n; i++)
+			fprintf(stderr, " %s%s", l->a[i].name, i + 1 < l->n ? "," : "\n");
+	}
+	a->can_launch = n > 0 && pk_launch_user(&a->user, user) == 0;
+	return n > 0 && !a->can_launch ? -1 : 0;
 }
 
 int pk_app_set_command(struct pk_app *a, const char *cmd, const char *user)
 {
-	a->cmd = NULL;
-	if (!cmd || !*cmd)
-		return 0;
-	if (pk_launch_user(&a->user, user))
-		return -1;
-	a->cmd = cmd;
-	if (!a->launch_timer)
-		a->launch_timer = pk_wl_add_timer(a->wl, on_launch_timeout, a);
-	return 0;
+	struct pk_applist l = { .n = 0 };
+	if (cmd && *cmd)
+		pk_applist_single(&l, cmd, stderr);
+	return pk_app_set_apps(a, &l, user);
 }
 
 void pk_app_finish(struct pk_app *a)
 {
-	if (a->launch_timer)
-		wl_event_source_remove(a->launch_timer);
-	a->launch_timer = NULL;
+	for (int i = 0; i < PK_APP_MAX; i++) {
+		struct pk_app_entry *e = &a->e[i];
+		if (e->launch_timer)
+			wl_event_source_remove(e->launch_timer);
+		if (e->close_timer)
+			wl_event_source_remove(e->close_timer);
+		e->launch_timer = e->close_timer = NULL;
+	}
+	if (!a->wl) /* main kom aldrig så långt som till pk_app_init */
+		return;
+	pk_wl_set_map_cb(a->wl, NULL, NULL);
+	pk_wl_set_client_cb(a->wl, NULL, NULL);
+	pk_wl_set_commit_cb(a->wl, NULL, NULL);
 }
 
 void pk_app_reap(struct pk_app *a)
 {
 	int status;
 	for (pid_t pid; (pid = waitpid(-1, &status, WNOHANG)) > 0;) {
-		if (pid != a->pid)
+		struct pk_app_entry *e = by_pid(a, pid);
+		if (!e)
 			continue;
-		a->pid = 0;
+		e->pid = 0;
+		const char *early = e->launching ? " innan den visat något" : "";
 		if (WIFEXITED(status))
-			fprintf(stderr, "pekskal: appen (pid %d) avslutades med status %d%s\n", (int)pid,
-				WEXITSTATUS(status), a->launching ? " innan den visat något" : "");
+			fprintf(stderr, "pekskal: %s (pid %d) avslutades med status %d%s\n", e->name, (int)pid,
+				WEXITSTATUS(status), early);
 		else if (WIFSIGNALED(status))
-			fprintf(stderr, "pekskal: appen (pid %d) dog av signal %d%s\n", (int)pid, WTERMSIG(status),
-				a->launching ? " innan den visat något" : "");
-		if (a->launching)
-			set_launching(a, false);
+			fprintf(stderr, "pekskal: %s (pid %d) dog av signal %d%s\n", e->name, (int)pid,
+				WTERMSIG(status), early);
+		if (e->launching)
+			set_launching(e, false);
+		if (e->closing && !e->client)
+			stop_closing(e);
+		update_tile(e);
 	}
 }
 
@@ -130,7 +354,10 @@ static void on_commit(void *data, uint64_t t_us)
 
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log)
 {
-	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .launch_ms = PK_APP_LAUNCH_MS };
+	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .launch_ms = PK_APP_LAUNCH_MS,
+			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS };
+	for (int i = 0; i < PK_APP_MAX; i++)
+		a->e[i].a = a;
 	struct pk_rect r = pk_ui_app_area(ui);
 	if (pk_surface_alloc(ui->comp, PK_SURF_APP, r.x, r.y, r.w, r.h))
 		return -1;
@@ -138,6 +365,7 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	pk_kbd_set_on_key(&ui->kbd, on_key, a);
 	pk_home_set_on_app(&ui->home, on_app, a);
 	pk_wl_set_map_cb(wl, on_map, a);
+	pk_wl_set_client_cb(wl, on_client, a);
 	pk_wl_set_commit_cb(wl, on_commit, a);
 	return 0;
 }
