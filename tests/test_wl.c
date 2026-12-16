@@ -2535,6 +2535,69 @@ static void show_app(int i)
 }
 
 /*
+ * Den visade appen gör om sitt fönster (ScummVM: ny toplevel efter den gamla): den står kvar i
+ * remap_ms, och tryck under tiden går inte till hemmet under. Mappar den inte igen: Hem efter
+ * remap_ms. Går klienten: Hem direkt.
+ */
+static void test_app_remap(void)
+{
+	if (app_rig_open())
+		return;
+	CHECK_EQ(pk_app_set_command(&S.app, NULL, NULL), 0);
+	S.app.remap_ms = 300;
+	struct pk_rect area = pk_ui_app_area(&S.ui);
+	struct tc_state st;
+	struct tc *c = connect_client(&st);
+	pump(c, NULL);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, area.w, area.h, 0xff00ff00, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	CHECK_EQ(S.app.cur, 0);
+
+	/* Nytt fönster direkt efter det gamla: appen visas hela tiden, också efter remap_ms. */
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(S.comp.surf[PK_SURF_APP].visible && S.ui.home.app_shown);
+	tap_tile(0); /* under appytan: hemmets ruta får det inte */
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(S.app.e[0].closing, 0);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, area.w, area.h, 0xff0000ff, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	CHECK(pk_wl_mapped(S.wl));
+	uint64_t t0 = pk_now_us();
+	RUN_UNTIL(S.app.cur != 0, 2 * S.app.remap_ms);
+	CHECK(pk_now_us() - t0 >= 2000ull * S.app.remap_ms);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(screen_px(area.x + 20, area.y + 20), 0x0000ff);
+
+	/* Inget nytt fönster: Hem efter remap_ms, inte förr. */
+	tc_destroy_window(c);
+	t0 = pk_now_us();
+	pump(c, NULL);
+	CHECK_EQ(S.app.cur, 0);
+	RUN_UNTIL(S.app.cur != 0, 3 * S.app.remap_ms);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(pk_now_us() - t0 >= 1000ull * S.app.remap_ms);
+	CHECK(!S.ui.home.app_shown);
+
+	/* Klienten går medan den visas: Hem direkt. */
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, area.w, area.h, 0xff00ff00, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	show_app(0);
+	CHECK_EQ(S.app.cur, 0);
+	tc_disconnect(c);
+	pump(NULL, NULL);
+	CHECK_EQ(S.app.cur, -1);
+	app_rig_close();
+}
+
+/*
  * App i visas, helt: cur, textraden, läget (liggande: vriden appyta över hela skärmen, inget
  * tangentbord), bilden (det vita hörnet uppe till vänster i appens bild) och pek (vridet tillbaka
  * till appens koordinater).
@@ -2984,6 +3047,7 @@ int main(void)
 	test_apps_audio();
 	test_apps_switch();
 	test_unknown_full();
+	test_app_remap();
 	test_orphan_process();
 	test_apps_reload();
 	test_listen_default();

@@ -56,7 +56,9 @@ Felaktiga rader hoppas över med en rad på stderr. Ett tryck på rutan startar 
 markering). Medan en app visas är raden överst `< Hem`, appens namn och `×`, som stänger appen:
 `xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till SIGKILL. Dolda appar får inga bilder
 kopierade och frame-callbacks en gång per sekund. En klient som ansluter via socketen blir en
-egen app, 'okänd'.
+egen app, 'okänd'. Avkartar den visade appen sitt fönster står den kvar (svart) i 1 s: gör
+den bara om fönstret (ScummVM, ny toplevel) visas den vidare, annars går skalet Hem. Går
+klienten går skalet Hem direkt.
 
 `|icon=VÄRDE` ger rutan en ikon i stället för bokstaven: en absolut sökväg till en PNG, eller ett
 namn som slås upp i `/usr/share/icons/hicolor/{256x256,…,48x48}/apps/NAMN.png` (största först)
