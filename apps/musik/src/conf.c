@@ -64,6 +64,10 @@ static int line(struct mu_conf *c, char *s, char *end, const char *home)
 		return set(&c->jellyfin_token, val);
 	if (!strcmp(key, "music_dir"))
 		return set_dir(&c->music_dir, val, home);
+	if (!strcmp(key, "spelare_start")) {
+		c->no_spawn = !strcmp(val, "nej") || !strcmp(val, "no") || !strcmp(val, "0");
+		return 0;
+	}
 	if (!strcmp(key, "radio")) {
 		char *bar = strchr(val, '|');
 		if (!bar)

@@ -168,6 +168,17 @@ static void test_conf(void)
 		CHECK_STR(c.radio.v[0].id, "https://r.example/s.mp3#ljud");
 	mu_conf_free(&c);
 
+	/* spelare_start = nej: pkmusik startar aldrig pkspelare själv. Standard: får starta. */
+	CHECK_EQ(mu_conf_parse(&c, "spelare_start = ja\n", "/h"), 0);
+	CHECK(!c.no_spawn);
+	mu_conf_free(&c);
+	CHECK_EQ(mu_conf_parse(&c, "spelare_start = nej\n", "/h"), 0);
+	CHECK(c.no_spawn);
+	mu_conf_free(&c);
+	CHECK_EQ(mu_conf_parse(&c, "spelare_start = nej\nspelare_start = ja\n", "/h"), 0);
+	CHECK(!c.no_spawn);
+	mu_conf_free(&c);
+
 	/* ~användare expanderas inte; absoluta sökvägar lämnas. */
 	CHECK_EQ(mu_conf_parse(&c, "music_dir = ~annan/m", "/home/x"), 0);
 	CHECK_STR(c.music_dir, "~annan/m");
@@ -1006,6 +1017,16 @@ static void test_proto(void)
 	else
 		unsetenv("XDG_RUNTIME_DIR");
 	free(old);
+
+	/* pkspelare.socket: enhetsfilen räcker; en vanlig fil på socketens plats gör det inte. */
+	char unit[300], fake[300];
+	snprintf(unit, sizeof(unit), "%s/pkspelare.socket", tmp);
+	snprintf(fake, sizeof(fake), "%s/inte-socket", tmp);
+	CHECK(!mu_unit_present(unit, fake));
+	touch_file(tmp, "inte-socket");
+	CHECK(!mu_unit_present(unit, fake));
+	touch_file(tmp, "pkspelare.socket");
+	CHECK(mu_unit_present(unit, fake));
 }
 
 int main(int argc, char **argv)

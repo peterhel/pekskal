@@ -4,7 +4,7 @@
  * Krav: den visas inom 2 s; Hem och ett andra tryck på rutan visar den igen (stänger inte).
  * pkspelare är ett skript som startar långsamt (sover) och aldrig lyssnar: pkmusik startar det
  * (med riktiga unix-socketar; i en sandlåda går socketen inte att skapa och inget startas) och
- * ska ändå visas direkt.
+ * ska ändå visas direkt. En andra Musik med spelare_start = nej i konfigen startar den aldrig.
  * argv[1] = pkmusik (absolut sökväg eller relativ till katalogen testet körs i).
  * MUSIK_TRACE=client skriver pkmusiks Wayland-protokoll (WAYLAND_DEBUG) på stderr.
  */
@@ -113,7 +113,7 @@ int main(int argc, char **argv)
 	char bin[PATH_MAX];
 	if (!realpath(argc > 1 ? argv[1] : "../pkmusik", bin))
 		return 2;
-	char tmp[256], conf[300], line[1024];
+	char tmp[256], conf[300], conf_nej[300], line[1500];
 	const char *t = getenv("TMPDIR");
 	snprintf(tmp, sizeof(tmp), "%s/pkmusik-launch-XXXXXX", t && *t ? t : "/tmp");
 	if (!mkdtemp(tmp))
@@ -122,6 +122,11 @@ int main(int argc, char **argv)
 	FILE *f = fopen(conf, "w");
 	fchmod(fileno(f), 0600);
 	fprintf(f, "music_dir = %s\n", tmp);
+	fclose(f);
+	snprintf(conf_nej, sizeof(conf_nej), "%s/musik-nej.conf", tmp);
+	f = fopen(conf_nej, "w");
+	fchmod(fileno(f), 0600);
+	fprintf(f, "music_dir = %s\nspelare_start = nej\n", tmp);
 	fclose(f);
 	/* Som skalet: utan XDG_RUNTIME_DIR finns ingen socket, bara app-rutans WAYLAND_SOCKET. */
 	setenv("XDG_RUNTIME_DIR", tmp, 1);
@@ -157,11 +162,14 @@ int main(int argc, char **argv)
 	setenv("MUSIK_CONF", conf, 1);
 	setenv("MUSIK_SOCK", nosock, 1);
 	setenv("MUSIK_SPELARE", slow, 1);
+	setenv("MUSIK_CONF_NEJ", conf_nej, 1);
 	snprintf(line, sizeof(line),
 		 "Musik|WAYLAND_DEBUG=$MUSIK_TRACE exec \"$MUSIK_BIN\" --conf \"$MUSIK_CONF\" --font %s "
-		 "--socket \"$MUSIK_SOCK\" --spelare \"$MUSIK_SPELARE\" --ao null\n", FONT);
+		 "--socket \"$MUSIK_SOCK\" --spelare \"$MUSIK_SPELARE\" --ao null\n"
+		 "Musik nej|exec \"$MUSIK_BIN\" --conf \"$MUSIK_CONF_NEJ\" --font %s "
+		 "--socket \"$MUSIK_SOCK\" --spelare \"$MUSIK_SPELARE\" --ao null\n", FONT, FONT);
 	struct pk_applist l = { .n = 0 };
-	CHECK(pk_applist_parse(&l, line, "test", stderr) == 1);
+	CHECK(pk_applist_parse(&l, line, "test", stderr) == 2);
 	CHECK(pk_app_set_apps(&S.app, &l, "phablet") == 0);
 	run(50);
 	struct pk_rect area = pk_ui_app_area(&S.ui);
@@ -208,6 +216,18 @@ int main(int argc, char **argv)
 	pk_app_close(&S.app, 0);
 	RUN_UNTIL(!S.app.e[0].pid, 3000);
 	CHECK(S.app.e[0].pid == 0);
+
+	/* spelare_start = nej: visas, försöker ansluta, men startar aldrig pkspelare. */
+	unlink(marker);
+	tap_tile(1);
+	RUN_UNTIL(S.app.cur == 1, 2000);
+	CHECK(S.app.cur == 1);
+	run(1000);
+	CHECK(S.app.e[1].pid > 0);
+	CHECK(access(marker, F_OK) != 0);
+	pk_app_close(&S.app, 1);
+	RUN_UNTIL(!S.app.e[1].pid, 3000);
+	CHECK(S.app.e[1].pid == 0);
 
 	pk_app_finish(&S.app);
 	pk_wl_destroy(S.wl);

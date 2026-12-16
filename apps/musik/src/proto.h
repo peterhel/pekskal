@@ -22,6 +22,9 @@
 #include <stddef.h>
 
 #define MU_SOCK_NAME "pkspelare"
+/* pkspelare.socket (systemd): socketen och enhetsfilen. */
+#define MU_UNIT_SOCK "/run/pekskal/pkspelare"
+#define MU_UNIT_FILE "/etc/systemd/system/pkspelare.socket"
 #define MU_MSG_MAX (1 << 20) /* största paket (en lång spellista) */
 
 struct mu_entry {
@@ -99,5 +102,8 @@ int mu_saved_parse(const char *json, size_t len, struct mu_playlist *l, int *ind
  * ryms eller katalogen inte är vår.
  */
 int mu_sock_path(char *buf, size_t n);
+/* pkspelare.socket är installerad (unit_file finns) eller lyssnar (sock är en socket): då startar
+ * systemd pkspelare, och pkmusik ska använda sock och aldrig starta en egen. */
+bool mu_unit_present(const char *unit_file, const char *sock);
 
 #endif

@@ -313,3 +313,9 @@ int mu_sock_path(char *buf, size_t n)
 	int r = snprintf(buf, n, "%s/" MU_SOCK_NAME, dir);
 	return r < 0 || (size_t)r >= n ? -1 : 0;
 }
+
+bool mu_unit_present(const char *unit_file, const char *sock)
+{
+	struct stat st;
+	return access(unit_file, F_OK) == 0 || (stat(sock, &st) == 0 && S_ISSOCK(st.st_mode));
+}

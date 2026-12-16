@@ -4,6 +4,7 @@
  *   jellyfin_url, jellyfin_user_id, jellyfin_token   (API-nyckel)
  *   music_dir                                       (standard ~/Musik, ~ tillåts)
  *   radio = Namn|URL                                (en rad per kanal, i filens ordning)
+ *   spelare_start = nej                             (pkmusik startar aldrig pkspelare själv)
  */
 #ifndef MU_CONF_H
 #define MU_CONF_H
@@ -18,6 +19,7 @@ struct mu_conf {
 	char *jellyfin_token;
 	char *music_dir;
 	struct mu_list radio; /* title = namn, id = URL */
+	bool no_spawn; /* spelare_start = nej */
 	bool readable_by_others; /* filen har läsrätt för grupp/andra (mu_conf_load varnar) */
 };
 
