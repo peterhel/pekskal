@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "display.h"
+#include "logbuf.h"
 #include "loop.h"
 #include "mm.h"
 #include "repaint.h"
@@ -473,6 +474,90 @@ static void test_timelog(void)
 	CHECK_EQ(l.n, 0);
 }
 
+/* ---- loggbuffert ---- */
+
+static int writes;
+static char written[2 * PK_LOGBUF_SIZE];
+static size_t written_len;
+
+static ssize_t fake_write(int fd, const void *buf, size_t n)
+{
+	(void)fd;
+	writes++;
+	if (n > 100)
+		n = 100; /* korta skrivningar: resten ska skrivas i nästa anrop */
+	if (written_len + n <= sizeof(written)) {
+		memcpy(written + written_len, buf, n);
+		written_len += n;
+	}
+	return (ssize_t)n;
+}
+
+static void test_logbuf(void)
+{
+	static struct pk_logbuf b;
+	pk_logbuf_init(&b, 7, fake_write);
+	FILE *f = pk_logbuf_file(&b);
+	CHECK(f != NULL);
+	CHECK_EQ(pk_logbuf_wait(&b, 1000000), -1); /* tomt */
+
+	/* Tryckvägen: input, ritning, flip, många gånger. Inget skrivs. */
+	struct pk_timelog l;
+	pk_timelog_init(&l, f);
+	uint64_t t = 1000000;
+	for (int i = 0; i < 50; i++, t += 16000) {
+		pk_timelog_input(&l, t, i, i);
+		pk_timelog_drawn(&l, t + 2000);
+		pk_timelog_flip(&l, t + 10000);
+	}
+	fprintf(f, "loop: rad\n");
+	CHECK_EQ(writes, 0);
+	CHECK_EQ(pk_logbuf_wait(&b, t), 0); /* aldrig skrivet: direkt när loopen är ledig */
+
+	/* Ledig: allt i en omgång, i ordning. */
+	pk_logbuf_flush(&b, t);
+	CHECK(writes > 0);
+	CHECK_EQ(b.len, 0);
+	CHECK(written_len > 0 && strncmp(written, "touch x=0 y=0 ", 14) == 0);
+	CHECK(written_len > 10 && memcmp(written + written_len - 10, "loop: rad\n", 10) == 0);
+
+	/* Batchning: nästa rad väntar 5 s efter skrivningen. */
+	int w = writes;
+	fprintf(f, "en till\n");
+	CHECK_EQ(pk_logbuf_wait(&b, t + 1000000), PK_LOGBUF_PERIOD_US - 1000000);
+	CHECK_EQ(pk_logbuf_wait(&b, t + PK_LOGBUF_PERIOD_US), 0);
+	CHECK_EQ(writes, w);
+	pk_logbuf_flush(&b, t + PK_LOGBUF_PERIOD_US);
+	CHECK_EQ(writes, w + 1);
+	pk_logbuf_flush(&b, t + PK_LOGBUF_PERIOD_US); /* inget kvar: ingen skrivning */
+	CHECK_EQ(writes, w + 1);
+
+	/* Full buffert: de äldsta raderna slängs och räknas, de nyaste finns kvar hela. */
+	written_len = 0;
+	int lines = PK_LOGBUF_SIZE / 16 + 10; /* 16 byte per rad */
+	for (int i = 0; i < lines; i++)
+		fprintf(f, "rad %011d\n", i);
+	CHECK_EQ(writes, w + 1);
+	CHECK(b.len <= PK_LOGBUF_SIZE);
+	CHECK_EQ(b.dropped, 10);
+	pk_logbuf_flush(&b, t + 2 * PK_LOGBUF_PERIOD_US);
+	written[written_len] = 0;
+	CHECK(strncmp(written, "logg: 10 rader slängda", 22) == 0);
+	CHECK(strstr(written, "\nrad 00000000010\n") != NULL);
+	CHECK(strstr(written, "rad 00000000009") == NULL);
+	CHECK_EQ(b.dropped, 0);
+
+	/* En halv rad som slängs räknas också. */
+	pk_logbuf_add(&b, "utan slut", 9);
+	char big[PK_LOGBUF_SIZE];
+	memset(big, 'x', sizeof(big));
+	big[sizeof(big) - 1] = '\n';
+	pk_logbuf_add(&b, big, sizeof(big));
+	CHECK_EQ(b.dropped, 1);
+	CHECK_EQ(b.len, PK_LOGBUF_SIZE);
+	fclose(f);
+}
+
 /* ---- loop ---- */
 
 static int hits;
@@ -574,6 +659,7 @@ int main(void)
 	test_evdev();
 	test_touch_flags();
 	test_timelog();
+	test_logbuf();
 	test_loop();
 	test_repaint();
 	if (failed) {

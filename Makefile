@@ -5,7 +5,7 @@ override LDLIBS += $(shell pkg-config --libs libdrm freetype2 wayland-server) -l
 WAYLAND_SCANNER ?= wayland-scanner
 
 B := build
-CORE := fb display display_kms surface mm touch loop timelog repaint mixer volkeys
+CORE := fb display display_kms surface mm touch loop timelog logbuf repaint mixer volkeys
 UI := zones font kbd ui_home ui_shell applist ui_vol volume
 WL := wl_server wl_keymap wl_app wl_launch xdg-shell-protocol xdg-decoration-unstable-v1-protocol
 CORE_O := $(CORE:%=$(B)/%.o)
