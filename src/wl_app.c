@@ -297,6 +297,8 @@ void pk_app_finish(struct pk_app *a)
 			wl_event_source_remove(e->close_timer);
 		e->launch_timer = e->close_timer = NULL;
 	}
+	if (!a->wl) /* main kom aldrig så långt som till pk_app_init */
+		return;
 	pk_wl_set_map_cb(a->wl, NULL, NULL);
 	pk_wl_set_client_cb(a->wl, NULL, NULL);
 	pk_wl_set_commit_cb(a->wl, NULL, NULL);
