@@ -64,8 +64,9 @@ $(B)/test_launch_musik.o: tests/test_launch_musik.c $(TOP)/src/*.h | $(B)
 $(B)/test_wl_musik.o: tests/test_wl_musik.c $(TOP)/src/*.h | $(B)
 	$(CC) $(CFLAGS) $(SRV_CFLAGS) -c -o $@ $<
 
+# Skalets vendrade headers (stb_image.h för icon.c) ligger i $(TOP)/third_party.
 $(B)/pk_%.o: $(TOP)/src/%.c $(TOP)/src/*.h $(SRV_H) | $(B)
-	$(CC) $(CFLAGS) $(SRV_CFLAGS) -I$(B) -c -o $@ $<
+	$(CC) $(CFLAGS) $(SRV_CFLAGS) -I$(TOP)/third_party -I$(B) -c -o $@ $<
 
 $(B)/main.o: src/main.c src/*.h $(B)/xdg-shell-client-protocol.h | $(B)
 	$(CC) $(CFLAGS) $(APP_CFLAGS) -I$(B) -c -o $@ $<
