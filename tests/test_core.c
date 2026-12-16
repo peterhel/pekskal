@@ -575,8 +575,12 @@ static void on_pipe(void *data, int fd, short revents)
 static int prepared;
 static void on_prepare(void *data)
 {
-	(void)data;
+	struct pk_loop *l = data;
 	prepared++;
+	if (l) {
+		l->wake_ms = 20;
+		usleep(2000); /* ett långsamt varv */
+	}
 }
 
 static void test_loop(void)
@@ -599,6 +603,16 @@ static void test_loop(void)
 	CHECK_EQ(pk_loop_add(&l, p[0], on_pipe, &l), -1);
 	close(p[0]);
 	close(p[1]);
+
+	/* prepare kortar poll (wake_ms), och tiden från poll-retur till nästa poll mäts. */
+	pk_loop_init(&l);
+	pk_loop_set_prepare(&l, on_prepare, &l);
+	uint64_t t0 = pk_now_us();
+	CHECK_EQ(pk_loop_once(&l, -1), 0); /* inga fd:er: hade väntat för evigt */
+	CHECK(pk_now_us() - t0 >= 20000);
+	CHECK_EQ(l.busy_max_us, 0); /* första varvet: ingen poll-retur före */
+	CHECK_EQ(pk_loop_once(&l, -1), 0);
+	CHECK(l.busy_max_us >= 2000 && l.busy_max_us < 1000000);
 }
 
 static void test_repaint(void)

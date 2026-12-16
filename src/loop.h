@@ -6,6 +6,7 @@
 #define PK_LOOP_H
 
 #include <signal.h>
+#include <stdint.h>
 
 #define PK_LOOP_MAX_FDS 16
 
@@ -23,6 +24,9 @@ struct pk_loop {
 	pk_prepare_cb prepare;
 	void *prepare_data;
 	volatile sig_atomic_t quit; /* får sättas från en signalhanterare */
+	int wake_ms;          /* prepare får sätta: poll väntar högst så länge, -1 = utan gräns; ett varv */
+	uint64_t woke_us;     /* senaste poll-retur, 0 = ingen än */
+	uint64_t busy_max_us; /* längsta tid från poll-retur till nästa poll; den som läser nollställer */
 };
 
 void pk_loop_init(struct pk_loop *l);

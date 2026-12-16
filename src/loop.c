@@ -4,9 +4,12 @@
 #include <poll.h>
 #include <string.h>
 
+#include "timelog.h"
+
 void pk_loop_init(struct pk_loop *l)
 {
 	memset(l, 0, sizeof(*l));
+	l->wake_ms = -1;
 }
 
 int pk_loop_add(struct pk_loop *l, int fd, pk_fd_cb cb, void *data)
@@ -38,15 +41,24 @@ void pk_loop_set_prepare(struct pk_loop *l, pk_prepare_cb cb, void *data)
 
 int pk_loop_once(struct pk_loop *l, int timeout_ms)
 {
+	l->wake_ms = -1;
 	if (l->prepare)
 		l->prepare(l->prepare_data);
 	if (l->quit)
 		return 0;
+	if (l->woke_us) {
+		uint64_t busy = pk_now_us() - l->woke_us;
+		if (busy > l->busy_max_us)
+			l->busy_max_us = busy;
+	}
+	if (l->wake_ms >= 0 && (timeout_ms < 0 || l->wake_ms < timeout_ms))
+		timeout_ms = l->wake_ms;
 	struct pollfd p[PK_LOOP_MAX_FDS];
 	int n = l->n;
 	for (int i = 0; i < n; i++)
 		p[i] = (struct pollfd){ .fd = l->src[i].fd, .events = POLLIN };
 	int r = poll(p, n, timeout_ms);
+	l->woke_us = pk_now_us();
 	if (r < 0)
 		return errno == EINTR ? 0 : -1;
 	/* En callback kan ta bort källor; matcha på fd i stället för index. */
