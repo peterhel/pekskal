@@ -228,6 +228,18 @@ static void test_composition(void)
 	CHECK_EQ(px(d, 0, 63), WHITE);
 	CHECK_EQ(px(d, 0, 64), BLUE);
 
+	/* Hela skärmen till en egen buffert (skärmdump): samma bild, skadan finns kvar. */
+	pk_surface_damage(&c, PK_SURF_BG, (struct pk_rect){ 0, 0, 1, 1 });
+	struct pk_fb snap = { calloc(W * H, 4), W, H, W };
+	pk_comp_compose(&c, &snap);
+	CHECK(pk_comp_has_damage(&c));
+	CHECK_EQ(*pk_fb_at(&snap, 0, 63), WHITE);
+	CHECK_EQ(*pk_fb_at(&snap, 8, 8), GREEN);
+	CHECK_EQ(*pk_fb_at(&snap, 0, 64), BLUE);
+	CHECK_EQ(*pk_fb_at(&snap, W - 1, H - 1), BLUE);
+	free(snap.px);
+	frame(&c, d);
+
 	/* Göm tangentbordet: bakgrunden under syns. Skada på osynlig yta räknas inte. */
 	pk_surface_set_visible(&c, PK_SURF_KBD, false);
 	frame(&c, d);

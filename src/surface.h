@@ -57,5 +57,7 @@ bool pk_comp_has_damage(const struct pk_comp *c);
  * missat förra bildens ändringar (dubbelbuffring), så de målas också. Tömmer skadelistan.
  */
 void pk_comp_paint(struct pk_comp *c, struct pk_fb *dst);
+/* Hela skärmen som den ser ut med ytorna nu, i dst (w x h), utan att röra skadelistan. */
+void pk_comp_compose(const struct pk_comp *c, struct pk_fb *dst);
 
 #endif
