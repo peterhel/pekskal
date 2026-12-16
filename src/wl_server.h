@@ -1,7 +1,8 @@
 /*
  * Wayland-server i samma process för appytan (PK_SURF_APP). wl_compositor, wl_shm
  * (ARGB8888/XRGB8888), wl_output, xdg_wm_base med toplevels som alltid får appytans storlek,
- * wl_seat med wl_touch och wl_keyboard, och zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
+ * wl_seat med wl_touch, wl_keyboard och wl_pointer (bara för klienter utan wl_touch: ett finger
+ * blir vänster musknapp, med enter före och leave efter varje tryck), och zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
  *
  * Liggande läge per klient (pk_wl_set_landscape): visas en sådan klient blir appytan liggande i
  * pk_wl_set_landscape_area (bilden vrids 90° medurs i CPU vid kopian till skärmen, bara det
@@ -109,7 +110,8 @@ void pk_wl_set_landscape(struct pk_wl *wl, struct wl_client *c, bool on);
 /*
  * Pek i skärmkoordinater. true = händelsen gick till klienten och skalet ska låta bli den.
  * DOWN tas bara om appytan syns, punkten ligger i den och inte under en synlig
- * tangentbordsyta; MOTION/UP följer det finger som togs.
+ * tangentbordsyta, och klienten har wl_touch (eller wl_pointer, och inget annat finger är
+ * pekaren redan); MOTION/UP följer det finger som togs.
  */
 bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev);
 

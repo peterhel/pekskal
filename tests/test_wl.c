@@ -899,6 +899,67 @@ static void test_no_touch(void)
 	close_window(c);
 }
 
+/* wl_pointer: sätet har den; en klient utan wl_touch får ett finger som vänster musknapp (enter,
+ * knapp, motion, knapp, leave), ett finger i taget. Med wl_touch går trycket bara dit. */
+static void test_pointer(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, TC_NO_TOUCH | TC_POINTER, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	CHECK(st.seat_caps & WL_SEAT_CAPABILITY_POINTER);
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, 100, app_rect.y + 100, 1000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	struct pk_touch_event ev2 = { PK_TOUCH_DOWN, 1, 300, app_rect.y + 300, 1000 };
+	CHECK(!pk_wl_touch(S.wl, &ev2)); /* andra fingret: skalets */
+	ev.type = PK_TOUCH_MOTION;
+	ev.x += 7;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev2.type = PK_TOUCH_UP;
+	CHECK(!pk_wl_touch(S.wl, &ev2));
+	pump(c, NULL);
+	static const int want[] = { TC_P_ENTER, TC_P_FRAME, TC_P_BUTTON, TC_P_FRAME, TC_P_MOTION, TC_P_FRAME,
+				    TC_P_BUTTON, TC_P_FRAME, TC_P_LEAVE, TC_P_FRAME };
+	int n = sizeof(want) / sizeof(want[0]);
+	CHECK_EQ(st.ntouch, n);
+	for (int i = 0; i < n && i < st.ntouch; i++)
+		CHECK_EQ(st.touch[i].type, want[i]);
+	CHECK(st.touch[0].x == 100 && st.touch[0].y == 100);
+	CHECK_EQ(st.touch[2].id, 1);
+	CHECK(st.touch[4].x == 107 && st.touch[4].y == 100);
+	CHECK_EQ(st.touch[6].id, 0);
+
+	/* Appen döljs mitt i ett tryck: knappen släpps och pekaren lämnar. */
+	st.ntouch = 0;
+	ev.type = PK_TOUCH_DOWN;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pk_wl_show(S.wl, NULL);
+	ev.type = PK_TOUCH_UP;
+	CHECK(!pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	CHECK_EQ(st.ntouch, 8);
+	if (st.ntouch == 8)
+		CHECK(st.touch[4].type == TC_P_BUTTON && st.touch[4].id == 0 && st.touch[6].type == TC_P_LEAVE);
+	close_window(c);
+
+	/* Med både wl_touch och wl_pointer: bara touch. */
+	c = open_window(&st, TC_POINTER, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	ev.type = PK_TOUCH_DOWN;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	CHECK_EQ(st.ntouch, 4);
+	CHECK_EQ(st.touch[0].type, TC_DOWN);
+	close_window(c);
+}
+
 /* Liggande klient: configure med bredd > höjd, bilden vriden medurs i den liggande appytan, pek
  * vridet tillbaka; en stående klient bredvid får sin egen storlek. */
 static void test_landscape(void)
@@ -2145,6 +2206,7 @@ int main(void)
 	test_popup();
 	test_frames_on_destroyed_surface();
 	test_no_touch();
+	test_pointer();
 	test_landscape();
 	test_subsurface();
 	test_subsurface_review();

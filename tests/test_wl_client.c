@@ -24,6 +24,7 @@ struct tc {
 	struct wl_seat *seat;
 	struct wl_output *out;
 	struct wl_touch *touch;
+	struct wl_pointer *ptr;
 	struct wl_keyboard *kbd;
 	int flags;
 	struct {
@@ -160,11 +161,62 @@ static const struct wl_keyboard_listener kbd_listener = {
 	.repeat_info = nop,
 };
 
+/* ---- pointer ---- */
+
+static void ptr_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x,
+		      wl_fixed_t y)
+{
+	(void)p, (void)serial, (void)s;
+	touch_add(d, TC_P_ENTER, -1, x, y);
+}
+
+static void ptr_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s)
+{
+	(void)p, (void)serial, (void)s;
+	touch_add(d, TC_P_LEAVE, -1, 0, 0);
+}
+
+static void ptr_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y)
+{
+	(void)p, (void)time;
+	touch_add(d, TC_P_MOTION, -1, x, y);
+}
+
+static void ptr_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t button,
+		       uint32_t state)
+{
+	(void)p, (void)serial, (void)time;
+	touch_add(d, TC_P_BUTTON, button == 0x110 ? (int)state : -1, 0, 0); /* BTN_LEFT */
+}
+
+static void ptr_frame(void *d, struct wl_pointer *p)
+{
+	(void)p;
+	touch_add(d, TC_P_FRAME, -1, 0, 0);
+}
+
+static const struct wl_pointer_listener ptr_listener = {
+	.enter = ptr_enter,
+	.leave = ptr_leave,
+	.motion = ptr_motion,
+	.button = ptr_button,
+	.axis = nop,
+	.frame = ptr_frame,
+	.axis_source = nop,
+	.axis_stop = nop,
+	.axis_discrete = nop,
+};
+
 /* ---- seat, output, xdg ---- */
 
 static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps)
 {
 	struct tc *c = d;
+	c->st->seat_caps = caps;
+	if ((caps & WL_SEAT_CAPABILITY_POINTER) && !c->ptr && (c->flags & TC_POINTER)) {
+		c->ptr = wl_seat_get_pointer(seat);
+		wl_pointer_add_listener(c->ptr, &ptr_listener, c);
+	}
 	if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !c->touch && !(c->flags & TC_NO_TOUCH)) {
 		c->touch = wl_seat_get_touch(seat);
 		wl_touch_add_listener(c->touch, &touch_listener, c);

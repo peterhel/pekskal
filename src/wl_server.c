@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <linux/input-event-codes.h>
 #include <wayland-server.h>
 
 #include "timelog.h"
@@ -84,7 +85,7 @@ struct pk_wl {
 	struct wl_listener client_created;
 	struct wl_list clients; /* struct cl.link */
 	struct cl *shown;       /* den som ritas i appytan, NULL = ingen */
-	struct wl_list keyboards, touches; /* alla klienters */
+	struct wl_list keyboards, touches, pointers; /* alla klienters */
 	/* Frame-callbacks: next skickas vid nästa flip, later vid flippen därefter. */
 	struct wl_list frames_next, frames_later;
 	/* Blir det ingen flip skickas next ändå, högst en gång per FRAME_MS. */
@@ -97,6 +98,10 @@ struct pk_wl {
 	bool hidden_armed;
 	bool asleep; /* skärmen är av: alla callbacks som för dolda */
 	bool owned[PK_TOUCH_SLOTS]; /* fingret gick ned i den visade klienten */
+	/* Klient utan wl_touch men med wl_pointer: ett finger i taget blir vänster musknapp på
+	 * ptr_surf (NULL om ytan försvunnit under trycket). -1 = inget. */
+	int ptr_slot;
+	struct surf *ptr_surf;
 	int keymap_fd;
 	size_t keymap_len;
 	pk_wl_map_cb map_cb;
@@ -516,8 +521,49 @@ static void update_mapped(struct cl *cl)
 		cl->wl->map_cb(cl->wl->map_data, cl->client, mapped);
 }
 
+/*
+ * Fingret som är pekaren: DOWN = enter och knapp ned, MOTION = motion, UP = knapp upp och leave.
+ * Enter och leave runt varje tryck: ingen pekare som svävar, inget fokus att hålla reda på.
+ */
+static void send_pointer(struct pk_wl *wl, enum pk_touch_type type, uint32_t t, wl_fixed_t x, wl_fixed_t y)
+{
+	struct surf *s = wl->ptr_surf;
+	struct wl_resource *r;
+	if (!s)
+		return;
+	wl_resource_for_each(r, &wl->pointers) {
+		if (!of_shown(wl, r) || dying(r))
+			continue;
+		bool frame = wl_resource_get_version(r) >= WL_POINTER_FRAME_SINCE_VERSION;
+		switch (type) {
+		case PK_TOUCH_DOWN:
+			wl_pointer_send_enter(r, wl_display_next_serial(wl->dpy), s->res, x, y);
+			if (frame)
+				wl_pointer_send_frame(r);
+			wl_pointer_send_button(r, wl_display_next_serial(wl->dpy), t, BTN_LEFT,
+					       WL_POINTER_BUTTON_STATE_PRESSED);
+			break;
+		case PK_TOUCH_MOTION: wl_pointer_send_motion(r, t, x, y); break;
+		case PK_TOUCH_UP:
+			wl_pointer_send_button(r, wl_display_next_serial(wl->dpy), t, BTN_LEFT,
+					       WL_POINTER_BUTTON_STATE_RELEASED);
+			if (frame)
+				wl_pointer_send_frame(r);
+			wl_pointer_send_leave(r, wl_display_next_serial(wl->dpy), s->res);
+			break;
+		}
+		if (frame)
+			wl_pointer_send_frame(r);
+	}
+}
+
 static void cancel_touches(struct pk_wl *wl)
 {
+	if (wl->ptr_slot >= 0) {
+		send_pointer(wl, PK_TOUCH_UP, now_ms(), 0, 0);
+		wl->ptr_slot = -1;
+		wl->ptr_surf = NULL;
+	}
 	bool any = false;
 	for (int i = 0; i < PK_TOUCH_SLOTS; i++) {
 		any |= wl->owned[i];
@@ -807,6 +853,8 @@ static void surface_destroyed(struct wl_resource *r)
 {
 	struct surf *s = wl_resource_get_user_data(r);
 	struct pk_wl *wl = s->wl;
+	if (wl->ptr_surf == s)
+		wl->ptr_surf = NULL; /* ingen leave till en yta som försvinner */
 	/* Som underyta: det den och dess barn täckte ritas om när de är borta. */
 	bool vis = s->parent && shown(wl, s);
 	struct pk_rect covered = vis ? extent(s) : (struct pk_rect){ 0, 0, 0, 0 };
@@ -1134,8 +1182,12 @@ static void bind_output(struct wl_client *c, void *data, uint32_t version, uint3
 
 static void seat_get_pointer(struct wl_client *c, struct wl_resource *r, uint32_t id)
 {
-	/* Ingen pekare, men objektet måste finnas. */
-	create_inert(c, &wl_pointer_interface, wl_resource_get_version(r), id, NULL, NULL);
+	/* Ingen riktig pekare: set_cursor ignoreras, händelser bara från pek (send_pointer). */
+	struct pk_wl *wl = wl_resource_get_user_data(r);
+	struct wl_resource *p = create_inert(c, &wl_pointer_interface, wl_resource_get_version(r), id,
+					     unlink_res, wl);
+	if (p)
+		wl_list_insert(&wl->pointers, wl_resource_get_link(p));
 }
 
 static void seat_get_keyboard(struct wl_client *c, struct wl_resource *r, uint32_t id)
@@ -1177,7 +1229,9 @@ static void bind_seat(struct wl_client *c, void *data, uint32_t version, uint32_
 		return;
 	}
 	wl_resource_set_implementation(r, &seat_impl, data, NULL);
-	wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_KEYBOARD | WL_SEAT_CAPABILITY_TOUCH);
+	/* Pekaren finns för toolkits som kräver den; den rör sig bara när någon trycker. */
+	wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD |
+					     WL_SEAT_CAPABILITY_TOUCH);
 	if (version >= WL_SEAT_NAME_SINCE_VERSION)
 		wl_seat_send_name(r, "seat0");
 }
@@ -1359,6 +1413,8 @@ static void on_client_destroy(struct wl_listener *l, void *data)
 	if (wl->shown == cl) {
 		for (int i = 0; i < PK_TOUCH_SLOTS; i++)
 			wl->owned[i] = false;
+		wl->ptr_slot = -1;
+		wl->ptr_surf = NULL;
 		wl->shown = NULL;
 		recompose_all(wl);
 	}
@@ -1425,8 +1481,10 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	wl->w_mm = w_mm;
 	wl->h_mm = h_mm;
 	wl->keymap_fd = -1;
+	wl->ptr_slot = -1;
 	wl_list_init(&wl->keyboards);
 	wl_list_init(&wl->touches);
+	wl_list_init(&wl->pointers);
 	wl_list_init(&wl->frames_next);
 	wl_list_init(&wl->frames_later);
 	wl_list_init(&wl->clients);
@@ -1721,10 +1779,11 @@ void pk_wl_set_landscape(struct pk_wl *wl, struct wl_client *c, bool on)
 	configure_all(cl);
 }
 
-static bool shown_has_touch(struct pk_wl *wl)
+/* Har den visade klienten något i listan (wl->touches, wl->pointers)? */
+static bool shown_has(struct pk_wl *wl, struct wl_list *l)
 {
 	struct wl_resource *r;
-	wl_resource_for_each(r, &wl->touches)
+	wl_resource_for_each(r, l)
 		if (of_shown(wl, r))
 			return true;
 	return false;
@@ -1736,14 +1795,20 @@ bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev)
 		return false;
 	struct surf *s = shown_top(wl);
 	const struct pk_surface *app = &wl->comp->surf[PK_SURF_APP], *kbd = &wl->comp->surf[PK_SURF_KBD];
+	bool touch = shown_has(wl, &wl->touches);
 	if (ev->type == PK_TOUCH_DOWN) {
 		struct pk_rect pt = { ev->x, ev->y, 1, 1 };
-		/* Utan wl_touch kan klienten inte ta emot trycket: då är det skalets. */
-		if (!s || !s->has_content || !shown_has_touch(wl) || !app->visible ||
-		    !pk_rect_contains(app->rect, pt) ||
-		    (kbd->visible && pk_rect_contains(kbd->rect, pt)))
+		/* Utan wl_touch kan klienten bara få trycket som pekare, ett finger i taget; går inte
+		 * det heller är trycket skalets. */
+		if (!s || !s->has_content || !app->visible || !pk_rect_contains(app->rect, pt) ||
+		    (kbd->visible && pk_rect_contains(kbd->rect, pt)) ||
+		    (!touch && (wl->ptr_slot >= 0 || !shown_has(wl, &wl->pointers))))
 			return false;
 		wl->owned[ev->slot] = true;
+		if (!touch) {
+			wl->ptr_slot = ev->slot;
+			wl->ptr_surf = s;
+		}
 	} else if (!wl->owned[ev->slot]) {
 		return false;
 	}
@@ -1751,6 +1816,15 @@ bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev)
 	int ax, ay; /* liggande: vriden tillbaka till appens koordinater */
 	pk_surface_from_screen(app, ev->x, ev->y, &ax, &ay);
 	wl_fixed_t x = wl_fixed_from_int(ax), y = wl_fixed_from_int(ay);
+	if (ev->slot == wl->ptr_slot) {
+		send_pointer(wl, ev->type, t, x, y);
+		if (ev->type == PK_TOUCH_UP) {
+			wl->owned[ev->slot] = false;
+			wl->ptr_slot = -1;
+			wl->ptr_surf = NULL;
+		}
+		return true;
+	}
 	struct wl_resource *r;
 	wl_resource_for_each(r, &wl->touches)
 	{
