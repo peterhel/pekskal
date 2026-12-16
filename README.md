@@ -72,6 +72,11 @@ plattan ska hållas vriden moturs; pek vrids tillbaka till appens koordinater. L
 inte av appen: en Android-app med `screenOrientation="landscape"` eller `userLandscape` får raden
 när den läggs in (ATL behöver inget eget protokoll, den ritar bara i den storlek configure ger).
 
+Varje app ser en `wl_output` lika stor som sin appyta (liggande 1280 x 800, stående appytan mellan
+textraden och tangentbordet), med millimetrarna i samma proportion; byter appen läge skickas den
+om, med `done`. Fönster är alltid appytans storlek, MAXIMIZED; en app som ber om helskärm
+(`set_fullscreen`, SDL) får FULLSCREEN i stället, och MAXIMIZED igen efter `unset_fullscreen`.
+
 Vägen tillbaka är Windows-knappen. Medan en liggande app visas tar den fram en rad överst i det
 liggande läget (längs plattans högra långsida): `< Hem  Esc  Meny  namn  ×`. Raden göms efter 4 s;
 ett tryck på Esc eller Meny räknar om tiden. `< Hem` och `×` gör som i textraden, `Esc` skickar Esc
