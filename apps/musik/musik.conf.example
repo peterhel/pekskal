@@ -1,5 +1,5 @@
 # pkmusik: kopiera till ~/.config/pekskal/musik.conf
-# Rader "nyckel = värde"; # inleder kommentar.
+# Rader "nyckel = värde". Rader som börjar med # är kommentarer; # längre in hör till värdet.
 
 # Jellyfin: serverns adress, användarens id och en API-nyckel
 # (Kontrollpanelen → API-nycklar; användar-id syns i adressen under Användare).

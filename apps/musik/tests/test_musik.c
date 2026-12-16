@@ -134,7 +134,7 @@ static void test_conf(void)
 	const char *text =
 		"# kommentar\n"
 		"  jellyfin_url =  http://jf.example:8096//  \n"
-		"jellyfin_user_id=0123abcd # efter värdet\n"
+		"jellyfin_user_id=0123abcd\n"
 		"jellyfin_token = tok\r\n"
 		"music_dir = ~/Ljud\n"
 		"okänd = x\n"
@@ -154,6 +154,16 @@ static void test_conf(void)
 		CHECK_STR(c.radio.v[0].id, "https://radio.example/p1.mp3");
 		CHECK_STR(c.radio.v[1].title, "P3");
 	}
+	mu_conf_free(&c);
+
+	/* # mitt i ett värde hör till värdet; bara # först på raden (efter blanksteg) är kommentar. */
+	CHECK_EQ(mu_conf_parse(&c, "jellyfin_token = ab#cd\n   # jellyfin_url = http://bort\n"
+				   "radio = Fragment|https://r.example/s.mp3#ljud\n#radio = X|http://x\n", "/h"), 0);
+	CHECK_STR(c.jellyfin_token, "ab#cd");
+	CHECK(c.jellyfin_url == NULL);
+	CHECK_EQ(c.radio.n, 1);
+	if (c.radio.n == 1)
+		CHECK_STR(c.radio.v[0].id, "https://r.example/s.mp3#ljud");
 	mu_conf_free(&c);
 
 	/* ~användare expanderas inte; absoluta sökvägar lämnas. */

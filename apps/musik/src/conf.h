@@ -1,5 +1,6 @@
 /*
- * ~/.config/pekskal/musik.conf: rader "nyckel = värde", # inleder kommentar.
+ * ~/.config/pekskal/musik.conf: rader "nyckel = värde"; rader som börjar med # är kommentarer
+ * (# längre in hör till värdet).
  *   jellyfin_url, jellyfin_user_id, jellyfin_token   (API-nyckel)
  *   music_dir                                       (standard ~/Musik, ~ tillåts)
  *   radio = Namn|URL                                (en rad per kanal, i filens ordning)

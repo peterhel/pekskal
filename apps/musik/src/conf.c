@@ -39,9 +39,12 @@ static int set_dir(char **dst, const char *v, const char *home)
 
 static int line(struct mu_conf *c, char *s, char *end, const char *home)
 {
-	char *hash = memchr(s, '#', end - s);
-	if (hash)
-		end = hash;
+	/* Kommentar bara när # står först på raden: i värden (URL-fragment, nycklar) hör det till. */
+	char *first = s;
+	while (first < end && isspace((unsigned char)*first))
+		first++;
+	if (first < end && *first == '#')
+		return 0;
 	char *eq = memchr(s, '=', end - s);
 	if (!eq)
 		return 0;
