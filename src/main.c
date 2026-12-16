@@ -10,11 +10,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <sys/timerfd.h>
 #include <unistd.h>
 
 #include "display.h"
 #include "loop.h"
 #include "mm.h"
+#include "repaint.h"
 #include "surface.h"
 #include "timelog.h"
 #include "touch.h"
@@ -32,6 +34,10 @@ struct shell {
 	struct pk_ui ui;
 	struct pk_wl *wl;
 	struct pk_app app;
+	struct pk_repaint rp;
+	int tfd;          /* repaint-timern */
+	bool timer_armed; /* tfd väntar */
+	bool repaint_due; /* fönstret är nått: måla */
 	int sfd;
 };
 
@@ -45,6 +51,7 @@ static void on_flip(void *data, uint64_t t_us)
 {
 	struct shell *s = data;
 	pk_timelog_flip(&s->log, t_us);
+	pk_repaint_flip(&s->rp, t_us);
 	pk_wl_flip_done(s->wl, t_us);
 }
 
@@ -56,14 +63,47 @@ static void on_wl(void *data, int fd, short revents)
 	pk_wl_dispatch(s->wl);
 }
 
+static void set_timer(struct shell *s, int64_t us)
+{
+	struct itimerspec it = { .it_value = { us / 1000000, us % 1000000 * 1000 } };
+	if (timerfd_settime(s->tfd, 0, &it, NULL) == 0)
+		s->timer_armed = us > 0;
+}
+
+static void on_timer(void *data, int fd, short revents)
+{
+	(void)revents;
+	struct shell *s = data;
+	uint64_t n;
+	if (read(fd, &n, sizeof(n)) == sizeof(n)) {
+		s->timer_armed = false;
+		s->repaint_due = true;
+	}
+}
+
+/*
+ * Skadat och ingen flip på väg: måla i repaint-fönstret före nästa vblank (timern), så att det
+ * som kommer under tiden, t.ex. klientens commit efter ett tryck, följer med i samma flip.
+ */
 static void prepare(void *data)
 {
 	struct shell *s = data;
 	if (pk_comp_has_damage(&s->comp) && !pk_display_flip_pending(s->disp)) {
-		pk_comp_paint(&s->comp, pk_display_back(s->disp));
-		pk_timelog_drawn(&s->log, pk_now_us());
-		if (pk_display_flip(s->disp))
-			s->loop.quit = true;
+		uint64_t now = pk_now_us();
+		int64_t wait = s->repaint_due || s->tfd < 0 ? 0 : pk_repaint_delay(&s->rp, now);
+		if (wait > 0) {
+			if (!s->timer_armed)
+				set_timer(s, wait);
+		} else {
+			if (s->timer_armed)
+				set_timer(s, 0);
+			s->repaint_due = false;
+			pk_comp_paint(&s->comp, pk_display_back(s->disp));
+			pk_timelog_drawn(&s->log, pk_now_us());
+			pk_repaint_painted(&s->rp, now);
+			if (pk_display_flip(s->disp))
+				s->loop.quit = true;
+		}
 	}
 	pk_wl_flush(s->wl);
 }
@@ -109,6 +149,7 @@ static void usage(void)
 {
 	fprintf(stderr, "användning: pekskal [--card /dev/dri/card1] [--input /dev/input/event0]\n"
 			"                [--mm BREDDxHÖJD] [--log FIL] [--font TTF] [--socket NAMN]\n"
+			"                [--repaint-ms MS (6, 0 = måla direkt)]\n"
 			"                [--swap-xy] [--invert-x] [--invert-y]\n");
 }
 
@@ -117,6 +158,7 @@ int main(int argc, char **argv)
 	const char *card = "/dev/dri/card1", *input = "/dev/input/event0", *logpath = NULL;
 	const char *font = PK_DEFAULT_FONT;
 	const char *socket = NULL;
+	int repaint_ms = PK_REPAINT_DEFAULT_MS;
 	int flag_w_mm = 0, flag_h_mm = 0;
 	unsigned touch_flags = 0;
 	static const struct option opts[] = {
@@ -126,6 +168,7 @@ int main(int argc, char **argv)
 		{ "log", required_argument, NULL, 'l' },
 		{ "font", required_argument, NULL, 'f' },
 		{ "socket", required_argument, NULL, 'w' },
+		{ "repaint-ms", required_argument, NULL, 'r' },
 		{ "swap-xy", no_argument, NULL, 's' },
 		{ "invert-x", no_argument, NULL, 'x' },
 		{ "invert-y", no_argument, NULL, 'y' },
@@ -139,6 +182,12 @@ int main(int argc, char **argv)
 		case 'l': logpath = optarg; break;
 		case 'f': font = optarg; break;
 		case 'w': socket = optarg; break;
+		case 'r':
+			if (sscanf(optarg, "%d", &repaint_ms) != 1 || repaint_ms < 0 || repaint_ms > 16) {
+				usage();
+				return 2;
+			}
+			break;
 		case 's': touch_flags |= PK_TOUCH_SWAP_XY; break;
 		case 'x': touch_flags |= PK_TOUCH_INVERT_X; break;
 		case 'y': touch_flags |= PK_TOUCH_INVERT_Y; break;
@@ -155,12 +204,16 @@ int main(int argc, char **argv)
 
 	static struct shell s;
 	s.touch.fd = -1;
+	s.tfd = -1;
 	FILE *logf = stderr;
 	if (logpath && !(logf = fopen(logpath, "w"))) {
 		fprintf(stderr, "pekskal: %s: %s\n", logpath, strerror(errno));
 		return 1;
 	}
 	pk_timelog_init(&s.log, logf);
+	pk_repaint_init(&s.rp, repaint_ms, stderr);
+	if (repaint_ms && (s.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK)) < 0)
+		fprintf(stderr, "pekskal: timerfd: %s, målar direkt\n", strerror(errno));
 
 	/* Signaler som fd, så att loopen tar dem och städar på vanligt sätt. */
 	sigset_t mask;
@@ -225,6 +278,8 @@ int main(int argc, char **argv)
 	pk_loop_add(&s.loop, pk_display_fd(s.disp), on_drm, &s);
 	pk_loop_add(&s.loop, s.touch.fd, on_input, &s);
 	pk_loop_add(&s.loop, pk_wl_fd(s.wl), on_wl, &s);
+	if (s.tfd >= 0)
+		pk_loop_add(&s.loop, s.tfd, on_timer, &s);
 	if (s.sfd >= 0)
 		pk_loop_add(&s.loop, s.sfd, on_signal, &s);
 	ret = pk_loop_run(&s.loop) ? 1 : 0;
@@ -237,6 +292,8 @@ out:
 	pk_comp_finish(&s.comp);
 	if (s.sfd >= 0)
 		close(s.sfd);
+	if (s.tfd >= 0)
+		close(s.tfd);
 	if (logf != stderr)
 		fclose(logf);
 	return ret;

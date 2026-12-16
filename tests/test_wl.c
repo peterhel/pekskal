@@ -14,6 +14,7 @@
 
 #include "display_priv.h"
 #include "loop.h"
+#include "repaint.h"
 #include "surface.h"
 #include "timelog.h"
 #include "wl_client.h"
@@ -61,6 +62,10 @@ static struct srv {
 	struct pk_ui ui;
 	struct pk_app app;
 	struct pk_timelog log;
+	/* Repaint-fönster med falsk klocka (bara när use_rp). */
+	bool use_rp;
+	struct pk_repaint rp;
+	uint64_t now;
 } S;
 
 #define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -68,9 +73,13 @@ static struct srv {
 static void srv_prepare(void *data)
 {
 	(void)data;
-	if (pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp)) {
+	/* Som main, men med falsk klocka; timern ersätts av att testet flyttar klockan och pumpar. */
+	if (pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp) &&
+	    !(S.use_rp && pk_repaint_delay(&S.rp, S.now) > 0)) {
 		pk_comp_paint(&S.comp, pk_display_back(S.disp));
 		pk_timelog_drawn(&S.log, pk_now_us());
+		if (S.use_rp)
+			pk_repaint_painted(&S.rp, S.now);
 		pk_display_flip(S.disp);
 	}
 	pk_wl_flush(S.wl);
@@ -80,6 +89,8 @@ static void srv_flip(void *data, uint64_t t_us)
 {
 	(void)data;
 	S.flips++;
+	if (S.use_rp)
+		pk_repaint_flip(&S.rp, S.rp.target ? S.rp.target : S.now); /* landar vid målets vblank */
 	if (S.log.out)
 		pk_timelog_flip(&S.log, t_us);
 	pk_wl_flip_done(S.wl, t_us);
@@ -455,21 +466,20 @@ static void test_dialog(void)
 	CHECK_EQ(S.maps, maps);
 	CHECK_EQ(S.unmaps, unmaps);
 
-	/* Huvudfönstret ritar bakom dialogen: syns inte, bufferten sparas (släpps inte). */
+	/* Huvudfönstret ritar bakom dialogen: syns inte, men bilden sparas och bufferten släpps. */
 	int rel = st.releases;
 	tc_select(c, 0);
 	tc_draw(c, app_rect.w, app_rect.h, 0xffff0000, 0, 0, app_rect.w, app_rect.h);
 	pump(c, NULL);
 	CHECK_EQ(APP_PX(), 0x00ff00);
-	CHECK_EQ(st.releases, rel);
+	CHECK_EQ(st.releases, rel + 1);
 
-	/* Dialogen stängs: huvudfönstret lyfts med sin sparade bild och får fokus igen. */
+	/* Dialogen stängs: huvudfönstret lyfts med sin bild och får fokus igen. */
 	tc_select(c, 1);
 	tc_destroy_window(c);
 	pump(c, NULL);
 	CHECK(pk_wl_mapped(S.wl));
 	CHECK_EQ(APP_PX(), 0xff0000);
-	CHECK_EQ(st.releases, rel + 1);
 	CHECK_EQ(st.enters, 3);
 	CHECK_EQ(S.unmaps, unmaps);
 	/* Och dess commits syns igen, även bara det skadade. */
@@ -478,8 +488,8 @@ static void test_dialog(void)
 	pump(c, NULL);
 	CHECK_EQ(APP_PX(), 0xffff00);
 
-	/* Utan sparad bild: svart och en configure som ber om en ny, sedan en full kopia även om
-	 * klienten bara skadar en bit. */
+	/* Huvudfönstret har inte ritat medan dialogen visades: dess senaste bild kommer tillbaka
+	 * direkt, utan ny configure; därefter ändras bara det klienten skadar. */
 	tc_select(c, 1);
 	tc_make_toplevel(c);
 	pump(c, NULL);
@@ -489,13 +499,15 @@ static void test_dialog(void)
 	tc_attach_null(c); /* Qt döljer en dialog så */
 	pump(c, NULL);
 	CHECK(pk_wl_mapped(S.wl));
-	CHECK_EQ(APP_PX(), 0);
-	CHECK_EQ(st.configures, cfg + 1);
+	CHECK_EQ(APP_PX(), 0xffff00);
+	CHECK_EQ(screen_px(400, app_rect.y + 400), 0xff0000);
+	CHECK_EQ(st.configures, cfg);
 	tc_select(c, 0);
 	tc_draw(c, app_rect.w, app_rect.h, 0xffff00ff, 0, 0, 10, 10);
 	pump(c, NULL);
-	CHECK_EQ(APP_PX(), 0xff00ff);
-	CHECK_EQ(screen_px(400, app_rect.y + 400), 0xff00ff);
+	CHECK_EQ(screen_px(5, app_rect.y + 5), 0xff00ff);
+	CHECK_EQ(APP_PX(), 0xffff00);
+	CHECK_EQ(screen_px(400, app_rect.y + 400), 0xff0000);
 	/* Den dolda dialogen visas igen med en ny bild. */
 	tc_select(c, 1);
 	tc_draw(c, app_rect.w, app_rect.h, 0xff00ffff, 0, 0, app_rect.w, app_rect.h);
@@ -660,6 +672,78 @@ static void test_no_touch(void)
 	close_window(c);
 }
 
+/* foot: underytor, urklippshanteraren och server-side dekoration finns; en underyta på (10,10)
+ * syns i appytan ovanför föräldern, flyttas vid förälderns commit och försvinner med sig själv. */
+static void test_subsurface(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff0000ff);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	CHECK(st.subcompositor);
+	CHECK(st.data_device_manager);
+	CHECK(st.decoration_manager);
+	tc_decorate(c);
+	tc_use_clipboard(c);
+	pump(c, NULL);
+	CHECK_EQ(st.deco_mode, 2); /* ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE */
+
+	int y = app_rect.y;
+	tc_sub_create(c);
+	tc_sub_position(c, 10, 10);
+	tc_commit(c);
+	tc_sub_draw(c, 50, 40, 0xffff0000);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y + 10), 0xff0000);
+	CHECK_EQ(screen_px(59, y + 49), 0xff0000);
+	CHECK_EQ(screen_px(60, y + 10), 0x0000ff);
+	CHECK_EQ(screen_px(9, y + 9), 0x0000ff);
+	CHECK_EQ(screen_px(10, y + 50), 0x0000ff);
+
+	/* Ny position gäller först när föräldern committar. */
+	tc_sub_position(c, 100, 100);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y + 10), 0xff0000);
+	tc_commit(c);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y + 10), 0x0000ff);
+	CHECK_EQ(screen_px(100, y + 100), 0xff0000);
+
+	/* Föräldern ritar om: underytan ligger kvar ovanpå. */
+	tc_draw(c, app_rect.w, app_rect.h, 0xff00ff00, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(10, y + 10), 0x00ff00);
+	CHECK_EQ(screen_px(100, y + 100), 0xff0000);
+	/* Under föräldern syns den inte; ovanför igen syns den. */
+	tc_sub_place(c, false);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(100, y + 100), 0x00ff00);
+	tc_sub_place(c, true);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(100, y + 100), 0xff0000);
+
+	/* Underytan förstörs: borta. */
+	tc_sub_destroy(c);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(100, y + 100), 0x00ff00);
+	CHECK_EQ(screen_px(149, y + 139), 0x00ff00);
+	CHECK_EQ(tc_error(c), 0);
+
+	/* Föräldern förstörs med en underyta kvar: inget krasch, appen avkartas. */
+	tc_sub_create(c);
+	tc_sub_draw(c, 20, 20, 0xffff0000);
+	pump(c, NULL);
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK(!pk_wl_mapped(S.wl));
+	tc_sub_draw(c, 20, 20, 0xffffffff); /* föräldralös: syns inte */
+	pump(c, NULL);
+	CHECK_EQ(screen_px(5, y + 5), 0);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
 /* WAYLAND_DISPLAY-vägen: en riktig socket i XDG_RUNTIME_DIR, om miljön tillåter det. */
 static void test_socket(void)
 {
@@ -801,6 +885,52 @@ static void test_integration(void)
 	CHECK(S.app.shown);
 	CHECK_EQ(screen_px(10, area.y + 20), 0x336699);
 
+	/* Repaint-fönster: ett tryck på en tangent (skalet ritar markeringen) och klientens commit
+	 * 5 ms senare hamnar i EN flip. Falsk klocka: vblank vid t0, period 16,667 ms, R = 6 ms. */
+	pump(c, NULL); /* inget kvar att måla */
+	CHECK(!pk_comp_has_damage(&S.comp));
+	S.use_rp = true;
+	pk_repaint_init(&S.rp, 6, NULL);
+	const uint64_t t0 = 50000000;
+	S.now = t0;
+	pk_repaint_flip(&S.rp, t0);
+	int k = pk_kbd_find(&S.ui.kbd, "e");
+	struct pk_rect kz = S.ui.kbd.zones.z[k].px;
+	int kx = kz.x + kz.w / 5, ky = kz.y + kz.h - kz.h / 5; /* på tangenten, utanför glappet och texten */
+	uint32_t key_up = screen_px(kx, ky);
+	int flips = S.flips, nkey = st.nkey;
+	S.now = t0 + 1000;
+	struct pk_touch_event down = { PK_TOUCH_DOWN, 0, kz.x + kz.w / 2, kz.y + kz.h / 2, S.now };
+	pk_app_touch(&S.app, &down);
+	pump(c, NULL);
+	CHECK(pk_comp_has_damage(&S.comp)); /* markeringen väntar på fönstret */
+	CHECK_EQ(S.flips, flips);
+	CHECK_EQ(st.nkey, nkey + 2); /* klienten fick tangenten direkt */
+	S.now = t0 + 6000;
+	int frames = st.frames_done;
+	tc_draw(c, area.w, area.h, 0xff123456, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	CHECK_EQ(S.flips, flips);
+	CHECK_EQ(st.frames_done, frames);
+	S.now = t0 + PK_REPAINT_PERIOD_US - 6000; /* fönstret öppnar */
+	pump(c, NULL);
+	CHECK_EQ(S.flips, flips + 1);
+	CHECK(!pk_comp_has_damage(&S.comp));
+	CHECK_EQ(screen_px(10, area.y + 10), 0x123456); /* klientens bild */
+	CHECK(screen_px(kx, ky) != key_up);              /* tangentmarkeringen */
+	CHECK_EQ(st.frames_done, frames + 1);
+	/* Utan klient: skalets tryck siktar på samma vblank som om det målats direkt. */
+	S.now = t0 + PK_REPAINT_PERIOD_US + 1000;
+	down.type = PK_TOUCH_UP;
+	pk_app_touch(&S.app, &down);
+	pump(c, NULL);
+	CHECK_EQ(S.flips, flips + 1);
+	S.now = t0 + 2 * PK_REPAINT_PERIOD_US - 6000;
+	pump(c, NULL);
+	CHECK_EQ(S.flips, flips + 2);
+	CHECK_EQ(screen_px(kx, ky), key_up);
+	S.use_rp = false;
+
 	/* Klienten går: appen döljs, app-rutan gör inget. */
 	tc_disconnect(c);
 	pump(NULL, NULL);
@@ -842,6 +972,7 @@ int main(void)
 	test_popup();
 	test_frames_on_destroyed_surface();
 	test_no_touch();
+	test_subsurface();
 	srv_stop();
 	test_integration();
 	rmdir(rundir);

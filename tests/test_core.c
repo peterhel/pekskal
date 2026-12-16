@@ -7,6 +7,7 @@
 #include "display.h"
 #include "loop.h"
 #include "mm.h"
+#include "repaint.h"
 #include "surface.h"
 #include "timelog.h"
 #include "touch.h"
@@ -515,6 +516,55 @@ static void test_loop(void)
 	close(p[1]);
 }
 
+static void test_repaint(void)
+{
+	struct pk_repaint r;
+	pk_repaint_init(&r, 6, NULL);
+	const uint64_t t0 = 1000000, p = PK_REPAINT_PERIOD_US;
+	CHECK_EQ(pk_repaint_delay(&r, t0), 0); /* ingen flip än: måla direkt */
+	pk_repaint_flip(&r, t0);
+	/* 1 ms efter vblank: vänta till 6 ms före nästa. */
+	CHECK_EQ(pk_repaint_delay(&r, t0 + 1000), p - 6000 - 1000);
+	/* Redan inom fönstret: direkt, som utan fönster (aldrig senare än förr). */
+	CHECK_EQ(pk_repaint_delay(&r, t0 + p - 5000), 0);
+	CHECK_EQ(pk_repaint_delay(&r, t0 + p - 6000), 0);
+	/* Långt efter (vila): fasen räknas fram. */
+	CHECK_EQ(pk_repaint_delay(&r, t0 + 10 * p + 1000), p - 6000 - 1000);
+	/* Den som väntar och den som målar direkt siktar på samma vblank. */
+	pk_repaint_painted(&r, t0 + 1000 + (p - 7000));
+	CHECK_EQ(r.target, t0 + p);
+	pk_repaint_painted(&r, t0 + 1000);
+	CHECK_EQ(r.target, t0 + p);
+
+	/* Statistik: en missad av 100. */
+	char *buf = NULL;
+	size_t len = 0;
+	FILE *f = open_memstream(&buf, &len);
+	pk_repaint_init(&r, 6, f);
+	uint64_t t = t0;
+	pk_repaint_flip(&r, t);
+	for (int i = 0; i < 100; i++) {
+		pk_repaint_painted(&r, t + 1000);
+		t += i == 50 ? 2 * p : p; /* en flip landar en bildruta för sent */
+		pk_repaint_flip(&r, t);
+	}
+	fflush(f);
+	CHECK(buf && strstr(buf, "repaint: 1 av 100 bildrutor missade"));
+	fclose(f);
+	free(buf);
+
+	/* Perioden följer flipparna (50 Hz). */
+	pk_repaint_init(&r, 6, NULL);
+	for (t = t0; t < t0 + 200 * 20000; t += 20000)
+		pk_repaint_flip(&r, t);
+	CHECK(r.period_us > 19900 && r.period_us < 20100);
+
+	/* --repaint-ms 0: alltid direkt. */
+	pk_repaint_init(&r, 0, NULL);
+	pk_repaint_flip(&r, t0);
+	CHECK_EQ(pk_repaint_delay(&r, t0 + 1000), 0);
+}
+
 int main(void)
 {
 	test_abs_scaling();
@@ -525,6 +575,7 @@ int main(void)
 	test_touch_flags();
 	test_timelog();
 	test_loop();
+	test_repaint();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;

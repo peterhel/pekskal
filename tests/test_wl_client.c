@@ -9,6 +9,7 @@
 
 #include <wayland-client.h>
 
+#include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 struct tc {
@@ -29,6 +30,11 @@ struct tc {
 		struct xdg_toplevel *top;
 	} win[TC_WINDOWS];
 	int cur;
+	struct wl_subcompositor *subcomp;
+	struct wl_data_device_manager *ddm;
+	struct zxdg_decoration_manager_v1 *decoman;
+	struct wl_surface *sub_surf;
+	struct wl_subsurface *sub;
 	struct wl_surface *psurf;
 	struct xdg_surface *pxsurf;
 	struct xdg_popup *popup;
@@ -227,7 +233,6 @@ static const struct xdg_toplevel_listener top_listener = {
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t version)
 {
 	struct tc *c = d;
-	(void)version;
 	if (!strcmp(iface, wl_compositor_interface.name)) {
 		c->comp = wl_registry_bind(r, name, &wl_compositor_interface, 4);
 	} else if (!strcmp(iface, wl_shm_interface.name)) {
@@ -238,6 +243,15 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 	} else if (!strcmp(iface, wl_seat_interface.name)) {
 		c->seat = wl_registry_bind(r, name, &wl_seat_interface, 5);
 		wl_seat_add_listener(c->seat, &seat_listener, c);
+	} else if (!strcmp(iface, wl_subcompositor_interface.name)) {
+		c->subcomp = wl_registry_bind(r, name, &wl_subcompositor_interface, 1);
+		c->st->subcompositor = true;
+	} else if (!strcmp(iface, wl_data_device_manager_interface.name)) {
+		c->ddm = wl_registry_bind(r, name, &wl_data_device_manager_interface, 3);
+		c->st->data_device_manager = version >= 3;
+	} else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name)) {
+		c->decoman = wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
+		c->st->decoration_manager = true;
 	} else if (!strcmp(iface, wl_output_interface.name)) {
 		c->out = wl_registry_bind(r, name, &wl_output_interface, 3);
 		wl_output_add_listener(c->out, &out_listener, c);
@@ -390,6 +404,73 @@ static struct tc *setup(struct wl_display *dpy, struct tc_state *st, int flags)
 	c->reg = wl_display_get_registry(c->dpy);
 	wl_registry_add_listener(c->reg, &reg_listener, c);
 	return c;
+}
+
+void tc_commit(struct tc *c)
+{
+	wl_surface_commit(c->win[c->cur].surf);
+}
+
+static void deco_configure(void *d, struct zxdg_toplevel_decoration_v1 *deco, uint32_t mode)
+{
+	(void)deco;
+	((struct tc *)d)->st->deco_mode = mode;
+}
+
+static const struct zxdg_toplevel_decoration_v1_listener deco_listener = { .configure = deco_configure };
+
+void tc_decorate(struct tc *c)
+{
+	struct zxdg_toplevel_decoration_v1 *deco =
+		zxdg_decoration_manager_v1_get_toplevel_decoration(c->decoman, c->win[c->cur].top);
+	zxdg_toplevel_decoration_v1_add_listener(deco, &deco_listener, c);
+	zxdg_toplevel_decoration_v1_set_mode(deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+
+void tc_use_clipboard(struct tc *c)
+{
+	struct wl_data_device *dev = wl_data_device_manager_get_data_device(c->ddm, c->seat);
+	struct wl_data_source *src = wl_data_device_manager_create_data_source(c->ddm);
+	wl_data_source_offer(src, "text/plain;charset=utf-8");
+	wl_data_device_set_selection(dev, src, 0);
+	wl_data_source_destroy(src);
+	wl_data_device_release(dev);
+}
+
+void tc_sub_create(struct tc *c)
+{
+	c->sub_surf = wl_compositor_create_surface(c->comp);
+	c->sub = wl_subcompositor_get_subsurface(c->subcomp, c->sub_surf, c->win[c->cur].surf);
+	wl_subsurface_set_desync(c->sub);
+}
+
+void tc_sub_position(struct tc *c, int x, int y)
+{
+	wl_subsurface_set_position(c->sub, x, y);
+}
+
+void tc_sub_draw(struct tc *c, int w, int h, uint32_t argb)
+{
+	struct wl_surface *save = c->win[c->cur].surf;
+	c->win[c->cur].surf = c->sub_surf;
+	tc_draw(c, w, h, argb, 0, 0, w, h);
+	c->win[c->cur].surf = save;
+}
+
+void tc_sub_place(struct tc *c, bool above_parent)
+{
+	if (above_parent)
+		wl_subsurface_place_above(c->sub, c->win[c->cur].surf);
+	else
+		wl_subsurface_place_below(c->sub, c->win[c->cur].surf);
+}
+
+void tc_sub_destroy(struct tc *c)
+{
+	wl_subsurface_destroy(c->sub);
+	wl_surface_destroy(c->sub_surf);
+	c->sub = NULL;
+	c->sub_surf = NULL;
 }
 
 struct tc *tc_connect(const char *socket, struct tc_state *st)
