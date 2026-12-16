@@ -13,7 +13,7 @@ B := build
 # Från skalet, kompileras härifrån utan att ändras.
 PK := fb font mm zones
 # Det som går att testa på värden utan Wayland, mpv och curl.
-CORE := list conf jf localdir gesture ui app
+CORE := list conf json jf localdir gesture ui app
 PK_O := $(PK:%=$(B)/pk_%.o)
 CORE_O := $(CORE:%=$(B)/%.o)
 APP_O := $(B)/http.o $(B)/player.o $(B)/main.o $(B)/xdg-shell-protocol.o
