@@ -246,10 +246,16 @@ static void out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, in
 	c->st->mode_h = h;
 }
 
+static void out_done(void *d, struct wl_output *o)
+{
+	(void)o;
+	((struct tc *)d)->st->out_done++;
+}
+
 static const struct wl_output_listener out_listener = {
 	.geometry = out_geometry,
 	.mode = out_mode,
-	.done = nop,
+	.done = out_done,
 	.scale = nop,
 	.name = nop,
 	.description = nop,

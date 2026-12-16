@@ -37,6 +37,7 @@ struct cl {
 	struct wl_list toplevels; /* struct surf.link */
 	bool mapped;              /* senast rapporterat till map_cb */
 	bool landscape;           /* visas liggande (pk_wl_set_landscape) */
+	int out_w, out_h;         /* senaste wl_output-mode till klienten, 0 = inget skickat */
 	bool dying;               /* rivs: skicka inget, städa bara */
 };
 
@@ -86,7 +87,7 @@ struct pk_wl {
 	struct wl_listener client_created;
 	struct wl_list clients; /* struct cl.link */
 	struct cl *shown;       /* den som ritas i appytan, NULL = ingen */
-	struct wl_list keyboards, touches, pointers; /* alla klienters */
+	struct wl_list keyboards, touches, pointers, outputs; /* alla klienters */
 	/* Frame-callbacks: next skickas vid nästa flip, later vid flippen därefter. */
 	struct wl_list frames_next, frames_later;
 	/* Blir det ingen flip skickas next ändå, högst en gång per FRAME_MS. */
@@ -496,12 +497,48 @@ static void send_configure(struct pk_wl *wl, struct surf *s)
 	xdg_surface_send_configure(s->xdg, wl_display_next_serial(wl->dpy));
 }
 
-/* Alla klientens konfigurerade toplevels (efter byte av storlek eller visad klient). */
+/*
+ * wl_output som klienten ser den: en skärm lika stor som dess appyta (liggande 1280x800 för en
+ * liggande klient), med millimetrarna i samma proportion. SDL tar mode som helskärmens storlek.
+ */
+static void send_output(struct pk_wl *wl, struct wl_resource *r, int w, int h)
+{
+	const struct pk_fb *fb = pk_display_back(wl->disp);
+	bool rot = w > h && fb->w < fb->h; /* klientens bredd är skärmens höjd */
+	int sw = rot ? fb->h : fb->w, sh = rot ? fb->w : fb->h;
+	int mw = rot ? wl->h_mm : wl->w_mm, mh = rot ? wl->w_mm : wl->h_mm;
+	wl_output_send_geometry(r, 0, 0, sw > 0 ? mw * w / sw : 0, sh > 0 ? mh * h / sh : 0,
+				WL_OUTPUT_SUBPIXEL_UNKNOWN, "pekskal", "panel", WL_OUTPUT_TRANSFORM_NORMAL);
+	wl_output_send_mode(r, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, w, h, 60000);
+	if (wl_resource_get_version(r) >= WL_OUTPUT_SCALE_SINCE_VERSION)
+		wl_output_send_scale(r, 1);
+	if (wl_resource_get_version(r) >= WL_OUTPUT_DONE_SINCE_VERSION)
+		wl_output_send_done(r);
+}
+
+/* Klientens wl_output igen om dess appyta bytt storlek (liggande/stående, ny appyta). */
+static void update_outputs(struct cl *cl)
+{
+	int w, h;
+	cl_size(cl->wl, cl, &w, &h);
+	if (cl->dying || (w == cl->out_w && h == cl->out_h))
+		return;
+	cl->out_w = w;
+	cl->out_h = h;
+	struct wl_resource *r;
+	wl_resource_for_each(r, &cl->wl->outputs)
+		if (wl_resource_get_client(r) == cl->client)
+			send_output(cl->wl, r, w, h);
+}
+
+/* Alla klientens konfigurerade toplevels (efter byte av storlek eller visad klient), och dess
+ * wl_output om storleken ändrats. */
 static void configure_all(struct cl *cl)
 {
 	struct surf *s;
 	if (cl->dying)
 		return;
+	update_outputs(cl);
 	wl_list_for_each(s, &cl->toplevels, link)
 		if (s->configured)
 			send_configure(cl->wl, s);
@@ -1167,17 +1204,13 @@ static void bind_decoman(struct wl_client *c, void *data, uint32_t version, uint
 static void bind_output(struct wl_client *c, void *data, uint32_t version, uint32_t id)
 {
 	struct pk_wl *wl = data;
-	struct wl_resource *r = create_inert(c, &wl_output_interface, version, id, NULL, NULL);
-	if (!r)
+	struct cl *cl = cl_of(c);
+	struct wl_resource *r = create_inert(c, &wl_output_interface, version, id, unlink_res, wl);
+	if (!r || !cl)
 		return;
-	struct pk_fb *fb = pk_display_back(wl->disp);
-	wl_output_send_geometry(r, 0, 0, wl->w_mm, wl->h_mm, WL_OUTPUT_SUBPIXEL_UNKNOWN, "pekskal", "panel",
-				WL_OUTPUT_TRANSFORM_NORMAL);
-	wl_output_send_mode(r, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, fb->w, fb->h, 60000);
-	if (version >= WL_OUTPUT_SCALE_SINCE_VERSION)
-		wl_output_send_scale(r, 1);
-	if (version >= WL_OUTPUT_DONE_SINCE_VERSION)
-		wl_output_send_done(r);
+	wl_list_insert(&wl->outputs, wl_resource_get_link(r));
+	cl_size(wl, cl, &cl->out_w, &cl->out_h);
+	send_output(wl, r, cl->out_w, cl->out_h);
 }
 
 /* ---- wl_seat ---- */
@@ -1507,6 +1540,7 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	wl_list_init(&wl->keyboards);
 	wl_list_init(&wl->touches);
 	wl_list_init(&wl->pointers);
+	wl_list_init(&wl->outputs);
 	wl_list_init(&wl->frames_next);
 	wl_list_init(&wl->frames_later);
 	wl_list_init(&wl->clients);

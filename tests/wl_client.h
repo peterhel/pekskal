@@ -33,7 +33,7 @@ struct tc_state {
 	int closes;     /* xdg_toplevel.close */
 	int frames_done;
 	int releases;
-	int out_w_mm, out_h_mm, mode_w, mode_h;
+	int out_w_mm, out_h_mm, mode_w, mode_h, out_done;
 	int keymap_size;
 	bool keymap_ok; /* kunde mappas och innehåller åäö */
 	int enters, leaves;

@@ -327,10 +327,12 @@ static void test_client(void)
 		return;
 	pump(c, NULL);
 	CHECK(st.globals);
+	/* wl_output är appytan: 800x840, millimetrarna i samma proportion som skärmens. */
 	CHECK_EQ(st.out_w_mm, 107);
-	CHECK_EQ(st.out_h_mm, 172);
-	CHECK_EQ(st.mode_w, SCREEN_W);
-	CHECK_EQ(st.mode_h, SCREEN_H);
+	CHECK_EQ(st.out_h_mm, 172 * app_rect.h / SCREEN_H);
+	CHECK_EQ(st.mode_w, app_rect.w);
+	CHECK_EQ(st.mode_h, app_rect.h);
+	CHECK_EQ(st.out_done, 1);
 	CHECK(st.keymap_ok);
 	CHECK(st.keymap_size > 0);
 
@@ -1028,8 +1030,17 @@ static void test_landscape(void)
 	if (!a)
 		return;
 	struct wl_client *wa = last_client;
+	pump(a, NULL);
+	CHECK_EQ(sa.mode_w, app_rect.w);
+	int done0 = sa.out_done;
 	pk_wl_set_landscape(S.wl, wa, true);
 	pump(a, NULL);
+	/* wl_output följer med: liggande appyta, millimetrarna vridna, ny done. */
+	CHECK_EQ(sa.mode_w, land.h);
+	CHECK_EQ(sa.mode_h, land.w);
+	CHECK_EQ(sa.out_w_mm, 172 * land.h / SCREEN_H);
+	CHECK_EQ(sa.out_h_mm, 107);
+	CHECK_EQ(sa.out_done, done0 + 1);
 	tc_make_toplevel(a);
 	pump(a, NULL);
 	CHECK_EQ(sa.cfg_w, land.h);
@@ -1073,6 +1084,9 @@ static void test_landscape(void)
 	pump(a, b);
 	CHECK_EQ(sb.cfg_w, app_rect.w);
 	CHECK_EQ(sb.cfg_h, app_rect.h);
+	CHECK_EQ(sb.mode_w, app_rect.w);
+	CHECK_EQ(sa.mode_w, land.h); /* den dolda liggande har kvar sin */
+	CHECK_EQ(sa.out_done, done0 + 1);
 	CHECK(!app->rot);
 	CHECK(pk_rect_contains(app->rect, app_rect) && pk_rect_contains(app_rect, app->rect));
 	CHECK(!sa.activated);
@@ -1102,6 +1116,9 @@ static void test_landscape(void)
 	CHECK(!app->rot);
 	CHECK_EQ(sa.cfg_w, app_rect.w);
 	CHECK_EQ(sa.cfg_h, app_rect.h);
+	CHECK_EQ(sa.mode_w, app_rect.w);
+	CHECK_EQ(sa.mode_h, app_rect.h);
+	CHECK_EQ(sa.out_done, done0 + 2);
 
 	tc_disconnect(b);
 	close_window(a);
