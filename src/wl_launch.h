@@ -10,7 +10,6 @@
 #include <stdbool.h>
 #include <sys/types.h>
 
-#define PK_APP_DEFAULT_CMD "foot"
 #define PK_APP_DEFAULT_USER "phablet"
 
 struct pk_launch_user {
