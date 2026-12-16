@@ -41,6 +41,11 @@ const char *pk_wl_socket(const struct pk_wl *wl);
 struct wl_client *pk_wl_add_client_fd(struct pk_wl *wl, int fd);
 void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data);
 void pk_wl_set_commit_cb(struct pk_wl *wl, pk_wl_commit_cb cb, void *data);
+/* Är en klient ansluten (med eller utan fönster)? */
+bool pk_wl_has_client(const struct pk_wl *wl);
+/* En timer i wayland-loopen (som pk_wl_fd väcker): cb körs när den löper ut. */
+struct wl_event_source;
+struct wl_event_source *pk_wl_add_timer(struct pk_wl *wl, int (*cb)(void *data), void *data);
 /* Har klienten ett fönster med innehåll i appytan? */
 bool pk_wl_mapped(const struct pk_wl *wl);
 

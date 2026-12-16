@@ -35,6 +35,7 @@ struct pk_home {
 	char text[PK_HOME_TEXT_MAX];
 	int len;
 	bool app_shown; /* textraden är en Hem-knapp */
+	bool busy;      /* app-rutan markerad: appen startar */
 	pk_home_on_app on_app;
 	void *app_data;
 };
@@ -45,6 +46,8 @@ int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 void pk_home_set_on_app(struct pk_home *h, pk_home_on_app cb, void *data);
 /* Appen visas (true): textraden blir en Hem-zon som ger on_app(PK_HOME_HOME). false: text igen. */
 void pk_home_set_app_shown(struct pk_home *h, bool shown);
+/* Markera app-rutan medan appen startar (true) eller visa den som vanligt (false). */
+void pk_home_set_busy(struct pk_home *h, bool busy);
 /* Skriv i textraden: tecken läggs till, "\b" raderar ett tecken, "\n" tömmer raden.
  * Har samma form som pk_kbd_on_key och är tangentbordets standardmottagare. */
 void pk_home_type(void *home, const char *utf8, uint32_t keysym);

@@ -22,6 +22,7 @@
 #include "touch.h"
 #include "ui_shell.h"
 #include "wl_app.h"
+#include "wl_launch.h"
 #include "wl_server.h"
 
 struct shell {
@@ -105,6 +106,7 @@ static void prepare(void *data)
 				s->loop.quit = true;
 		}
 	}
+	pk_app_reap(&s->app); /* även utan signalfd: ett dött barn väcker loopen via sin socket */
 	pk_wl_flush(s->wl);
 }
 
@@ -132,8 +134,13 @@ static void on_signal(void *data, int fd, short revents)
 	(void)revents;
 	struct shell *s = data;
 	struct signalfd_siginfo si;
-	if (read(fd, &si, sizeof(si)) == sizeof(si))
-		fprintf(stderr, "pekskal: signal %u, avslutar\n", si.ssi_signo);
+	if (read(fd, &si, sizeof(si)) != sizeof(si))
+		return;
+	if (si.ssi_signo == SIGCHLD) {
+		pk_app_reap(&s->app);
+		return;
+	}
+	fprintf(stderr, "pekskal: signal %u, avslutar\n", si.ssi_signo);
 	s->loop.quit = true;
 }
 
@@ -150,6 +157,7 @@ static void usage(void)
 	fprintf(stderr, "användning: pekskal [--card /dev/dri/card1] [--input /dev/input/event0]\n"
 			"                [--mm BREDDxHÖJD] [--log FIL] [--font TTF] [--socket NAMN]\n"
 			"                [--repaint-ms MS (6, 0 = måla direkt)]\n"
+			"                [--app KOMMANDO (foot, \"\" = ingen)] [--app-user ANVÄNDARE (phablet)]\n"
 			"                [--swap-xy] [--invert-x] [--invert-y]\n");
 }
 
@@ -159,6 +167,7 @@ int main(int argc, char **argv)
 	const char *font = PK_DEFAULT_FONT;
 	const char *socket = NULL;
 	int repaint_ms = PK_REPAINT_DEFAULT_MS;
+	const char *app_cmd = PK_APP_DEFAULT_CMD, *app_user = PK_APP_DEFAULT_USER;
 	int flag_w_mm = 0, flag_h_mm = 0;
 	unsigned touch_flags = 0;
 	static const struct option opts[] = {
@@ -169,6 +178,8 @@ int main(int argc, char **argv)
 		{ "font", required_argument, NULL, 'f' },
 		{ "socket", required_argument, NULL, 'w' },
 		{ "repaint-ms", required_argument, NULL, 'r' },
+		{ "app", required_argument, NULL, 'a' },
+		{ "app-user", required_argument, NULL, 'u' },
 		{ "swap-xy", no_argument, NULL, 's' },
 		{ "invert-x", no_argument, NULL, 'x' },
 		{ "invert-y", no_argument, NULL, 'y' },
@@ -182,6 +193,8 @@ int main(int argc, char **argv)
 		case 'l': logpath = optarg; break;
 		case 'f': font = optarg; break;
 		case 'w': socket = optarg; break;
+		case 'a': app_cmd = optarg; break;
+		case 'u': app_user = optarg; break;
 		case 'r':
 			if (sscanf(optarg, "%d", &repaint_ms) != 1 || repaint_ms < 0 || repaint_ms > 16) {
 				usage();
@@ -206,7 +219,7 @@ int main(int argc, char **argv)
 	s.touch.fd = -1;
 	s.tfd = -1;
 	FILE *logf = stderr;
-	if (logpath && !(logf = fopen(logpath, "w"))) {
+	if (logpath && !(logf = fopen(logpath, "we"))) {
 		fprintf(stderr, "pekskal: %s: %s\n", logpath, strerror(errno));
 		return 1;
 	}
@@ -221,6 +234,7 @@ int main(int argc, char **argv)
 	sigaddset(&mask, SIGINT);
 	sigaddset(&mask, SIGTERM);
 	sigaddset(&mask, SIGHUP);
+	sigaddset(&mask, SIGCHLD);
 	sigprocmask(SIG_BLOCK, &mask, NULL);
 	s.sfd = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
 	if (s.sfd < 0) {
@@ -272,6 +286,8 @@ int main(int argc, char **argv)
 	fprintf(stderr, "pekskal: WAYLAND_DISPLAY=%s\n", pk_wl_socket(s.wl));
 	if (pk_app_init(&s.app, &s.ui, s.wl, &s.log))
 		goto out;
+	if (pk_app_set_command(&s.app, app_cmd, app_user))
+		fprintf(stderr, "pekskal: app-rutan startar ingen app\n");
 
 	pk_loop_init(&s.loop);
 	pk_loop_set_prepare(&s.loop, prepare, &s);
@@ -285,6 +301,7 @@ int main(int argc, char **argv)
 	ret = pk_loop_run(&s.loop) ? 1 : 0;
 
 out:
+	pk_app_finish(&s.app);
 	pk_wl_destroy(s.wl);
 	pk_touch_close(&s.touch);
 	pk_display_close(s.disp);
