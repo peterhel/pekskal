@@ -43,6 +43,31 @@ static int fit(struct pk_home *h, int size_px, const char *s, int w)
 	}
 }
 
+/* Högtalaren: en låda och en tratt som vidgas åt höger, s px hög, vänsterkant x, mitt cy. */
+static void draw_speaker(struct pk_fb *fb, int x, int cy, int s, uint32_t color)
+{
+	int box = s / 3;
+	pk_fb_fill(fb, (struct pk_rect){ x, cy - s / 6, box, s / 3 }, color);
+	for (int i = 0; i < box; i++) {
+		int half = s / 6 + (s / 2 - s / 6) * i / (box > 1 ? box - 1 : 1);
+		pk_fb_fill(fb, (struct pk_rect){ x + box + i, cy - half, 1, 2 * half }, color);
+	}
+}
+
+static void draw_volume(struct pk_home *h, struct pk_fb *fb)
+{
+	struct pk_rect v = h->vol;
+	int pad = pk_mm_to_px_x(&h->m, 1.0), s = h->text_px * 3 / 4;
+	draw_speaker(fb, v.x + pad, v.y + v.h / 2, s, LINE_FG);
+	char t[16];
+	if (h->vol_muted)
+		snprintf(t, sizeof(t), "tyst");
+	else
+		snprintf(t, sizeof(t), "%d %%", h->vol_pct);
+	int x = v.x + pad + 2 * (s / 3) + pad;
+	pk_font_draw(h->font, h->text_px, fb, v, x, baseline(h, h->text_px, v), t, LINE_FG);
+}
+
 static void draw_line(struct pk_home *h)
 {
 	struct pk_fb *fb = pk_surface_fb(h->comp, PK_SURF_BG);
@@ -59,7 +84,12 @@ static void draw_line(struct pk_home *h)
 		if (mid.w > 0)
 			pk_font_draw_centered(h->font, h->text_px, fb, mid, name, LINE_FG);
 	} else {
-		int avail = h->line.w - 2 * margin;
+		struct pk_rect clip = h->line;
+		if (h->vol_pct >= 0) {
+			clip.w -= h->vol.w;
+			draw_volume(h, fb);
+		}
+		int avail = clip.w - 2 * margin;
 		/* Ryms inte allt visas slutet: hoppa över tecken framifrån tills resten ryms. */
 		const char *start = h->text, *s = h->text;
 		int w = pk_font_width(h->font, h->text_px, h->text);
@@ -67,7 +97,7 @@ static void draw_line(struct pk_home *h)
 			w -= pk_font_advance(h->font, h->text_px, pk_utf8_next(&s));
 			start = s;
 		}
-		pk_font_draw(h->font, h->text_px, fb, h->line, h->line.x + margin, y, start, LINE_FG);
+		pk_font_draw(h->font, h->text_px, fb, clip, h->line.x + margin, y, start, LINE_FG);
 	}
 	pk_surface_damage(h->comp, PK_SURF_BG, h->line);
 }
@@ -143,6 +173,8 @@ int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 	h->initial_px = pk_mm_to_px_y(m, INITIAL_MM);
 	h->line = pk_mm_rect(m, 0, 0, m->w_mm, LINE_H_MM);
 	h->close = pk_mm_rect(m, m->w_mm - PK_HOME_CLOSE_MM, 0, PK_HOME_CLOSE_MM, LINE_H_MM);
+	h->vol = pk_mm_rect(m, m->w_mm - PK_HOME_VOL_MM, 0, PK_HOME_VOL_MM, LINE_H_MM);
+	h->vol_pct = -1;
 	if (layout(h))
 		return -1;
 	if (pk_surface_alloc(comp, PK_SURF_BG, 0, 0, m->w_px, m->h_px))
@@ -185,6 +217,24 @@ void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool busy, b
 	draw_tile(h, i);
 }
 
+void pk_home_set_volume(struct pk_home *h, int pct, bool muted)
+{
+	if (pct < 0)
+		pct = -1;
+	if (h->vol_pct == pct && h->vol_muted == muted)
+		return;
+	h->vol_pct = pct;
+	h->vol_muted = muted;
+	if (!h->app_shown)
+		draw_line(h);
+}
+
+void pk_home_set_on_volume(struct pk_home *h, void (*cb)(void *data), void *data)
+{
+	h->on_volume = cb;
+	h->vol_data = data;
+}
+
 void pk_home_set_app_shown(struct pk_home *h, const char *name)
 {
 	if (h->app_shown == (name != NULL) && (!name || !strcmp(h->app_name, name)))
@@ -221,6 +271,11 @@ bool pk_home_touch(struct pk_home *h, const struct pk_touch_event *ev)
 	if (h->app_shown && pk_rect_contains(h->line, pt)) {
 		if (h->on_app)
 			h->on_app(h->app_data, pk_rect_contains(h->close, pt) ? PK_HOME_CLOSE : PK_HOME_HOME);
+		return true;
+	}
+	if (!h->app_shown && h->vol_pct >= 0 && pk_rect_contains(h->vol, pt)) {
+		if (h->on_volume)
+			h->on_volume(h->vol_data);
 		return true;
 	}
 	const struct pk_zone *z = pk_zones_hit(&h->zones, ev->x, ev->y);

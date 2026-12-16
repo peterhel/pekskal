@@ -31,6 +31,7 @@ Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root
 
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
               [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
+              [--card-id rt5640] [--keys DEV] [--jack DEV] [--verbose]
 
 Hemmet visar en ruta per app (så många som ryms mellan textraden och tangentbordet). Listan
 läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal/apps.conf` (samma
@@ -47,3 +48,12 @@ markering). Medan en app visas är raden överst `< Hem`, appens namn och `×`, 
 `xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till SIGKILL. Dolda appar får inga bilder
 kopierade och frame-callbacks en gång per sekund. En klient som ansluter via socketen blir en
 egen app, 'okänd'.
+
+Volym: skalet läser mixern direkt (`/dev/snd/controlC<N>` för kortet `--card-id`, utan
+libasound) och styr `… Master Playback Volume`, gemensam för högtalare och hörlurar, i procent i
+dB-skala. Volymknapparna (första `/dev/input/event*` med `KEY_VOLUMEUP`, eller `--keys DEV`)
+stegar 6 %, upprepar efter 400 ms och sedan var 120 ms; båda samtidigt eller ned till 0 = tyst.
+Vid ändring syns en volymlist under textraden i 1,5 s, där tryck och drag ändrar volymen; på
+hemmet visar högtalarfältet till höger i textraden nivån och visar listen vid tryck. Hörlurar in
+(`SW_HEADPHONE_INSERT`, eller `--jack DEV`): högtalaren av och hörlurarna på, ut: tvärtom.
+Nivån sparas inte av skalet. `--verbose` loggar kortens och mixerns elementnamn.

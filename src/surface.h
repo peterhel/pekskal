@@ -1,5 +1,5 @@
 /*
- * Ytor och komposition. Högst tre ytor, ritade i ordning bakgrund, app, tangentbord.
+ * Ytor och komposition. Högst fyra ytor, ritade i ordning bakgrund, app, tangentbord, volymlist.
  * Varje yta har en egen CPU-buffert och en rektangel på skärmen. Ingen alfa: den översta
  * synliga ytan vinner. Bara skadade områden kopieras till backbufferten.
  */
@@ -10,7 +10,7 @@
 
 #include "fb.h"
 
-enum pk_surface_id { PK_SURF_BG, PK_SURF_APP, PK_SURF_KBD, PK_SURF_COUNT };
+enum pk_surface_id { PK_SURF_BG, PK_SURF_APP, PK_SURF_KBD, PK_SURF_VOL, PK_SURF_COUNT };
 
 #define PK_DAMAGE_MAX 16
 

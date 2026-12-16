@@ -1,0 +1,927 @@
+/*
+ * Värdtester för volymen: procent mot Master-värden och dB, mixern mot ett falskt kort (ioctl via
+ * funktionspekare, händelser genom en socketpair). Värdens /dev/snd rörs aldrig.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <linux/input.h>
+#include <sound/asound.h>
+#include <sound/tlv.h>
+
+#include "display.h"
+#include "mixer.h"
+#include "ui_shell.h"
+#include "ui_vol.h"
+#include "volkeys.h"
+#include "volume.h"
+
+#define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+static int failed, checks;
+
+#define CHECK(c)                                                                     \
+	do {                                                                         \
+		checks++;                                                            \
+		if (!(c)) {                                                          \
+			failed++;                                                    \
+			fprintf(stderr, "%s:%d: FEL: %s\n", __FILE__, __LINE__, #c); \
+		}                                                                    \
+	} while (0)
+
+#define CHECK_EQ(a, b)                                                                     \
+	do {                                                                               \
+		long long _a = (a), _b = (b);                                              \
+		checks++;                                                                  \
+		if (_a != _b) {                                                            \
+			failed++;                                                          \
+			fprintf(stderr, "%s:%d: FEL: %s = %lld, väntade %lld\n", __FILE__, \
+				__LINE__, #a, _a, _b);                                     \
+		}                                                                          \
+	} while (0)
+
+/* ---- Procent och dB ---- */
+
+static void test_pct_linear(void)
+{
+	struct pk_mixer_elem e = { .numid = 1, .min = 0, .max = 63 };
+	CHECK_EQ(pk_mixer_to_pct(&e, 0), 0);
+	CHECK_EQ(pk_mixer_to_pct(&e, 63), 100);
+	CHECK_EQ(pk_mixer_to_pct(&e, 1), 2);
+	CHECK_EQ(pk_mixer_to_pct(&e, 62), 98);
+	CHECK_EQ(pk_mixer_from_pct(&e, 0), 0);
+	CHECK_EQ(pk_mixer_from_pct(&e, 100), 63);
+	CHECK_EQ(pk_mixer_from_pct(&e, 50), 32);
+	CHECK_EQ(pk_mixer_from_pct(&e, 1), 1); /* över 0 % är aldrig tyst */
+	for (long r = 0; r <= 63; r++)
+		CHECK_EQ(pk_mixer_from_pct(&e, pk_mixer_to_pct(&e, r)), r);
+	/* Grovt element: mellan ändarna aldrig 0 eller 100. */
+	struct pk_mixer_elem g = { .numid = 1, .min = 0, .max = 1000 };
+	CHECK_EQ(pk_mixer_to_pct(&g, 1), 1);
+	CHECK_EQ(pk_mixer_to_pct(&g, 999), 99);
+	struct pk_mixer_elem off = { .numid = 1, .min = -10, .max = 10 };
+	CHECK_EQ(pk_mixer_to_pct(&off, 0), 50);
+	CHECK_EQ(pk_mixer_from_pct(&off, 50), 0);
+	CHECK_EQ(pk_mixer_from_pct(&off, -5), -10);
+	CHECK_EQ(pk_mixer_from_pct(&off, 120), 10);
+}
+
+static void test_pct_db(void)
+{
+	/* Som SOF:s volym: -90 dB i steg om 0,5 dB, tyst vid min, 0..180. */
+	unsigned tlv[] = { SNDRV_CTL_TLVT_DB_SCALE, 8, (unsigned)-9000, 50 | SNDRV_CTL_TLVD_DB_SCALE_MUTE };
+	struct pk_mixer_elem e = { .numid = 1, .min = 0, .max = 180 };
+	pk_mixer_parse_tlv(&e, tlv, sizeof(tlv));
+	CHECK_EQ(e.db, PK_DB_SCALE);
+	CHECK_EQ(e.db_min, -9000);
+	CHECK_EQ(e.db_step, 50);
+	int cdb;
+	CHECK(pk_mixer_db(&e, 180, &cdb) && cdb == 0);
+	CHECK(pk_mixer_db(&e, 0, &cdb) && cdb == -9000);
+	/* 90 dB är mer än 24: kubiskt, så att 50 % blir omkring -18 dB och inte -45. */
+	long r50 = pk_mixer_from_pct(&e, 50);
+	CHECK(pk_mixer_db(&e, r50, &cdb));
+	CHECK(cdb > -1900 && cdb < -1700);
+	CHECK(abs(pk_mixer_to_pct(&e, r50) - 50) <= 1); /* steg om 0,5 dB */
+	CHECK_EQ(pk_mixer_from_pct(&e, 0), 0);
+	CHECK_EQ(pk_mixer_from_pct(&e, 100), 180);
+	CHECK(pk_mixer_from_pct(&e, 6) > 0);
+	/* Stigande, och tillbaka inom en procent för varje steg om 6. */
+	long prev = -1;
+	for (int p = 0; p <= 100; p++) {
+		long r = pk_mixer_from_pct(&e, p);
+		CHECK(r >= prev);
+		prev = r;
+	}
+	for (int p = 0; p <= 100; p += 6) {
+		int back = pk_mixer_to_pct(&e, pk_mixer_from_pct(&e, p));
+		CHECK(back >= p - 1 && back <= p + 1);
+	}
+
+	/* Litet omfång (≤ 24 dB): linjärt i dB. MINMAX i en container. */
+	unsigned c[] = { SNDRV_CTL_TLVT_CONTAINER, 16, SNDRV_CTL_TLVT_DB_MINMAX, 8, (unsigned)-2000, 0 };
+	struct pk_mixer_elem m = { .numid = 1, .min = 0, .max = 20 };
+	pk_mixer_parse_tlv(&m, c, sizeof(c));
+	CHECK_EQ(m.db, PK_DB_MINMAX);
+	CHECK_EQ(m.db_max, 0);
+	CHECK_EQ(pk_mixer_to_pct(&m, 10), 50);
+	CHECK_EQ(pk_mixer_from_pct(&m, 25), 5);
+	CHECK(pk_mixer_db(&m, 5, &cdb) && cdb == -1500);
+
+	/* Okänd TLV (DB_RANGE): ingen dB-skala, linjärt. */
+	unsigned rng[] = { SNDRV_CTL_TLVT_DB_RANGE, 8, 0, 0 };
+	struct pk_mixer_elem l = { .numid = 1, .min = 0, .max = 100 };
+	pk_mixer_parse_tlv(&l, rng, sizeof(rng));
+	CHECK_EQ(l.db, PK_DB_NONE);
+	CHECK_EQ(pk_mixer_from_pct(&l, 37), 37);
+	/* Trasig längd läses inte utanför. */
+	unsigned bad[] = { SNDRV_CTL_TLVT_DB_SCALE, 400, 0, 0 };
+	struct pk_mixer_elem b = { .numid = 1, .min = 0, .max = 10 };
+	pk_mixer_parse_tlv(&b, bad, sizeof(bad));
+	CHECK_EQ(b.db, PK_DB_NONE);
+}
+
+/* ---- Falskt kort ---- */
+
+struct fake_elem {
+	const char *name;
+	int type;
+	unsigned count;
+	long min, max;
+	const unsigned *tlv;
+	unsigned tlv_bytes;
+	long val[2];
+};
+
+struct fake_card {
+	struct fake_elem e[8];
+	int n;
+	int ev;      /* skalets andra ände: händelser skrivs hit */
+	int writes;  /* ELEM_WRITE */
+	bool subscribed;
+};
+
+static const unsigned sof_tlv[] = { SNDRV_CTL_TLVT_DB_SCALE, 8, (unsigned)-9000, 50 | SNDRV_CTL_TLVD_DB_SCALE_MUTE };
+
+static void fake_init(struct fake_card *f)
+{
+	memset(f, 0, sizeof(*f));
+	f->e[f->n++] = (struct fake_elem){ "PGA1.0 1 Master Capture Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 180, NULL, 0, { 0 } };
+	f->e[f->n++] = (struct fake_elem){ "PGA1.0 1 Master Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 180,
+					   sof_tlv, sizeof(sof_tlv), { 90, 90 } };
+	f->e[f->n++] = (struct fake_elem){ "Speaker Playback Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 1, 0, 1, NULL, 0, { 1 } };
+	f->e[f->n++] = (struct fake_elem){ "Speaker Channel Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 2, 0, 1, NULL, 0, { 1, 1 } };
+	f->e[f->n++] = (struct fake_elem){ "HP Playback Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 1, 0, 1, NULL, 0, { 0 } };
+	f->e[f->n++] = (struct fake_elem){ "HP Channel Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 2, 0, 1, NULL, 0, { 0, 0 } };
+}
+
+static struct fake_elem *fake_elem(struct fake_card *f, unsigned numid)
+{
+	return numid >= 1 && numid <= (unsigned)f->n ? &f->e[numid - 1] : NULL;
+}
+
+static struct fake_elem *fake_by_name(struct fake_card *f, const char *name)
+{
+	for (int i = 0; i < f->n; i++)
+		if (!strcmp(f->e[i].name, name))
+			return &f->e[i];
+	return NULL;
+}
+
+/* Som kärnan: en ändring ger en händelse till den som prenumererar. */
+static void fake_notify(struct fake_card *f, unsigned numid)
+{
+	if (!f->subscribed)
+		return;
+	struct snd_ctl_event ev = { .type = SNDRV_CTL_EVENT_ELEM };
+	ev.data.elem.mask = SNDRV_CTL_EVENT_MASK_VALUE;
+	ev.data.elem.id.numid = numid;
+	CHECK_EQ(write(f->ev, &ev, sizeof(ev)), (long long)sizeof(ev));
+}
+
+/* Någon annan (alsactl, en app) ändrar ett värde. */
+static void fake_set(struct fake_card *f, const char *name, long v)
+{
+	struct fake_elem *e = fake_by_name(f, name);
+	e->val[0] = e->val[1] = v;
+	fake_notify(f, (unsigned)(e - f->e) + 1);
+}
+
+static int fake_ioctl(void *ctx, unsigned long req, void *arg)
+{
+	struct fake_card *f = ctx;
+	if (req == SNDRV_CTL_IOCTL_ELEM_LIST) {
+		struct snd_ctl_elem_list *l = arg;
+		l->count = f->n;
+		l->used = 0;
+		for (unsigned i = l->offset; i < (unsigned)f->n && l->used < l->space; i++) {
+			struct snd_ctl_elem_id *id = &l->pids[l->used++];
+			memset(id, 0, sizeof(*id));
+			id->numid = i + 1;
+			id->iface = SNDRV_CTL_ELEM_IFACE_MIXER;
+			snprintf((char *)id->name, sizeof(id->name), "%s", f->e[i].name);
+		}
+		return 0;
+	}
+	if (req == SNDRV_CTL_IOCTL_ELEM_INFO) {
+		struct snd_ctl_elem_info *in = arg;
+		struct fake_elem *e = fake_elem(f, in->id.numid);
+		if (!e)
+			return -1;
+		in->type = e->type;
+		in->count = e->count;
+		in->access = SNDRV_CTL_ELEM_ACCESS_READWRITE | (e->tlv ? SNDRV_CTL_ELEM_ACCESS_TLV_READ : 0);
+		in->value.integer.min = e->min;
+		in->value.integer.max = e->max;
+		return 0;
+	}
+	if (req == SNDRV_CTL_IOCTL_TLV_READ) {
+		struct snd_ctl_tlv *t = arg;
+		struct fake_elem *e = fake_elem(f, t->numid);
+		if (!e || !e->tlv || t->length < e->tlv_bytes)
+			return -1;
+		memcpy(t->tlv, e->tlv, e->tlv_bytes);
+		return 0;
+	}
+	if (req == SNDRV_CTL_IOCTL_ELEM_READ || req == SNDRV_CTL_IOCTL_ELEM_WRITE) {
+		struct snd_ctl_elem_value *v = arg;
+		struct fake_elem *e = fake_elem(f, v->id.numid);
+		if (!e)
+			return -1;
+		for (unsigned i = 0; i < e->count; i++) {
+			if (req == SNDRV_CTL_IOCTL_ELEM_READ) {
+				v->value.integer.value[i] = e->val[i];
+			} else if (v->value.integer.value[i] < e->min || v->value.integer.value[i] > e->max) {
+				errno = EINVAL;
+				return -1;
+			}
+		}
+		if (req == SNDRV_CTL_IOCTL_ELEM_WRITE) {
+			f->writes++;
+			bool changed = false;
+			for (unsigned i = 0; i < e->count; i++) {
+				changed |= e->val[i] != v->value.integer.value[i];
+				e->val[i] = v->value.integer.value[i];
+			}
+			if (changed)
+				fake_notify(f, v->id.numid);
+		}
+		return 0;
+	}
+	if (req == SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS) {
+		f->subscribed = *(int *)arg;
+		return 0;
+	}
+	return -1;
+}
+
+/* Mixern på det falska kortet; skalets ände av socketpairen blir mx->fd. */
+static int fake_attach_log(struct fake_card *f, struct pk_mixer *mx, bool verbose, FILE *log)
+{
+	int sv[2];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv))
+		return -1;
+	f->ev = sv[1];
+	return pk_mixer_attach(mx, sv[0], fake_ioctl, f, verbose, log);
+}
+
+static int fake_attach(struct fake_card *f, struct pk_mixer *mx)
+{
+	int sv[2];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv))
+		return -1;
+	f->ev = sv[1];
+	return pk_mixer_attach(mx, sv[0], fake_ioctl, f, true, stderr);
+}
+
+static void fake_finish(struct fake_card *f, struct pk_mixer *mx)
+{
+	pk_mixer_close(mx);
+	close(f->ev);
+}
+
+static void test_mixer(void)
+{
+	struct fake_card f;
+	struct pk_mixer mx;
+	fake_init(&f);
+	CHECK_EQ(fake_attach(&f, &mx), 0);
+	/* Playback, inte Capture med samma början. */
+	CHECK_EQ(mx.master.numid, 2);
+	CHECK_EQ(mx.master.count, 2);
+	CHECK_EQ(mx.master.max, 180);
+	CHECK_EQ(mx.master.db, PK_DB_SCALE);
+	CHECK_EQ(mx.raw, 90);
+	CHECK(f.subscribed);
+	CHECK_EQ(mx.sw[PK_MIX_SPK].numid, 3);
+	CHECK_EQ(mx.sw[PK_MIX_HP_CH].numid, 6);
+	CHECK_EQ(mx.sw[PK_MIX_HP_CH].count, 2);
+
+	/* Skriv Master: alla kanaler, egen händelse ger ingen ändring. */
+	CHECK_EQ(pk_mixer_set_master(&mx, 120), 0);
+	CHECK_EQ(f.e[1].val[0], 120);
+	CHECK_EQ(f.e[1].val[1], 120);
+	CHECK(!pk_mixer_dispatch(&mx));
+	/* Någon annan ändrar: syns. Andra element: inte. */
+	fake_set(&f, "PGA1.0 1 Master Playback Volume", 60);
+	CHECK(pk_mixer_dispatch(&mx));
+	CHECK_EQ(mx.raw, 60);
+	fake_set(&f, "Speaker Playback Switch", 0);
+	CHECK(!pk_mixer_dispatch(&mx));
+	CHECK(!pk_mixer_dispatch(&mx)); /* inget kvar att läsa */
+
+	CHECK_EQ(pk_mixer_set_switch(&mx, PK_MIX_HP_CH, true), 0);
+	CHECK_EQ(f.e[5].val[0], 1);
+	CHECK_EQ(f.e[5].val[1], 1);
+	CHECK_EQ(pk_mixer_set_master(&mx, 500), -1); /* utanför: kortet säger nej */
+	CHECK_EQ(mx.raw, 60);
+	fake_finish(&f, &mx);
+
+	/* Utan Master: fel. Utan switchar: de hoppas över tyst. */
+	fake_init(&f);
+	f.e[1].name = "Headphone Volume";
+	CHECK_EQ(fake_attach(&f, &mx), -1);
+	fake_finish(&f, &mx);
+	fake_init(&f);
+	f.n = 2;
+	CHECK_EQ(fake_attach(&f, &mx), 0);
+	CHECK_EQ(mx.sw[PK_MIX_SPK].numid, 0);
+	int w = f.writes;
+	CHECK_EQ(pk_mixer_set_switch(&mx, PK_MIX_SPK, false), 0);
+	CHECK_EQ(f.writes, w);
+	fake_finish(&f, &mx);
+}
+
+/* Linjär reserv: en rad med --verbose (och bara då) om varför dB-skalan saknas. */
+static void test_mixer_linear_log(void)
+{
+	static const unsigned range[] = { SNDRV_CTL_TLVT_DB_RANGE, 8, 0, 0 };
+	struct { const unsigned *tlv; unsigned bytes; const char *why; } c[] = {
+		{ range, sizeof(range), "DB_RANGE" },
+		{ NULL, 0, "ingen TLV" },
+		{ sof_tlv, 1000, "gick inte att läsa" }, /* större än bufferten: kortet säger nej */
+	};
+	for (unsigned i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		for (int verbose = 0; verbose < 2; verbose++) {
+			char *buf = NULL;
+			size_t len = 0;
+			FILE *log = open_memstream(&buf, &len);
+			struct fake_card f;
+			struct pk_mixer mx;
+			fake_init(&f);
+			f.e[1].tlv = c[i].tlv;
+			f.e[1].tlv_bytes = c[i].bytes;
+			CHECK_EQ(fake_attach_log(&f, &mx, verbose, log), 0);
+			fclose(log);
+			CHECK_EQ(mx.master.db, PK_DB_NONE);
+			CHECK_EQ(pk_mixer_from_pct(&mx.master, 50), 90);
+			bool line = strstr(buf, "mappas linjärt") && strstr(buf, c[i].why);
+			CHECK(line == (verbose != 0));
+			free(buf);
+			fake_finish(&f, &mx);
+		}
+	}
+	/* Med dB-skala: ingen sådan rad. */
+	char *buf = NULL;
+	size_t len = 0;
+	FILE *log = open_memstream(&buf, &len);
+	struct fake_card f;
+	struct pk_mixer mx;
+	fake_init(&f);
+	CHECK_EQ(fake_attach_log(&f, &mx, true, log), 0);
+	fclose(log);
+	CHECK(!strstr(buf, "linjärt"));
+	free(buf);
+	fake_finish(&f, &mx);
+}
+
+/* ---- Knapparna med falsk klocka ---- */
+
+#define MS 1000ull
+
+static void test_volkeys(void)
+{
+	struct pk_volkeys k;
+	pk_volkeys_init(&k);
+	uint64_t t = 1000 * MS;
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+	/* Ett tryck: ett steg, sedan inget. */
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t), PK_VOL_UP);
+	CHECK_EQ(pk_volkeys_deadline(&k), t + 400 * MS);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 0, t + 100 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 500 * MS), PK_VOL_NONE);
+
+	/* Hålls: nästa efter 400 ms, sedan var 120 ms; kärnans upprepning (2) räknas inte. */
+	t = 2000 * MS;
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 1, t), PK_VOL_DOWN);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 2, t + 250 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 399 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 400 * MS), PK_VOL_DOWN);
+	CHECK_EQ(pk_volkeys_deadline(&k), t + 520 * MS);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 519 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 520 * MS), PK_VOL_DOWN);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 640 * MS), PK_VOL_DOWN);
+	/* Sen väckning: ett steg, inte en skur. */
+	CHECK_EQ(pk_volkeys_tick(&k, t + 2000 * MS), PK_VOL_DOWN);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 2000 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_deadline(&k), t + 2120 * MS);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 0, t + 2100 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+
+	/* Båda: tyst en gång, ingen upprepning, inget mer förrän båda släppts. */
+	t = 5000 * MS;
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t), PK_VOL_UP);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 1, t + 30 * MS), PK_VOL_MUTE);
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 1000 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 0, t + 1100 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 1, t + 1200 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 2000 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 0, t + 2100 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 0, t + 2200 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 1, t + 2300 * MS), PK_VOL_DOWN);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 0, t + 2400 * MS), PK_VOL_NONE);
+	/* Andra tangenter och dubbla ned bryr den sig inte om. */
+	CHECK_EQ(pk_volkeys_key(&k, KEY_POWER, 1, t), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t + 3000 * MS), PK_VOL_UP);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t + 3100 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_deadline(&k), t + 3400 * MS);
+
+	/* Sync: en knapp som fortfarande är nere behålls, en som släppts släpps, missade tryck matas inte. */
+	pk_volkeys_sync(&k, true, false, t + 3200 * MS);
+	CHECK(k.up);
+	CHECK_EQ(pk_volkeys_deadline(&k), t + 3400 * MS);
+	pk_volkeys_sync(&k, false, true, t + 3200 * MS);
+	CHECK(!k.up && !k.down);
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+	/* Båda nere, en släppt under SYN_DROPPED: fortfarande ingen upprepning. */
+	pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t);
+	pk_volkeys_key(&k, KEY_VOLUMEDOWN, 1, t);
+	pk_volkeys_sync(&k, true, false, t);
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+	pk_volkeys_sync(&k, false, false, t);
+	CHECK(!k.both);
+}
+
+/* ---- Listen, headless ---- */
+
+struct rig {
+	struct pk_display *d;
+	struct pk_comp c;
+	struct pk_metrics m;
+	struct pk_ui ui;
+};
+
+static void frame(struct rig *r)
+{
+	pk_comp_paint(&r->c, pk_display_back(r->d));
+	CHECK_EQ(pk_display_flip(r->d), 0);
+}
+
+static int rig_open(struct rig *r)
+{
+	memset(r, 0, sizeof(*r));
+	r->m = (struct pk_metrics){ 800, 1280, 107, 172 };
+	r->d = pk_display_open_headless(r->m.w_px, r->m.h_px);
+	pk_comp_init(&r->c, r->m.w_px, r->m.h_px);
+	int ret = pk_ui_init(&r->ui, &r->c, &r->m, FONT);
+	CHECK_EQ(ret, 0);
+	if (ret)
+		return -1;
+	frame(r);
+	frame(r);
+	return 0;
+}
+
+static void rig_close(struct rig *r)
+{
+	pk_ui_finish(&r->ui);
+	pk_comp_finish(&r->c);
+	pk_display_close(r->d);
+}
+
+static uint32_t screen_px(struct rig *r, int x, int y)
+{
+	return *pk_fb_at(pk_display_front(r->d), x, y) & 0xffffff;
+}
+
+static struct pk_touch_event tev(enum pk_touch_type type, int slot, int x, int y)
+{
+	return (struct pk_touch_event){ type, slot, x, y, 0 };
+}
+
+static void test_volbar(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	struct pk_volbar b;
+	int y0 = r.ui.home.line.y + r.ui.home.line.h;
+	CHECK_EQ(pk_volbar_init(&b, &r.c, r.ui.font, &r.m, y0), 0);
+	CHECK(!pk_volbar_visible(&b));
+	CHECK(!pk_comp_has_damage(&r.c));
+	CHECK_EQ(pk_volbar_deadline(&b), 0);
+	/* 12 mm hög, hela bredden, under textraden. */
+	CHECK_EQ(b.rect.y, y0);
+	CHECK_EQ(b.rect.w, 800);
+	CHECK_EQ(b.rect.h, pk_mm_to_px_y(&r.m, 12));
+	int bx = b.rect.x + b.track.x, by = b.rect.y + b.rect.h / 2, bw = b.track.w;
+	uint32_t home = screen_px(&r, 400, by);
+
+	int pct;
+	struct pk_touch_event ev = tev(PK_TOUCH_DOWN, 0, 400, by);
+	CHECK(!pk_volbar_touch(&b, &ev, 0, &pct)); /* osynlig: tar inget */
+	pk_volbar_set(&b, 30, false);
+	CHECK(!pk_comp_has_damage(&r.c)); /* osynlig: ritas inte */
+
+	uint64_t t = 1000 * MS;
+	pk_volbar_show(&b, 45, false, t);
+	CHECK(pk_volbar_visible(&b));
+	/* Bara listen är skadad. */
+	CHECK_EQ(r.c.cur.n, 1);
+	CHECK(pk_rect_contains(b.rect, r.c.cur.r[0]) && pk_rect_contains(r.c.cur.r[0], b.rect));
+	frame(&r);
+	CHECK_EQ(screen_px(&r, bx + 2, by), 0x3090e0);           /* stapeln */
+	CHECK_EQ(screen_px(&r, bx + bw - 2, by), 0x505050);      /* resten */
+	CHECK_EQ(screen_px(&r, 2, b.rect.y + 2), 0x181818);      /* listens kant */
+	CHECK_EQ(screen_px(&r, 400, b.rect.y + b.rect.h), home); /* under listen: hemmet */
+	/* Procenten i mitten: vita pixlar där. */
+	int white = 0;
+	for (int x = bx + bw / 2 - 40; x < bx + bw / 2 + 40; x++)
+		white += screen_px(&r, x, by) == 0xffffff;
+	CHECK(white > 0);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "volbar.ppm"), 0);
+	CHECK_EQ(pk_volbar_deadline(&b), t + 1500 * MS);
+
+	/* Visas igen: tiden förlängs, samma nivå ritar inget. */
+	pk_volbar_show(&b, 45, false, t + 500 * MS);
+	CHECK(!pk_comp_has_damage(&r.c));
+	CHECK_EQ(pk_volbar_deadline(&b), t + 2000 * MS);
+
+	/* Tryck och drag: nivån under fingret; inte gömd medan fingret ligger kvar. */
+	ev = tev(PK_TOUCH_DOWN, 1, bx + (bw - 1) * 3 / 4, by);
+	CHECK(pk_volbar_touch(&b, &ev, t + 600 * MS, &pct));
+	CHECK_EQ(pct, 75);
+	CHECK_EQ(pk_volbar_deadline(&b), 0);
+	ev = tev(PK_TOUCH_DOWN, 2, bx + 10, by); /* ett finger till: inte listens */
+	CHECK(!pk_volbar_touch(&b, &ev, t + 600 * MS, &pct));
+	ev = tev(PK_TOUCH_MOTION, 2, bx + 10, by);
+	CHECK(!pk_volbar_touch(&b, &ev, t + 600 * MS, &pct));
+	ev = tev(PK_TOUCH_MOTION, 1, 0, 600); /* drag långt utanför: ändå listens, 0 % */
+	CHECK(pk_volbar_touch(&b, &ev, t + 700 * MS, &pct));
+	CHECK_EQ(pct, 0);
+	ev = tev(PK_TOUCH_MOTION, 1, 799, by);
+	CHECK(pk_volbar_touch(&b, &ev, t + 700 * MS, &pct));
+	CHECK_EQ(pct, 100);
+	pk_volbar_tick(&b, t + 5000 * MS);
+	CHECK(pk_volbar_visible(&b));
+	ev = tev(PK_TOUCH_UP, 1, 799, by);
+	CHECK(pk_volbar_touch(&b, &ev, t + 5000 * MS, &pct));
+	CHECK_EQ(pct, -1);
+	CHECK_EQ(pk_volbar_deadline(&b), t + 6500 * MS);
+	ev = tev(PK_TOUCH_DOWN, 1, 400, b.rect.y + b.rect.h + 5); /* under listen */
+	CHECK(!pk_volbar_touch(&b, &ev, t + 5000 * MS, &pct));
+
+	/* Tyst: grå stapel med den sparade nivån. */
+	pk_volbar_set(&b, 50, true);
+	CHECK(pk_comp_has_damage(&r.c));
+	frame(&r);
+	CHECK_EQ(screen_px(&r, bx + 2, by), 0x808080);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "volbar-tyst.ppm"), 0);
+
+	/* Gömd i tid: hemmet syns igen där listen var. */
+	pk_volbar_tick(&b, t + 6499 * MS);
+	CHECK(pk_volbar_visible(&b));
+	pk_volbar_tick(&b, t + 6500 * MS);
+	CHECK(!pk_volbar_visible(&b));
+	CHECK_EQ(pk_volbar_deadline(&b), 0);
+	frame(&r);
+	CHECK_EQ(screen_px(&r, 400, by), home);
+	frame(&r); /* den andra buffern får också hemmet */
+	CHECK_EQ(screen_px(&r, 400, by), home);
+	rig_close(&r);
+}
+
+/* ---- Volymfältet i hemmets textrad ---- */
+
+static int vol_taps;
+static void on_volume(void *data)
+{
+	(void)data;
+	vol_taps++;
+}
+
+static int app_taps;
+static void on_app(void *data, int app)
+{
+	(void)data;
+	(void)app;
+	app_taps++;
+}
+
+/* Antal mörka (text-) pixlar i r på skärmen. */
+static int dark_px(struct rig *r, struct pk_rect a)
+{
+	int n = 0;
+	for (int y = a.y; y < a.y + a.h; y++)
+		for (int x = a.x; x < a.x + a.w; x++)
+			n += (screen_px(r, x, y) & 0xff) < 0x80;
+	return n;
+}
+
+static void test_home_field(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	struct pk_home *h = &r.ui.home;
+	pk_home_set_on_volume(h, on_volume, NULL);
+	pk_home_set_on_app(h, on_app, NULL);
+	struct pk_rect v = h->vol;
+	CHECK_EQ(v.w, pk_mm_to_px_x(&r.m, 107) - pk_mm_to_px_x(&r.m, 107 - 24));
+	CHECK_EQ(v.x + v.w, 800);
+	CHECK_EQ(dark_px(&r, v), 0); /* ingen mixer: inget fält */
+	struct pk_touch_event ev = tev(PK_TOUCH_DOWN, 0, v.x + v.w / 2, v.y + v.h / 2);
+	CHECK(!pk_home_touch(h, &ev));
+	CHECK_EQ(vol_taps, 0);
+
+	pk_home_set_volume(h, 45, false);
+	CHECK(pk_comp_has_damage(&r.c));
+	CHECK(pk_rect_contains(h->line, r.c.cur.r[0]));
+	frame(&r);
+	int field = dark_px(&r, v);
+	CHECK(field > 50);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-volym.ppm"), 0);
+	pk_home_set_volume(h, 45, false); /* samma: inget ritas */
+	CHECK(!pk_comp_has_damage(&r.c));
+	pk_home_set_volume(h, 45, true);
+	frame(&r);
+	CHECK(dark_px(&r, v) != field);
+	pk_home_set_volume(h, 45, false);
+	frame(&r);
+	CHECK_EQ(dark_px(&r, v), field);
+
+	/* Tryck på fältet: on_volume. MOTION och UP tas inte. */
+	CHECK(pk_home_touch(h, &ev));
+	CHECK_EQ(vol_taps, 1);
+	ev.type = PK_TOUCH_UP;
+	CHECK(!pk_home_touch(h, &ev));
+	CHECK_EQ(vol_taps, 1);
+
+	/* Lång text ritas inte in i fältet. */
+	for (int i = 0; i < 60; i++)
+		pk_home_type(h, "m", 'm');
+	frame(&r);
+	CHECK_EQ(dark_px(&r, v), field);
+	CHECK(dark_px(&r, (struct pk_rect){ v.x - 80, v.y, 80, v.h }) > 0);
+
+	/* Med en app visad är högerkanten ×, inte volym. */
+	pk_home_set_app_shown(h, "Terminal");
+	ev.type = PK_TOUCH_DOWN;
+	ev.x = 799;
+	CHECK(pk_home_touch(h, &ev));
+	CHECK_EQ(vol_taps, 1);
+	CHECK_EQ(app_taps, 1);
+	pk_home_set_volume(h, 50, false); /* syns inte nu, men när hemmet kommer tillbaka */
+	pk_home_set_app_shown(h, NULL);
+	frame(&r);
+	CHECK(dark_px(&r, v) > 50);
+	CHECK(pk_home_touch(h, &ev));
+	CHECK_EQ(vol_taps, 2);
+
+	pk_home_set_volume(h, -1, false);
+	frame(&r);
+	CHECK(pk_rect_contains(r.ui.home.line, v));
+	CHECK(!pk_home_touch(h, &ev));
+	rig_close(&r);
+}
+
+/* ---- Allt ihop: knappar, uttag, list och fält mot det falska kortet ---- */
+
+static struct input_event iev(unsigned type, unsigned code, int value)
+{
+	return (struct input_event){ .type = type, .code = code, .value = value };
+}
+
+static void key(struct pk_volume *v, unsigned code, int value, uint64_t t)
+{
+	struct input_event e = iev(EV_KEY, code, value);
+	pk_volume_input(v, &e, t);
+}
+
+static long master(struct fake_card *f)
+{
+	return f->e[1].val[0];
+}
+
+static void test_volume(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	struct pk_volume v;
+	CHECK_EQ(pk_volume_init(&v, &r.ui, stderr), 0);
+	CHECK(!pk_volume_active(&v));
+	/* Utan mixer: knapparna gör inget, inget fält. */
+	key(&v, KEY_VOLUMEUP, 1, 0);
+	key(&v, KEY_VOLUMEUP, 0, 0);
+	CHECK(!pk_volbar_visible(&v.bar));
+	CHECK_EQ(pk_volume_deadline(&v), 0);
+	CHECK_EQ(r.ui.home.vol_pct, -1);
+
+	struct fake_card f;
+	fake_init(&f);
+	CHECK_EQ(fake_attach(&f, &v.mx), 0);
+	pk_volume_start(&v);
+	/* Startnivån ur mixern: 90 av 180 = -45 dB. */
+	CHECK_EQ(v.pct, pk_mixer_to_pct(&v.mx.master, 90));
+	CHECK(!v.muted);
+	CHECK_EQ(r.ui.home.vol_pct, v.pct);
+	CHECK(!pk_volbar_visible(&v.bar));
+	int start = v.pct;
+
+	/* Upp: ett steg, Master skriven, listen visas. */
+	uint64_t t = 1000 * MS;
+	key(&v, KEY_VOLUMEUP, 1, t);
+	CHECK_EQ(v.pct, start + 6);
+	CHECK_EQ(master(&f), pk_mixer_from_pct(&v.mx.master, start + 6));
+	CHECK(pk_volbar_visible(&v.bar));
+	CHECK_EQ(v.bar.pct, start + 6);
+	CHECK_EQ(r.ui.home.vol_pct, start + 6);
+	CHECK(pk_comp_has_damage(&r.c));
+	/* Håll: upprepning via deadline/tick. */
+	CHECK_EQ(pk_volume_deadline(&v), t + 400 * MS);
+	pk_volume_tick(&v, t + 400 * MS);
+	CHECK_EQ(v.pct, start + 12);
+	CHECK_EQ(pk_volume_deadline(&v), t + 520 * MS);
+	pk_volume_tick(&v, t + 520 * MS);
+	key(&v, KEY_VOLUMEUP, 0, t + 600 * MS);
+	CHECK_EQ(v.pct, start + 18);
+	/* Släppt: bara listens tid kvar. */
+	CHECK_EQ(pk_volume_deadline(&v), t + 520 * MS + 1500 * MS);
+	CHECK(!pk_mixer_dispatch(&v.mx)); /* egna skrivningar är ingen ändring */
+
+	/* Ned till 0: tyst, Master på min. Ned igen: fortfarande tyst. Upp: ett steg. */
+	t = 10000 * MS;
+	for (int i = 0; i < 20; i++) {
+		key(&v, KEY_VOLUMEDOWN, 1, t);
+		key(&v, KEY_VOLUMEDOWN, 0, t);
+	}
+	CHECK(v.muted);
+	CHECK_EQ(v.pct, 0);
+	CHECK_EQ(master(&f), 0);
+	CHECK(r.ui.home.vol_muted);
+	CHECK(v.bar.muted);
+	key(&v, KEY_VOLUMEUP, 1, t);
+	key(&v, KEY_VOLUMEUP, 0, t);
+	CHECK(!v.muted);
+	CHECK_EQ(v.pct, 6);
+	CHECK(master(&f) > 0);
+	/* Till 100 och inte längre. */
+	for (int i = 0; i < 20; i++) {
+		key(&v, KEY_VOLUMEUP, 1, t);
+		key(&v, KEY_VOLUMEUP, 0, t);
+	}
+	CHECK_EQ(v.pct, 100);
+	CHECK_EQ(master(&f), 180);
+
+	/* Båda: tyst, och nivån från före den första knappens steg sparad. */
+	key(&v, KEY_VOLUMEDOWN, 1, t);
+	CHECK_EQ(v.pct, 94);
+	key(&v, KEY_VOLUMEUP, 1, t + 20 * MS);
+	CHECK(v.muted);
+	CHECK_EQ(v.pct, 100);
+	CHECK_EQ(master(&f), 0);
+	CHECK_EQ(pk_volume_deadline(&v), t + 20 * MS + 1500 * MS); /* ingen upprepning */
+	key(&v, KEY_VOLUMEDOWN, 0, t + 100 * MS);
+	key(&v, KEY_VOLUMEUP, 0, t + 100 * MS);
+	/* Båda igen medan det är tyst: förblir tyst, fast upp kom först. */
+	key(&v, KEY_VOLUMEUP, 1, t + 200 * MS);
+	CHECK(!v.muted);
+	key(&v, KEY_VOLUMEDOWN, 1, t + 200 * MS);
+	CHECK(v.muted);
+	CHECK_EQ(master(&f), 0);
+	key(&v, KEY_VOLUMEDOWN, 0, t + 300 * MS);
+	key(&v, KEY_VOLUMEUP, 0, t + 300 * MS);
+	CHECK_EQ(v.pct, 100);
+	/* Upp: samma nivå tillbaka, inget steg. */
+	key(&v, KEY_VOLUMEUP, 1, t + 600 * MS);
+	key(&v, KEY_VOLUMEUP, 0, t + 600 * MS);
+	CHECK(!v.muted);
+	CHECK_EQ(v.pct, 100);
+	CHECK_EQ(master(&f), 180);
+
+	/* Listen göms i tid och skalet väcks inte mer. */
+	pk_volume_tick(&v, t + 600 * MS + 1500 * MS);
+	CHECK(!pk_volbar_visible(&v.bar));
+	CHECK_EQ(pk_volume_deadline(&v), 0);
+
+	/* Någon annan ändrar: fält och lista följer, listen visas inte. */
+	fake_set(&f, "PGA1.0 1 Master Playback Volume", 90);
+	pk_volume_mixer(&v);
+	CHECK_EQ(v.pct, start);
+	CHECK_EQ(r.ui.home.vol_pct, start);
+	CHECK(!pk_volbar_visible(&v.bar));
+	fake_set(&f, "PGA1.0 1 Master Playback Volume", 0);
+	pk_volume_mixer(&v);
+	CHECK(v.muted);
+	CHECK_EQ(v.pct, start); /* sparad till upp */
+	fake_set(&f, "PGA1.0 1 Master Playback Volume", 180);
+	pk_volume_mixer(&v);
+	CHECK(!v.muted);
+	CHECK_EQ(v.pct, 100);
+
+	/* Fältet på hemmet visar listen; drag på listen sätter nivån. */
+	struct pk_touch_event ev = tev(PK_TOUCH_DOWN, 0, r.ui.home.vol.x + 10, r.ui.home.vol.y + 10);
+	CHECK(pk_ui_touch(&r.ui, &ev));
+	CHECK(pk_volbar_visible(&v.bar));
+	t = 30000 * MS;
+	struct pk_rect tr = v.bar.track;
+	int by = v.bar.rect.y + v.bar.rect.h / 2;
+	ev = tev(PK_TOUCH_DOWN, 1, tr.x + (tr.w - 1) / 2, by);
+	CHECK(pk_volume_touch(&v, &ev, t));
+	CHECK_EQ(v.pct, 50);
+	CHECK_EQ(master(&f), pk_mixer_from_pct(&v.mx.master, 50));
+	ev = tev(PK_TOUCH_MOTION, 1, 0, by);
+	CHECK(pk_volume_touch(&v, &ev, t));
+	CHECK(v.muted);
+	CHECK_EQ(master(&f), 0);
+	ev = tev(PK_TOUCH_UP, 1, 0, by);
+	CHECK(pk_volume_touch(&v, &ev, t));
+	ev = tev(PK_TOUCH_DOWN, 2, 400, 700); /* inte på listen */
+	CHECK(!pk_volume_touch(&v, &ev, t));
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "volym-tyst.ppm"), 0);
+
+	/* Uttaget: in = högtalaren av och hörlurarna på (alla kanaler), ut = tvärtom. */
+	struct input_event sw = iev(EV_SW, SW_HEADPHONE_INSERT, 1);
+	pk_volume_input(&v, &sw, t);
+	CHECK_EQ(fake_by_name(&f, "Speaker Playback Switch")->val[0], 0);
+	CHECK_EQ(fake_by_name(&f, "Speaker Channel Switch")->val[1], 0);
+	CHECK_EQ(fake_by_name(&f, "HP Playback Switch")->val[0], 1);
+	CHECK_EQ(fake_by_name(&f, "HP Channel Switch")->val[0], 1);
+	CHECK_EQ(fake_by_name(&f, "HP Channel Switch")->val[1], 1);
+	int w = f.writes;
+	pk_volume_input(&v, &sw, t); /* samma läge: inget skrivs */
+	CHECK_EQ(f.writes, w);
+	sw.value = 0;
+	pk_volume_input(&v, &sw, t);
+	CHECK_EQ(fake_by_name(&f, "Speaker Playback Switch")->val[0], 1);
+	CHECK_EQ(fake_by_name(&f, "Speaker Channel Switch")->val[0], 1);
+	CHECK_EQ(fake_by_name(&f, "HP Playback Switch")->val[0], 0);
+	CHECK_EQ(fake_by_name(&f, "HP Channel Switch")->val[1], 0);
+	/* Andra brytare: ingenting. */
+	w = f.writes;
+	sw = iev(EV_SW, SW_LID, 1);
+	pk_volume_input(&v, &sw, t);
+	CHECK_EQ(f.writes, w);
+
+	/* Falsk ström: ett tryck som hålls, sedan SYN_DROPPED där släppet försvann. Allt till nästa
+	 * SYN_REPORT slängs, och knapparna läses om; på en pipe går EVIOCGKEY inte, så de räknas som
+	 * släppta och upprepningen slutar. */
+	int p[2];
+	CHECK_EQ(pipe2(p, O_NONBLOCK | O_CLOEXEC), 0);
+	bool dropped = false;
+	t = 40000 * MS;
+	struct input_event st[] = {
+		iev(EV_KEY, KEY_VOLUMEUP, 1), iev(EV_SYN, SYN_REPORT, 0),
+		iev(EV_SYN, SYN_DROPPED, 0), iev(EV_KEY, KEY_VOLUMEDOWN, 1), iev(EV_SYN, SYN_REPORT, 0),
+	};
+	CHECK_EQ(write(p[1], st, 2 * sizeof(st[0])), (long long)(2 * sizeof(st[0])));
+	int before = v.pct;
+	CHECK_EQ(pk_volume_read(&v, p[0], &dropped, t), 0);
+	CHECK(!v.muted);
+	CHECK(v.pct > before);
+	CHECK_EQ(pk_volume_deadline(&v), t + 400 * MS); /* upprepning väntar */
+	/* SYN_DROPPED och ett tryck i samma läsning som det trasiga paketet, SYN_REPORT i nästa. */
+	CHECK_EQ(write(p[1], st + 2, 2 * sizeof(st[0])), (long long)(2 * sizeof(st[0])));
+	int pct = v.pct;
+	CHECK_EQ(pk_volume_read(&v, p[0], &dropped, t + 100 * MS), 0);
+	CHECK(dropped);
+	CHECK_EQ(v.pct, pct); /* ned-trycket i det trasiga paketet räknas inte */
+	CHECK_EQ(write(p[1], st + 4, sizeof(st[0])), (long long)sizeof(st[0]));
+	CHECK_EQ(pk_volume_read(&v, p[0], &dropped, t + 200 * MS), 0);
+	CHECK(!dropped);
+	CHECK(!v.keys.up && !v.keys.down);
+	CHECK_EQ(pk_volume_deadline(&v), t + 1500 * MS); /* bara listen kvar */
+	/* Efter resync fungerar knapparna som vanligt. */
+	CHECK_EQ(write(p[1], st, sizeof(st[0])), (long long)sizeof(st[0]));
+	CHECK_EQ(pk_volume_read(&v, p[0], &dropped, t + 300 * MS), 0);
+	CHECK_EQ(v.pct, pct + 6);
+	CHECK_EQ(pk_volume_deadline(&v), t + 700 * MS);
+	/* Enheten stängs med knappen nere: släppt, ingen upprepning för evigt. */
+	close(p[1]);
+	CHECK_EQ(pk_volume_read(&v, p[0], &dropped, t + 400 * MS), -1);
+	close(p[0]);
+	pk_volume_keys_lost(&v, t + 400 * MS);
+	CHECK(!v.keys.up);
+	CHECK_EQ(pk_volume_deadline(&v), t + 300 * MS + 1500 * MS);
+
+	fake_finish(&f, &v.mx);
+	rig_close(&r);
+}
+
+int main(void)
+{
+	test_pct_linear();
+	test_pct_db();
+	test_mixer();
+	test_mixer_linear_log();
+	test_volkeys();
+	test_volbar();
+	test_home_field();
+	test_volume();
+	if (failed) {
+		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
+		return 1;
+	}
+	printf("ok: %d kontroller\n", checks);
+	return 0;
+}
