@@ -1042,8 +1042,11 @@ static pid_t f_spawn(void *d, char *const argv[])
 {
 	(void)d;
 	char w[128] = "";
+	/* argv[0] är /usr/sbin/NAMN om det finns där, annars NAMN: bara namnet i calls. */
+	const char *slash = strrchr(argv[0], '/');
+	CHECK(!slash || (!strncmp(argv[0], "/usr/sbin/", 10) && access(argv[0], X_OK) == 0));
 	for (int i = 0; argv[i]; i++)
-		snprintf(w + strlen(w), sizeof(w) - strlen(w), "%s%s", i ? " " : "", argv[i]);
+		snprintf(w + strlen(w), sizeof(w) - strlen(w), "%s%s", i ? " " : "", i || !slash ? argv[i] : slash + 1);
 	call(w);
 	return F.next_pid ? F.next_pid++ : -1;
 }

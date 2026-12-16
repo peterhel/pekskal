@@ -32,6 +32,8 @@
 
 #define PK_AUDIO_MODULE "snd_sof_acpi_intel_byt" /* om inget annat går att få fram */
 #define PK_AUDIO_MODULE_MAX 64
+#define PK_AUDIO_MODPROBE_PATH "/usr/sbin/modprobe" /* finns de inte där: namnet i PATH */
+#define PK_AUDIO_ALSACTL_PATH "/usr/sbin/alsactl"
 #define PK_AUDIO_SND_DIR "/dev/snd"
 #define PK_AUDIO_POLL_MS 1000
 #define PK_AUDIO_IDLE_MS 5000 /* utan inotify */

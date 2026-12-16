@@ -164,12 +164,18 @@ static void spawn(struct pk_audio *a, enum pk_audio_step s, char *const argv[], 
 	step(a, s + 1, now_us);
 }
 
+/* Verktyget på sin vanliga plats, annars bara namnet (söks i PATH). */
+static char *tool(const char *path)
+{
+	return (char *)(access(path, X_OK) ? strrchr(path, '/') + 1 : path);
+}
+
 /* Gå till steget s (det förra är klart eller gav upp). */
 static void step(struct pk_audio *a, enum pk_audio_step s, uint64_t now_us)
 {
-	char *const rmmod[] = { "modprobe", "-r", a->module, NULL };
-	char *const modprobe[] = { "modprobe", a->module, NULL };
-	static char *const restore[] = { "alsactl", "restore", NULL };
+	char *const rmmod[] = { tool(PK_AUDIO_MODPROBE_PATH), "-r", a->module, NULL };
+	char *const modprobe[] = { tool(PK_AUDIO_MODPROBE_PATH), a->module, NULL };
+	char *const restore[] = { tool(PK_AUDIO_ALSACTL_PATH), "restore", NULL };
 	a->step = s;
 	a->wake = now_us + PK_AUDIO_STEP_MS * MS;
 	switch (s) {
