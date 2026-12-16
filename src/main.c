@@ -173,10 +173,11 @@ static void load_apps(struct pk_applist *l, const char *apps, const char *app_cm
 	if (apps) {
 		if (pk_applist_load(l, apps, stderr) >= 0)
 			return;
-		fprintf(stderr, "pekskal: %s: %s\n", apps, strerror(errno));
+		if (errno == ENOENT)
+			fprintf(stderr, "pekskal: %s: %s\n", apps, strerror(errno));
 	} else if (app_cmd) {
 		if (*app_cmd)
-			pk_applist_single(l, app_cmd);
+			pk_applist_single(l, app_cmd, stderr);
 		return;
 	} else {
 		int found = pk_applist_load(l, PK_APPLIST_SYSTEM, stderr) >= 0;

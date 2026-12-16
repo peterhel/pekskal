@@ -283,7 +283,7 @@ int pk_app_set_command(struct pk_app *a, const char *cmd, const char *user)
 {
 	struct pk_applist l = { .n = 0 };
 	if (cmd && *cmd)
-		pk_applist_single(&l, cmd);
+		pk_applist_single(&l, cmd, stderr);
 	return pk_app_set_apps(a, &l, user);
 }
 

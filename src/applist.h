@@ -15,6 +15,7 @@
 #define PK_APPLIST_MAX 32
 #define PK_APP_NAME_MAX 48
 #define PK_APP_CMD_MAX 256
+#define PK_APPLIST_FILE_MAX 65536
 #define PK_APPLIST_SYSTEM "/etc/pekskal/apps.conf"
 #define PK_APPLIST_USER ".config/pekskal/apps.conf" /* under appanvändarens hem */
 
@@ -32,10 +33,12 @@ struct pk_applist {
 
 /* Lägg till raderna i text; src (filnamn) står i felraderna på err. Antal godtagna rader. */
 int pk_applist_parse(struct pk_applist *l, const char *text, const char *src, FILE *err);
-/* Samma från en fil. -1 om den inte gick att läsa (inget skrivs då på err). */
+/* Samma från en fil. -1 med errno om den inte gick att läsa; orsaken skrivs på err utom när
+ * filen saknas (ENOENT). En fil större än PK_APPLIST_FILE_MAX läses inte alls (EFBIG). */
 int pk_applist_load(struct pk_applist *l, const char *path, FILE *err);
-/* En app: 'Namn|cmd'. Namnet blir kommandots första ord utan katalog (--app foot → 'foot'). */
-void pk_applist_single(struct pk_applist *l, const char *cmd);
+/* En app: 'Namn|cmd'. Namnet blir kommandots första ord utan katalog (--app foot → 'foot').
+ * -1 (tom lista, en rad på err) om cmd inte ryms i PK_APP_CMD_MAX. */
+int pk_applist_single(struct pk_applist *l, const char *cmd, FILE *err);
 /* Standardlistan: 'Terminal|foot'. */
 void pk_applist_default(struct pk_applist *l);
 

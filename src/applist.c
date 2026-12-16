@@ -1,6 +1,7 @@
 #include "applist.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -96,22 +97,42 @@ int pk_applist_parse(struct pk_applist *l, const char *text, const char *src, FI
 int pk_applist_load(struct pk_applist *l, const char *path, FILE *err)
 {
 	FILE *f = fopen(path, "re");
-	if (!f)
+	if (!f) {
+		int e = errno;
+		if (e != ENOENT && err)
+			fprintf(err, "pekskal: %s: %s\n", path, strerror(e));
+		errno = e;
 		return -1;
-	/* Listan är liten: läs allt, högst 64 kB. */
-	char *buf = malloc(65536);
-	size_t n = buf ? fread(buf, 1, 65535, f) : 0;
+	}
+	/* Listan är liten: läs allt, högst PK_APPLIST_FILE_MAX. Större avvisas hellre än kapas. */
+	char *buf = malloc(PK_APPLIST_FILE_MAX + 2);
+	size_t n = buf ? fread(buf, 1, PK_APPLIST_FILE_MAX + 1, f) : 0;
 	fclose(f);
-	if (!buf)
+	if (!buf) {
+		errno = ENOMEM;
 		return -1;
+	}
+	if (n > PK_APPLIST_FILE_MAX) {
+		if (err)
+			fprintf(err, "pekskal: %s: större än %d byte, läses inte\n", path, PK_APPLIST_FILE_MAX);
+		free(buf);
+		errno = EFBIG;
+		return -1;
+	}
 	buf[n] = 0;
 	int added = pk_applist_parse(l, buf, path, err);
 	free(buf);
 	return added;
 }
 
-void pk_applist_single(struct pk_applist *l, const char *cmd)
+int pk_applist_single(struct pk_applist *l, const char *cmd, FILE *err)
 {
+	l->n = 0;
+	if (strlen(cmd) >= PK_APP_CMD_MAX) {
+		if (err)
+			fprintf(err, "pekskal: --app: kommandot är längre än %d byte, startas inte\n", PK_APP_CMD_MAX - 1);
+		return -1;
+	}
 	struct pk_app_def d = { 0 };
 	const char *s = cmd;
 	while (isspace((unsigned char)*s))
@@ -125,8 +146,8 @@ void pk_applist_single(struct pk_applist *l, const char *cmd)
 	if (!copy_trimmed(d.name, sizeof(d.name), s, e) || !d.name[0])
 		snprintf(d.name, sizeof(d.name), "App");
 	snprintf(d.cmd, sizeof(d.cmd), "%s", cmd);
-	l->n = 0;
 	add(l, &d);
+	return 0;
 }
 
 void pk_applist_default(struct pk_applist *l)

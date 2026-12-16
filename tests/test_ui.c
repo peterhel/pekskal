@@ -1,7 +1,9 @@
 /* Värdtester för zoner, font, tangentbord och hem. Allt headless; skärmen dumpas som PPM i build/. */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "applist.h"
 #include "display.h"
@@ -669,9 +671,34 @@ static void test_applist(void)
 
 	/* Saknad fil; --app som en lista med en rad; standardlistan. */
 	CHECK_EQ(pk_applist_load(&l, "/finns/inte/apps.conf", NULL), -1);
-	pk_applist_single(&l, "/usr/bin/foot -e htop");
+	CHECK_EQ(pk_applist_single(&l, "/usr/bin/foot -e htop", NULL), 0);
 	CHECK_EQ(l.n, 1);
 	CHECK(!strcmp(l.a[0].name, "foot") && !strcmp(l.a[0].cmd, "/usr/bin/foot -e htop"));
+	/* För långt --app och för stor fil: avvisas med en rad, inte kapade. */
+	char longcmd[PK_APP_CMD_MAX + 10];
+	memset(longcmd, 'x', sizeof(longcmd) - 1);
+	longcmd[sizeof(longcmd) - 1] = 0;
+	errbuf = NULL;
+	err = open_memstream(&errbuf, &errlen);
+	CHECK_EQ(pk_applist_single(&l, longcmd, err), -1);
+	CHECK_EQ(l.n, 0);
+	char path[256];
+	snprintf(path, sizeof(path), "%s/apps-stor.conf", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+	FILE *big = fopen(path, "w");
+	CHECK(big != NULL);
+	if (big) {
+		for (int i = 0; ftell(big) <= PK_APPLIST_FILE_MAX; i++)
+			fprintf(big, "App%d|cmd\n", i);
+		fclose(big);
+		CHECK_EQ(pk_applist_load(&l, path, err), -1);
+		CHECK_EQ(errno, EFBIG);
+		CHECK_EQ(l.n, 0);
+		unlink(path);
+	}
+	fclose(err);
+	CHECK(strstr(errbuf, "--app: kommandot är längre än 255 byte"));
+	CHECK(strstr(errbuf, "större än 65536 byte"));
+	free(errbuf);
 	pk_applist_default(&l);
 	CHECK_EQ(l.n, 1);
 	CHECK(!strcmp(l.a[0].name, "Terminal") && !strcmp(l.a[0].cmd, "foot"));
