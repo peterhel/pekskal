@@ -26,7 +26,7 @@ static const struct kdef rows[PK_KBD_ROWS][PK_KBD_COLS] = {
 	  C("u", "7"), C("i", "8"), C("o", "9"), C("p", "0"), C("å", "-") },
 	{ C("a", "@"), C("s", "#"), C("d", "%"), C("f", "&"), C("g", "*"), C("h", "("),
 	  C("j", ")"), C("k", "/"), C("l", ":"), C("ö", ";"), C("ä", "'") },
-	{ { PK_KEY_SHIFT, 2, { "Shift", "Shift" } }, C("z", "!"), C("x", "?"), C("c", "\""),
+	{ { PK_KEY_SHIFT, 2, { "Shift", NULL } }, C("z", "!"), C("x", "?"), C("c", "\""),
 	  C("v", "_"), C("b", "+"), C("n", "="), C("m", "€"),
 	  { PK_KEY_BKSP, 2, { "Radera", "Radera" } } },
 	{ { PK_KEY_MODE, 2, { "123", "ABC" } }, C(",", ","),
@@ -85,10 +85,12 @@ static void draw_key(struct pk_kbd *k, int i)
 	if (is_pressed(k, i))
 		bg = COL_DOWN;
 	pk_fb_fill(fb, key->px, COL_BG);
+	pk_surface_damage(k->comp, PK_SURF_KBD, key->px);
+	if (!key->txt[k->layer]) /* tangenten finns inte i det här läget */
+		return;
 	pk_fb_fill(fb, cap, bg);
 	int size = key->kind == PK_KEY_CHAR ? k->label_px : k->label_px * 3 / 4;
 	pk_font_draw_centered(k->font, size, fb, cap, label(k, key), COL_FG);
-	pk_surface_damage(k->comp, PK_SURF_KBD, key->px);
 }
 
 static void draw_all(struct pk_kbd *k)
@@ -156,6 +158,8 @@ static void emit(struct pk_kbd *k, const char *utf8, uint32_t sym)
 static void press(struct pk_kbd *k, int i)
 {
 	const struct pk_kbd_key *key = &k->keys[i];
+	if (!key->txt[k->layer])
+		return;
 	switch (key->kind) {
 	case PK_KEY_CHAR: {
 		const char *t = label(k, key);
@@ -203,6 +207,8 @@ bool pk_kbd_touch(struct pk_kbd *k, const struct pk_touch_event *ev)
 	const struct pk_zone *z = pk_zones_hit(&k->zones, ev->x, ev->y);
 	if (!z)
 		return false;
+	if (!k->keys[z->id].txt[k->layer])
+		return true; /* dold tangent: tar trycket men gör inget */
 	*p = z->id;
 	/* Markera först, så att en omritning av allt (shift, 123) får rätt färg på tangenten. */
 	draw_key(k, z->id);
@@ -213,7 +219,8 @@ bool pk_kbd_touch(struct pk_kbd *k, const struct pk_touch_event *ev)
 int pk_kbd_find(const struct pk_kbd *k, const char *utf8)
 {
 	for (int i = 0; i < k->nkeys; i++)
-		if (k->keys[i].kind == PK_KEY_CHAR && !strcmp(k->keys[i].txt[k->layer], utf8))
+		if (k->keys[i].kind == PK_KEY_CHAR && k->keys[i].txt[k->layer] &&
+		    !strcmp(k->keys[i].txt[k->layer], utf8))
 			return i;
 	return -1;
 }

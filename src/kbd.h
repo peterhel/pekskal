@@ -34,7 +34,7 @@ enum pk_kbd_kind { PK_KEY_CHAR, PK_KEY_SHIFT, PK_KEY_BKSP, PK_KEY_ENTER, PK_KEY_
 
 struct pk_kbd_key {
 	enum pk_kbd_kind kind;
-	const char *txt[2]; /* per läge: bokstäver, 123 */
+	const char *txt[2]; /* per läge: bokstäver, 123; NULL = dold i det läget */
 	struct pk_rect px;  /* i ytans koordinater */
 };
 

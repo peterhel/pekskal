@@ -340,6 +340,18 @@ static void test_typing(void)
 	tap_special(&r, PK_KEY_MODE);
 	CHECK_EQ(r.ui.kbd.layer, 1);
 	tap(&r, "1");
+	/* Shift finns inte i 123-läget: tar trycket, ritar inget, ändrar inget. */
+	frame(&r);
+	CHECK(touch(&r, special(&r, PK_KEY_SHIFT), PK_TOUCH_DOWN, 0));
+	CHECK(!r.ui.kbd.shift);
+	CHECK(!pk_comp_has_damage(&r.c));
+	touch(&r, special(&r, PK_KEY_SHIFT), PK_TOUCH_UP, 0);
+	{
+		struct pk_rect z = r.ui.kbd.zones.z[special(&r, PK_KEY_SHIFT)].px;
+		frame(&r);
+		CHECK_EQ(*pk_fb_at(pk_display_front(r.d), z.x + z.w / 2, z.y + z.h / 2),
+			 pk_rgb(0x18, 0x1c, 0x24)); /* bara tangentbordets bakgrund */
+	}
 	tap(&r, "€");
 	tap_special(&r, PK_KEY_MODE);
 	tap(&r, " ");
