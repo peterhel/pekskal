@@ -40,6 +40,7 @@ struct pk_mixer {
 	struct pk_mixer_elem master, sw[PK_MIX_SW_COUNT];
 	long raw; /* Masters senast lästa eller skrivna värde (kanal 0) */
 	FILE *log;
+	bool verbose; /* logga element och varför dB-skalan saknas */
 };
 
 /* Procent 0..100 för Master-värdet raw, och tillbaka. Över 0 % ger alltid mer än min. */

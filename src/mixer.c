@@ -162,6 +162,13 @@ static int write_elem(struct pk_mixer *mx, const struct pk_mixer_elem *e, long v
 	return xioctl(mx, SNDRV_CTL_IOCTL_ELEM_WRITE, &val);
 }
 
+/* Varför Master saknar dB-skala, för --verbose. */
+static void log_linear(struct pk_mixer *mx, const char *why, unsigned type)
+{
+	if (mx->verbose && mx->log)
+		fprintf(mx->log, "pekskal: Master: %s (typ %u), procenten mappas linjärt mot min..max\n", why, type);
+}
+
 static int info_elem(struct pk_mixer *mx, struct pk_mixer_elem *e, bool tlv)
 {
 	struct snd_ctl_elem_info info;
@@ -174,16 +181,24 @@ static int info_elem(struct pk_mixer *mx, struct pk_mixer_elem *e, bool tlv)
 	e->count = info.count;
 	e->min = info.type == SNDRV_CTL_ELEM_TYPE_BOOLEAN ? 0 : info.value.integer.min;
 	e->max = info.type == SNDRV_CTL_ELEM_TYPE_BOOLEAN ? 1 : info.value.integer.max;
-	if (tlv && (info.access & SNDRV_CTL_ELEM_ACCESS_TLV_READ)) {
-		unsigned buf[64];
-		struct snd_ctl_tlv *t = (struct snd_ctl_tlv *)buf;
-		t->numid = e->numid;
-		t->length = sizeof(buf) - sizeof(*t);
-		if (xioctl(mx, SNDRV_CTL_IOCTL_TLV_READ, t) == 0) {
-			unsigned n = t->tlv[1] + 8;
-			pk_mixer_parse_tlv(e, t->tlv, n < t->length ? n : t->length);
-		}
+	if (!tlv)
+		return 0;
+	if (!(info.access & SNDRV_CTL_ELEM_ACCESS_TLV_READ)) {
+		log_linear(mx, "ingen TLV", 0);
+		return 0;
 	}
+	unsigned buf[64];
+	struct snd_ctl_tlv *t = (struct snd_ctl_tlv *)buf;
+	t->numid = e->numid;
+	t->length = sizeof(buf) - sizeof(*t);
+	if (xioctl(mx, SNDRV_CTL_IOCTL_TLV_READ, t)) {
+		log_linear(mx, "TLV gick inte att läsa", 0);
+		return 0;
+	}
+	unsigned n = t->tlv[1] + 8;
+	pk_mixer_parse_tlv(e, t->tlv, n < t->length ? n : t->length);
+	if (e->db == PK_DB_NONE)
+		log_linear(mx, "TLV utan dB-skala som går att använda, t.ex. DB_RANGE", t->tlv[0]);
 	return 0;
 }
 
@@ -200,6 +215,7 @@ int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, b
 	mx->ioctl = fn;
 	mx->ctx = ctx;
 	mx->log = log;
+	mx->verbose = verbose;
 	struct snd_ctl_elem_list list;
 	memset(&list, 0, sizeof(list));
 	if (xioctl(mx, SNDRV_CTL_IOCTL_ELEM_LIST, &list))

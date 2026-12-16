@@ -262,6 +262,15 @@ static int fake_ioctl(void *ctx, unsigned long req, void *arg)
 }
 
 /* Mixern på det falska kortet; skalets ände av socketpairen blir mx->fd. */
+static int fake_attach_log(struct fake_card *f, struct pk_mixer *mx, bool verbose, FILE *log)
+{
+	int sv[2];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv))
+		return -1;
+	f->ev = sv[1];
+	return pk_mixer_attach(mx, sv[0], fake_ioctl, f, verbose, log);
+}
+
 static int fake_attach(struct fake_card *f, struct pk_mixer *mx)
 {
 	int sv[2];
@@ -326,6 +335,49 @@ static void test_mixer(void)
 	int w = f.writes;
 	CHECK_EQ(pk_mixer_set_switch(&mx, PK_MIX_SPK, false), 0);
 	CHECK_EQ(f.writes, w);
+	fake_finish(&f, &mx);
+}
+
+/* Linjär reserv: en rad med --verbose (och bara då) om varför dB-skalan saknas. */
+static void test_mixer_linear_log(void)
+{
+	static const unsigned range[] = { SNDRV_CTL_TLVT_DB_RANGE, 8, 0, 0 };
+	struct { const unsigned *tlv; unsigned bytes; const char *why; } c[] = {
+		{ range, sizeof(range), "DB_RANGE" },
+		{ NULL, 0, "ingen TLV" },
+		{ sof_tlv, 1000, "gick inte att läsa" }, /* större än bufferten: kortet säger nej */
+	};
+	for (unsigned i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		for (int verbose = 0; verbose < 2; verbose++) {
+			char *buf = NULL;
+			size_t len = 0;
+			FILE *log = open_memstream(&buf, &len);
+			struct fake_card f;
+			struct pk_mixer mx;
+			fake_init(&f);
+			f.e[1].tlv = c[i].tlv;
+			f.e[1].tlv_bytes = c[i].bytes;
+			CHECK_EQ(fake_attach_log(&f, &mx, verbose, log), 0);
+			fclose(log);
+			CHECK_EQ(mx.master.db, PK_DB_NONE);
+			CHECK_EQ(pk_mixer_from_pct(&mx.master, 50), 90);
+			bool line = strstr(buf, "mappas linjärt") && strstr(buf, c[i].why);
+			CHECK(line == (verbose != 0));
+			free(buf);
+			fake_finish(&f, &mx);
+		}
+	}
+	/* Med dB-skala: ingen sådan rad. */
+	char *buf = NULL;
+	size_t len = 0;
+	FILE *log = open_memstream(&buf, &len);
+	struct fake_card f;
+	struct pk_mixer mx;
+	fake_init(&f);
+	CHECK_EQ(fake_attach_log(&f, &mx, true, log), 0);
+	fclose(log);
+	CHECK(!strstr(buf, "linjärt"));
+	free(buf);
 	fake_finish(&f, &mx);
 }
 
@@ -861,6 +913,7 @@ int main(void)
 	test_pct_linear();
 	test_pct_db();
 	test_mixer();
+	test_mixer_linear_log();
 	test_volkeys();
 	test_volbar();
 	test_home_field();
