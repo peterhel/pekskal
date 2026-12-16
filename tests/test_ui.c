@@ -3,12 +3,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "applist.h"
 #include "display.h"
 #include "font.h"
+#include "icon.h"
 #include "kbd.h"
+#include "pngw.h"
 #include "surface.h"
 #include "timelog.h"
 #include "ui_home.h"
@@ -629,6 +632,275 @@ static void test_timelog(void)
 }
 
 /* Applistan: giltiga rader, kommentarer, felrader (en rad på stderr var), samma namn ersätts. */
+static const char *tmpdir(void)
+{
+	return getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
+}
+
+static void put32(FILE *f, uint32_t v)
+{
+	unsigned char b[4] = { v >> 24, v >> 16, v >> 8, v };
+	fwrite(b, 1, 4, f);
+}
+
+static void chunk(FILE *f, const char *type, const unsigned char *data, uint32_t n)
+{
+	put32(f, n);
+	fwrite(type, 1, 4, f);
+	fwrite(data, 1, n, f);
+	put32(f, pk_crc32(pk_crc32(0, type, 4), data, n));
+}
+
+/* En RGBA-PNG (8 bitar, okomprimerad deflate) från rgba (w * h * 4 byte). 0 vid lyckat. */
+static int write_rgba_png(const char *path, int w, int h, const unsigned char *rgba)
+{
+	FILE *f = fopen(path, "wb");
+	if (!f)
+		return -1;
+	fwrite("\x89PNG\r\n\x1a\n", 1, 8, f);
+	unsigned char ihdr[13] = { w >> 24, w >> 16, w >> 8, w, h >> 24, h >> 16, h >> 8, h, 8, 6, 0, 0, 0 };
+	chunk(f, "IHDR", ihdr, 13);
+	size_t raw_n = (size_t)h * (1 + w * 4);
+	unsigned char *raw = malloc(raw_n);
+	for (int y = 0; y < h; y++) {
+		raw[y * (1 + w * 4)] = 0;
+		memcpy(raw + y * (1 + w * 4) + 1, rgba + (size_t)y * w * 4, w * 4);
+	}
+	size_t nblocks = raw_n / 65535 + 1, z_n = 2 + raw_n + nblocks * 5 + 4, o = 0;
+	unsigned char *z = malloc(z_n);
+	z[o++] = 0x78;
+	z[o++] = 0x01;
+	for (size_t i = 0; i < raw_n || i == 0; i += 65535) {
+		size_t n = raw_n - i < 65535 ? raw_n - i : 65535;
+		z[o++] = i + n == raw_n;
+		z[o++] = n & 0xff;
+		z[o++] = n >> 8;
+		z[o++] = ~n & 0xff;
+		z[o++] = (~n >> 8) & 0xff;
+		memcpy(z + o, raw + i, n);
+		o += n;
+		if (i + n == raw_n)
+			break;
+	}
+	uint32_t ad = pk_adler32(1, raw, raw_n);
+	unsigned char adb[4] = { ad >> 24, ad >> 16, ad >> 8, ad };
+	memcpy(z + o, adb, 4);
+	o += 4;
+	chunk(f, "IDAT", z, o);
+	chunk(f, "IEND", NULL, 0);
+	free(raw);
+	free(z);
+	return fclose(f);
+}
+
+/* En kanal ur 0xrrggbb. */
+static int ch(uint32_t c, int shift)
+{
+	return (c >> shift) & 0xff;
+}
+
+static bool near(uint32_t got, uint32_t want, int tol)
+{
+	for (int s = 0; s < 24; s += 8)
+		if (abs(ch(got, s) - ch(want, s)) > tol)
+			return false;
+	return true;
+}
+
+static int count_lines(const char *s)
+{
+	int n = 0;
+	for (; s && *s; s++)
+		n += *s == '\n';
+	return n;
+}
+
+static void mkdirs(const char *path)
+{
+	char p[512];
+	snprintf(p, sizeof(p), "%s", path);
+	for (char *s = p + 1; *s; s++)
+		if (*s == '/') {
+			*s = 0;
+			mkdir(p, 0755);
+			*s = '/';
+		}
+	mkdir(p, 0755);
+}
+
+static void touch_file(const char *path)
+{
+	FILE *f = fopen(path, "w");
+	if (f)
+		fclose(f);
+}
+
+static void test_icon_find(void)
+{
+	char root[256], dir[512], path[600], out[600];
+	snprintf(root, sizeof(root), "%s/pk-icons-%d", tmpdir(), (int)getpid());
+	snprintf(dir, sizeof(dir), "%s/icons/hicolor/48x48/apps", root);
+	mkdirs(dir);
+	snprintf(path, sizeof(path), "%s/foo.png", dir);
+	touch_file(path);
+	snprintf(dir, sizeof(dir), "%s/icons/hicolor/128x128/apps", root);
+	mkdirs(dir);
+	snprintf(path, sizeof(path), "%s/foo.png", dir);
+	touch_file(path);
+	/* En katalog med ikonens namn räknas inte. */
+	snprintf(dir, sizeof(dir), "%s/icons/hicolor/256x256/apps/foo.png", root);
+	mkdirs(dir);
+	snprintf(dir, sizeof(dir), "%s/pixmaps", root);
+	mkdirs(dir);
+	snprintf(path, sizeof(path), "%s/bar.png", dir);
+	touch_file(path);
+
+	char *errbuf = NULL;
+	size_t errlen = 0;
+	FILE *err = open_memstream(&errbuf, &errlen);
+	/* Största hicolor-storleken som finns, sedan pixmaps. */
+	CHECK_EQ(pk_icon_find("foo", root, out, sizeof(out), err), 0);
+	snprintf(path, sizeof(path), "%s/icons/hicolor/128x128/apps/foo.png", root);
+	CHECK(!strcmp(out, path));
+	CHECK_EQ(pk_icon_find("bar", root, out, sizeof(out), err), 0);
+	snprintf(path, sizeof(path), "%s/pixmaps/bar.png", root);
+	CHECK(!strcmp(out, path));
+	CHECK_EQ(pk_icon_find("/abs/ikon.png", root, out, sizeof(out), err), 0);
+	CHECK(!strcmp(out, "/abs/ikon.png"));
+	fflush(err);
+	CHECK_EQ(errlen, 0);
+	/* Fel: en rad var. */
+	CHECK_EQ(pk_icon_find("saknas", root, out, sizeof(out), err), -1);
+	CHECK_EQ(pk_icon_find("a/b", root, out, sizeof(out), err), -1);
+	CHECK_EQ(pk_icon_find("..", root, out, sizeof(out), err), -1);
+	CHECK_EQ(pk_icon_find("/abs/ikon.svg", root, out, sizeof(out), err), -1);
+	CHECK_EQ(pk_icon_find("foo", root, out, 20, err), -1);
+	fclose(err);
+	CHECK_EQ(count_lines(errbuf), 5);
+	CHECK(strstr(errbuf, "pekskal: ikon saknas: finns inte i hicolor eller pixmaps, rutan får en bokstav"));
+	CHECK(strstr(errbuf, "ikon a/b: varken"));
+	CHECK(strstr(errbuf, "SVG stöds inte"));
+	free(errbuf);
+	char cmd[600];
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
+/* Ladda path till w x h utan rundning; err får felraden. */
+static int load(const char *path, int w, int h, uint32_t bg, uint32_t *out, FILE *err)
+{
+	return pk_icon_load(path, w, h, bg, 0, 0, out, err);
+}
+
+static void test_icon_load(void)
+{
+	char path[512];
+	snprintf(path, sizeof(path), "%s/pk-ikon-%d.png", tmpdir(), (int)getpid());
+	uint32_t out[16 * 16];
+
+	/* 2x2 opak till 2x2: samma pixlar. */
+	const unsigned char px4[] = { 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255 };
+	CHECK_EQ(write_rgba_png(path, 2, 2, px4), 0);
+	CHECK_EQ(load(path, 2, 2, 0, out, stderr), 0);
+	CHECK_EQ(out[0], 0xff0000);
+	CHECK_EQ(out[1], 0x00ff00);
+	CHECK_EQ(out[2], 0x0000ff);
+	CHECK_EQ(out[3], 0xffffff);
+
+	/* 4x4, vänster halva svart och höger vit: till 2x2 är det samma halvor, till 1x1 grått. */
+	unsigned char half[4 * 4 * 4];
+	for (int i = 0; i < 16; i++) {
+		unsigned char v = i % 4 < 2 ? 0 : 255;
+		half[i * 4] = half[i * 4 + 1] = half[i * 4 + 2] = v;
+		half[i * 4 + 3] = 255;
+	}
+	CHECK_EQ(write_rgba_png(path, 4, 4, half), 0);
+	CHECK_EQ(load(path, 2, 2, 0x123456, out, stderr), 0);
+	CHECK(out[0] == 0 && out[2] == 0 && out[1] == 0xffffff && out[3] == 0xffffff);
+	CHECK_EQ(load(path, 1, 1, 0x123456, out, stderr), 0);
+	CHECK(near(out[0], 0x808080, 1));
+	/* 3 -> 2: areafiltret ger mittpixeln halva vikten var. Rad: svart, vit, svart. */
+	unsigned char three[3 * 4];
+	for (int i = 0; i < 3; i++) {
+		three[i * 4] = three[i * 4 + 1] = three[i * 4 + 2] = i == 1 ? 255 : 0;
+		three[i * 4 + 3] = 255;
+	}
+	CHECK_EQ(write_rgba_png(path, 3, 1, three), 0);
+	CHECK_EQ(load(path, 2, 2, 0x0000ff, out, stderr), 0);
+	/* 3x1 ryms som 2x1 (avrundat 0,67 -> 1 rad) mitt i rutan; resten bakgrund. */
+	CHECK(near(out[0], 0x555555, 1) && near(out[1], 0x555555, 1));
+	CHECK(out[2] == 0x0000ff && out[3] == 0x0000ff);
+
+	/* Alfa mot bakgrunden: halvgenomskinligt rött på blått, och helt genomskinligt med skräpfärg. */
+	const unsigned char alpha[] = { 255, 0, 0, 128, 0, 255, 0, 0 };
+	CHECK_EQ(write_rgba_png(path, 2, 1, alpha), 0);
+	CHECK_EQ(load(path, 2, 1, 0x0000ff, out, stderr), 0);
+	CHECK(near(out[0], 0x80007f, 1));
+	CHECK_EQ(out[1], 0x0000ff);
+
+	/* Sidförhållandet: 4x2 i 4x4 blir rader 1-2, bakgrund över och under. Liten bild växer linjärt. */
+	unsigned char wide[4 * 2 * 4];
+	for (int i = 0; i < 8; i++) {
+		wide[i * 4] = 200, wide[i * 4 + 1] = 100, wide[i * 4 + 2] = 50, wide[i * 4 + 3] = 255;
+	}
+	CHECK_EQ(write_rgba_png(path, 4, 2, wide), 0);
+	CHECK_EQ(load(path, 4, 4, 0x000000, out, stderr), 0);
+	CHECK_EQ(out[0], 0);
+	CHECK_EQ(out[15], 0);
+	CHECK_EQ(out[4], 0xc86432);
+	CHECK_EQ(out[11], 0xc86432);
+	CHECK_EQ(load(path, 16, 16, 0x000000, out, stderr), 0);
+	CHECK_EQ(out[0], 0);
+	CHECK_EQ(out[8 * 16 + 8], 0xc86432);
+
+	/* Rundade hörn: hörnpixeln blir outside, mitten och kanternas mitt är bilden. */
+	CHECK_EQ(write_rgba_png(path, 4, 4, half), 0);
+	CHECK_EQ(pk_icon_load(path, 16, 16, 0, 5, 0x00ff00, out, stderr), 0);
+	CHECK_EQ(out[0], 0x00ff00);
+	CHECK_EQ(out[15], 0x00ff00);
+	CHECK_EQ(out[15 * 16], 0x00ff00);
+	CHECK_EQ(out[16 * 16 - 1], 0x00ff00);
+	CHECK_EQ(out[8 * 16], 0);
+	CHECK_EQ(out[8 * 16 + 15], 0xffffff);
+	CHECK_EQ(out[5], 0); /* precis utanför hörnet */
+
+	/* Fel: en rad var, out orörd. */
+	char *errbuf = NULL;
+	size_t errlen = 0;
+	FILE *err = open_memstream(&errbuf, &errlen);
+	out[0] = 0xabcdef;
+	CHECK_EQ(load("/finns/inte.png", 4, 4, 0, out, err), -1);
+	FILE *f = fopen(path, "w");
+	fputs("ingen png alls", f);
+	fclose(f);
+	CHECK_EQ(load(path, 4, 4, 0, out, err), -1);
+	/* Rätt huvud men trasiga data. */
+	CHECK_EQ(write_rgba_png(path, 4, 4, half), 0);
+	f = fopen(path, "r+");
+	fseek(f, 45, SEEK_SET);
+	fputs("XXXXXXXXXXXXXXXX", f);
+	fclose(f);
+	CHECK_EQ(load(path, 4, 4, 0, out, err), -1);
+	/* Större än 4096 px: bara huvudet behövs för att avvisa den. */
+	unsigned char *row = calloc(4097 * 4, 1);
+	CHECK_EQ(write_rgba_png(path, 4097, 1, row), 0);
+	free(row);
+	CHECK_EQ(load(path, 4, 4, 0, out, err), -1);
+	/* Större än 4 MB. */
+	CHECK_EQ(truncate(path, PK_ICON_FILE_MAX + 1), 0);
+	CHECK_EQ(load(path, 4, 4, 0, out, err), -1);
+	fclose(err);
+	CHECK_EQ(out[0], 0xabcdef);
+	CHECK_EQ(count_lines(errbuf), 5);
+	CHECK(strstr(errbuf, "pekskal: ikon /finns/inte.png: No such file or directory, rutan får en bokstav"));
+	CHECK(strstr(errbuf, "inte en läsbar PNG"));
+	CHECK(strstr(errbuf, "trasig PNG"));
+	CHECK(strstr(errbuf, "större än 4096 px"));
+	CHECK(strstr(errbuf, "större än 4 MB"));
+	free(errbuf);
+	unlink(path);
+}
+
 static void test_applist(void)
 {
 	struct pk_applist l = { .n = 0 };
@@ -749,6 +1021,8 @@ static void test_applist(void)
 int main(void)
 {
 	test_applist();
+	test_icon_find();
+	test_icon_load();
 	test_zones();
 	test_font();
 	test_layout();
