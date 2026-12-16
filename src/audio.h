@@ -1,0 +1,132 @@
+/*
+ * Ljudvakten: plattans ljudprocessor (SOF-DSP:n) kan hänga sig mitt i uppspelning. Kortets pcm
+ * står då som RUNNING i /proc/asound/cardN/pcmXp/subY/status, men hw_ptr rör sig inte (en ton
+ * loopar ur högtalaren och volymen verkar inte). Det som hjälper är att ladda om drivrutinen.
+ *
+ * Upptäcka: status-filerna läses var PK_AUDIO_POLL_MS bara medan någon pcm är öppen. Att en
+ * öppnas syns som IN_OPEN på /dev/snd/pcmCxDyp (inotify på katalogen, pk_audio_watch); utan inotify
+ * läses de var PK_AUDIO_IDLE_MS även i vila. Står en pcm RUNNING med samma hw_ptr i mer än
+ * PK_AUDIO_HANG_MS har ljudet hängt sig: en rad i loggen och ops->hung (main: strömmenyn visar
+ * en notis och startar om ljudet).
+ *
+ * Starta om (pk_audio_restart), steg för steg i loopen, utan att blockera:
+ *   1. mixer_close (skalet släpper sin control-fd) och release (pkspelare släpper ljudkortet);
+ *   2. holders: de som fortfarande håller /dev/snd/pcm* och som får dödas (appar som skalet
+ *      startat och pkspelare, aldrig skalet själv) får SIGTERM, efter PK_AUDIO_TERM_MS SIGKILL;
+ *   3. modprobe -r PK_AUDIO_MODULE, sedan modprobe PK_AUDIO_MODULE (barnprocesser, spawn; slutet
+ *      kommer via pk_audio_child från mains SIGCHLD);
+ *   4. vänta på kortet (card_ready), högst PK_AUDIO_CARD_MS;
+ *   5. alsactl restore, sedan mixer_open.
+ * Går ett steg fel loggas det och nästa tas ändå: mixern ska alltid öppnas igen på slutet.
+ * Ingen klocka här inne: tiderna kommer utifrån; main väcker pk_audio_tick vid pk_audio_deadline.
+ */
+#ifndef PK_AUDIO_H
+#define PK_AUDIO_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
+
+#define PK_AUDIO_MODULE "snd_sof_acpi_intel_byt"
+#define PK_AUDIO_SND_DIR "/dev/snd"
+#define PK_AUDIO_POLL_MS 1000
+#define PK_AUDIO_IDLE_MS 5000 /* utan inotify */
+#define PK_AUDIO_HANG_MS 2000
+#define PK_AUDIO_RELEASE_MS 500 /* pkspelare får släppa själv innan den dödas */
+#define PK_AUDIO_TERM_MS 1000
+#define PK_AUDIO_KILL_MS 1000
+#define PK_AUDIO_STEP_MS 100 /* hur ofta det ses efter om de har gått */
+#define PK_AUDIO_EXEC_MS 15000 /* längsta väntan på modprobe och alsactl */
+#define PK_AUDIO_CARD_MS 10000
+#define PK_AUDIO_CARD_STEP_MS 200
+#define PK_AUDIO_PCMS 8
+#define PK_AUDIO_PATH_MAX 128
+
+enum pk_audio_pcm_state { PK_PCM_CLOSED, PK_PCM_OPEN, PK_PCM_RUNNING };
+
+enum pk_audio_step {
+	PK_AUDIO_IDLE,
+	PK_AUDIO_RELEASE,
+	PK_AUDIO_TERM,
+	PK_AUDIO_KILL,
+	PK_AUDIO_RMMOD,
+	PK_AUDIO_MODPROBE,
+	PK_AUDIO_CARD,
+	PK_AUDIO_RESTORE,
+};
+
+struct pk_audio_ops {
+	void (*mixer_close)(void *data);
+	void (*mixer_open)(void *data);
+	void (*release)(void *data);
+	/* De som håller ljudkortet och får dödas: sig till var och en (0 = ingen signal). Antalet. */
+	int (*holders)(void *data, int sig);
+	/* Starta argv (argv[0] söks i PATH) utan att vänta: pid, -1 vid fel. */
+	pid_t (*spawn)(void *data, char *const argv[]);
+	bool (*card_ready)(void *data);
+	/* Hänget upptäckt (inte medan en omstart pågår). */
+	void (*hung)(void *data, uint64_t now_us);
+};
+
+struct pk_audio_pcm {
+	char path[PK_AUDIO_PATH_MAX];
+	enum pk_audio_pcm_state state;
+	unsigned long hw;
+	uint64_t since; /* RUNNING med samma hw_ptr sedan dess */
+};
+
+struct pk_audio {
+	const struct pk_audio_ops *ops;
+	void *data;
+	FILE *log;
+	char glob[PK_AUDIO_PATH_MAX]; /* status-filerna; "" = ingen vakt (inget kort) */
+	int ifd;      /* inotify på /dev/snd, -1 = ingen: läs var PK_AUDIO_IDLE_MS */
+	bool active;  /* någon pcm var öppen vid senaste läsningen, eller har öppnats sedan */
+	uint64_t next_read;
+	struct pk_audio_pcm pcm[PK_AUDIO_PCMS];
+	int npcm;
+	enum pk_audio_step step;
+	uint64_t step_end; /* stegets sista tid */
+	uint64_t wake;     /* nästa koll i steget */
+	pid_t child;       /* modprobe/alsactl som körs, 0 = ingen */
+	int failed;        /* steg som gick fel i den här omstarten */
+};
+
+/* Ingen vakt än (pk_audio_set_card) och ingen inotify (pk_audio_watch). */
+void pk_audio_init(struct pk_audio *a, const struct pk_audio_ops *ops, void *data, FILE *log);
+void pk_audio_finish(struct pk_audio *a);
+/* Kortets katalog i /proc/asound (t.ex. /proc/asound/card0), NULL = ingen vakt. Läses direkt. */
+void pk_audio_set_card(struct pk_audio *a, const char *dir, uint64_t now_us);
+/* inotify på dir (PK_AUDIO_SND_DIR): fd:n till loopen med pk_audio_inotify, -1 vid fel. */
+int pk_audio_watch(struct pk_audio *a, const char *dir);
+/* inotify-fd:n är läsbar: en pcm för uppspelning som öppnas väcker läsningen. */
+void pk_audio_inotify(struct pk_audio *a, uint64_t now_us);
+
+/* Tolka en status-fil: 'closed', annars state: och hw_ptr (*hw, 0 om raden saknas). */
+enum pk_audio_pcm_state pk_audio_parse_status(const char *text, unsigned long *hw);
+
+/* Starta om ljudet. -1 om en omstart redan pågår. */
+int pk_audio_restart(struct pk_audio *a, uint64_t now_us);
+bool pk_audio_busy(const struct pk_audio *a);
+/* Ett barn har avslutats (SIGCHLD). true om det var omstartens. */
+bool pk_audio_child(struct pk_audio *a, pid_t pid, int status, uint64_t now_us);
+/* När pk_audio_tick ska köras härnäst, 0 = aldrig. */
+uint64_t pk_audio_deadline(const struct pk_audio *a);
+void pk_audio_tick(struct pk_audio *a, uint64_t now_us);
+
+/* En process som håller ljudkortet; group > 0 = en app i egen session: döda hela gruppen. */
+struct pk_audio_holder {
+	pid_t pid, group;
+};
+/*
+ * Leta i proc (/proc) efter processer med en fd mot /dev/snd/pcm*. Får dödas: de vars session är
+ * en av apps (skalets appar, setsid) och de som heter pkspelare; aldrig self. Övriga loggas (log
+ * NULL = inte). Antalet som får dödas, högst max i out.
+ */
+int pk_audio_holders(const char *proc, pid_t self, const pid_t *apps, int napps, struct pk_audio_holder *out,
+		     int max, FILE *log);
+/* fork + exec utan shell, stdout och stderr som skalets fd 2. pid, -1 vid fel. */
+pid_t pk_audio_spawn(char *const argv[], FILE *log);
+
+#endif
