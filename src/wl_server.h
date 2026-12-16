@@ -3,6 +3,10 @@
  * (ARGB8888/XRGB8888), wl_output, xdg_wm_base med toplevels som alltid får appytans storlek,
  * wl_seat med wl_touch och wl_keyboard, och zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
  *
+ * Liggande läge per klient (pk_wl_set_landscape): visas en sådan klient blir appytan liggande i
+ * pk_wl_set_landscape_area (bilden vrids 90° medurs i CPU vid kopian till skärmen, bara det
+ * skadade), klienten får configure med bredd > höjd och pek vrids tillbaka till dess koordinater.
+ *
  * Flera klienter samtidigt, men bara en visad (pk_wl_show): den ritas i appytan, har ACTIVATED
  * och tangentbordsfokus och får pek. De dolda får inga bilder kopierade (bara den senaste
  * bufferten sparas, osläppt, tills de visas igen) och sina frame-callbacks högst en gång per
@@ -93,6 +97,14 @@ void pk_wl_flip_done(struct pk_wl *wl, uint64_t t_us);
 void pk_wl_set_asleep(struct pk_wl *wl, bool asleep);
 /* Appytan har bytt storlek (pk_surface_alloc): skicka en ny configure. */
 void pk_wl_configure(struct pk_wl *wl);
+
+/*
+ * Var appytan ligger när en liggande klient visas (skärmrektangel, stående; klienten får den
+ * som höjd x bredd). Tom (standard) = inget liggande läge. Sätts före första klienten.
+ */
+void pk_wl_set_landscape_area(struct pk_wl *wl, struct pk_rect r);
+/* Klienten c visas liggande (on) eller stående: ny configure, och visas den byts appytan. */
+void pk_wl_set_landscape(struct pk_wl *wl, struct wl_client *c, bool on);
 
 /*
  * Pek i skärmkoordinater. true = händelsen gick till klienten och skalet ska låta bli den.

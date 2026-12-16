@@ -59,6 +59,8 @@ void pk_app_show(struct pk_app *a, int i)
 	a->cur = e ? i : -1;
 	pk_wl_show(a->wl, e ? e->client : NULL);
 	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, e != NULL);
+	/* Liggande täcker appytan tangentbordets plats: inget tangentbord. */
+	pk_surface_set_visible(a->ui->comp, PK_SURF_KBD, !(e && a->ui->comp->surf[PK_SURF_APP].rot));
 	pk_home_set_app_shown(&a->ui->home, e ? e->name : NULL);
 }
 
@@ -160,6 +162,7 @@ static void launch(struct pk_app_entry *e)
 		return;
 	}
 	e->client = c;
+	pk_wl_set_landscape(a->wl, c, e->landscape);
 	pid_t pid = pk_launch(e->cmd, &a->user, sv[1]);
 	close(sv[1]); /* barnet har sin kopia; dör det får servern HUP och släpper klienten */
 	if (pid < 0)
@@ -286,6 +289,7 @@ int pk_app_set_apps(struct pk_app *a, const struct pk_applist *l, const char *us
 		snprintf(e->name, sizeof(e->name), "%s", d->name);
 		snprintf(e->cmd, sizeof(e->cmd), "%s", d->cmd);
 		e->color = d->has_color ? d->color : PK_HOME_TILE_COLOR;
+		e->landscape = d->landscape;
 		pk_home_set_tile(h, i, e->name, e->color);
 	}
 	if (l->n > n) {
@@ -361,6 +365,8 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	struct pk_rect r = pk_ui_app_area(ui);
 	if (pk_surface_alloc(ui->comp, PK_SURF_APP, r.x, r.y, r.w, r.h))
 		return -1;
+	/* Liggande: från textraden till skärmens nederkant, där tangentbordet annars ligger. */
+	pk_wl_set_landscape_area(wl, (struct pk_rect){ r.x, r.y, r.w, ui->comp->h - r.y });
 	pk_wl_configure(wl);
 	pk_kbd_set_on_key(&ui->kbd, on_key, a);
 	pk_home_set_on_app(&ui->home, on_app, a);

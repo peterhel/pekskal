@@ -35,6 +35,7 @@ struct cl {
 	struct surf *top;
 	struct wl_list toplevels; /* struct surf.link */
 	bool mapped;              /* senast rapporterat till map_cb */
+	bool landscape;           /* visas liggande (pk_wl_set_landscape) */
 	bool dying;               /* rivs: skicka inget, städa bara */
 };
 
@@ -76,6 +77,9 @@ struct pk_wl {
 	struct pk_comp *comp;
 	struct pk_display *disp;
 	int w_mm, h_mm;
+	/* Liggande appyta på skärmen (tom = inget liggande läge), och den stående medan den
+	 * liggande används. */
+	struct pk_rect land, port;
 	char socket[64];
 	struct wl_listener client_created;
 	struct wl_list clients; /* struct cl.link */
@@ -427,14 +431,49 @@ static void focus(struct pk_wl *wl, bool enter)
 	}
 }
 
-/* Storleken är alltid appytans; ACTIVATED bara för den visade klienten. */
+/* Appytan liggande om den visade klienten är det, annars stående. Bilden är tom efteråt. */
+static void fit_area(struct pk_wl *wl)
+{
+	struct pk_surface *app = &wl->comp->surf[PK_SURF_APP];
+	bool want = wl->shown && wl->shown->landscape && !pk_rect_empty(wl->land);
+	if (app->rot == want || !app->fb.px)
+		return;
+	if (!app->rot)
+		wl->port = app->rect;
+	struct pk_rect r = want ? wl->land : wl->port;
+	bool vis = app->visible;
+	if (pk_surface_alloc_rot(wl->comp, PK_SURF_APP, r.x, r.y, r.w, r.h, want)) {
+		fprintf(stderr, "pekskal: appytan kunde inte bli %s\n", want ? "liggande" : "stående");
+		return;
+	}
+	pk_surface_set_visible(wl->comp, PK_SURF_APP, vis);
+}
+
+/* Klientens storlek: appytans för den visade, annars den som dess läge (liggande/stående) ger. */
+static void cl_size(struct pk_wl *wl, const struct cl *cl, int *w, int *h)
+{
+	const struct pk_surface *app = &wl->comp->surf[PK_SURF_APP];
+	if (cl != wl->shown && cl->landscape && !pk_rect_empty(wl->land)) {
+		*w = wl->land.h;
+		*h = wl->land.w;
+	} else if (cl != wl->shown && app->rot) {
+		*w = wl->port.w;
+		*h = wl->port.h;
+	} else {
+		*w = app->fb.w;
+		*h = app->fb.h;
+	}
+}
+
+/* Storleken är appytans i klientens läge; ACTIVATED bara för den visade klienten. */
 static void send_configure(struct pk_wl *wl, struct surf *s)
 {
 	if (!s->top || !s->xdg)
 		return;
-	struct pk_fb *fb = pk_surface_fb(wl->comp, PK_SURF_APP);
+	int w, h;
+	cl_size(wl, s->cl, &w, &h);
 	if (wl_resource_get_version(s->top) >= XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION)
-		xdg_toplevel_send_configure_bounds(s->top, fb->w, fb->h);
+		xdg_toplevel_send_configure_bounds(s->top, w, h);
 	/* Maximerad: klienten ska ta exakt den här storleken och strunta i skuggor. */
 	struct wl_array states;
 	wl_array_init(&states);
@@ -445,7 +484,7 @@ static void send_configure(struct pk_wl *wl, struct surf *s)
 		if (active)
 			st[1] = XDG_TOPLEVEL_STATE_ACTIVATED;
 	}
-	xdg_toplevel_send_configure(s->top, fb->w, fb->h, &states);
+	xdg_toplevel_send_configure(s->top, w, h, &states);
 	wl_array_release(&states);
 	xdg_surface_send_configure(s->xdg, wl_display_next_serial(wl->dpy));
 }
@@ -1525,6 +1564,7 @@ void pk_wl_show(struct pk_wl *wl, struct wl_client *c)
 		configure_all(o);
 	}
 	wl->shown = n;
+	fit_area(wl);
 	if (n) {
 		/* Det den committat medan den var dold kopieras nu; resten ritar den efter configure. */
 		wl_list_for_each(s, &n->surfaces, clink) {
@@ -1654,11 +1694,31 @@ void pk_wl_flip_done(struct pk_wl *wl, uint64_t t_us)
 
 void pk_wl_configure(struct pk_wl *wl)
 {
-	/* Appytan är ny och tom: rita den ur trädet. */
+	/* Appytan är ny och tom: rita den ur trädet (liggande först, om den visade är det). */
+	fit_area(wl);
 	recompose_all(wl);
 	struct cl *cl;
 	wl_list_for_each(cl, &wl->clients, link)
 		configure_all(cl);
+}
+
+void pk_wl_set_landscape_area(struct pk_wl *wl, struct pk_rect r)
+{
+	wl->land = r;
+}
+
+void pk_wl_set_landscape(struct pk_wl *wl, struct wl_client *c, bool on)
+{
+	struct cl *cl = cl_of(c);
+	if (!cl || cl->dying || cl->landscape == on)
+		return;
+	cl->landscape = on;
+	if (cl == wl->shown) {
+		cancel_touches(wl);
+		fit_area(wl);
+		recompose_all(wl);
+	}
+	configure_all(cl);
 }
 
 static bool shown_has_touch(struct pk_wl *wl)
@@ -1688,7 +1748,9 @@ bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev)
 		return false;
 	}
 	uint32_t t = (uint32_t)(ev->t_us / 1000);
-	wl_fixed_t x = wl_fixed_from_int(ev->x - app->rect.x), y = wl_fixed_from_int(ev->y - app->rect.y);
+	int ax, ay; /* liggande: vriden tillbaka till appens koordinater */
+	pk_surface_from_screen(app, ev->x, ev->y, &ax, &ay);
+	wl_fixed_t x = wl_fixed_from_int(ax), y = wl_fixed_from_int(ay);
 	struct wl_resource *r;
 	wl_resource_for_each(r, &wl->touches)
 	{

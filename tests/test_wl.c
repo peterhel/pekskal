@@ -899,6 +899,99 @@ static void test_no_touch(void)
 	close_window(c);
 }
 
+/* Liggande klient: configure med bredd > höjd, bilden vriden medurs i den liggande appytan, pek
+ * vridet tillbaka; en stående klient bredvid får sin egen storlek. */
+static void test_landscape(void)
+{
+	const struct pk_rect land = { 0, app_rect.y, SCREEN_W, SCREEN_H - app_rect.y };
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
+	pk_wl_set_landscape_area(S.wl, land);
+	struct tc_state sa, sb;
+	struct tc *a = connect_client(&sa);
+	CHECK(a != NULL);
+	if (!a)
+		return;
+	struct wl_client *wa = last_client;
+	pk_wl_set_landscape(S.wl, wa, true);
+	pump(a, NULL);
+	tc_make_toplevel(a);
+	pump(a, NULL);
+	CHECK_EQ(sa.cfg_w, land.h);
+	CHECK_EQ(sa.cfg_h, land.w);
+	CHECK(app->rot);
+	CHECK(pk_rect_contains(app->rect, land) && pk_rect_contains(land, app->rect));
+	/* Allt rött, sedan ett grönt hörn uppe till vänster i appen (100 x 50). */
+	tc_draw(a, land.h, land.w, 0xffff0000, 0, 0, land.h, land.w);
+	pump(a, NULL);
+	tc_draw(a, land.h, land.w, 0xff00ff00, 0, 0, 100, 50);
+	pump(a, NULL);
+	CHECK(app->visible);
+	/* Appens (x, y) syns i (land.x + land.w - 1 - y, land.y + x). */
+	CHECK_EQ(screen_px(land.x + land.w - 1, land.y), 0x00ff00);
+	CHECK_EQ(screen_px(land.x + land.w - 50, land.y + 99), 0x00ff00);
+	CHECK_EQ(screen_px(land.x + land.w - 51, land.y), 0xff0000);
+	CHECK_EQ(screen_px(land.x + land.w - 1, land.y + 100), 0xff0000);
+	CHECK_EQ(screen_px(0, SCREEN_H - 1), 0xff0000); /* nere till vänster: appens nedre högra hörn */
+
+	/* Pek i skärmens (790, land.y + 5) är appens (5, 9). */
+	int n0 = sa.ntouch;
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, land.x + land.w - 10, land.y + 5, 1000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_MOTION;
+	ev.y += 20;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(a, NULL);
+	CHECK_EQ(sa.ntouch, n0 + 6);
+	CHECK(sa.touch[n0].type == TC_DOWN && sa.touch[n0].x == 5 && sa.touch[n0].y == 9);
+	CHECK(sa.touch[n0 + 2].type == TC_MOTION && sa.touch[n0 + 2].x == 25 && sa.touch[n0 + 2].y == 9);
+
+	/* En stående klient visas: appytan stående igen, den liggande behåller sin storlek. */
+	struct tc *b = connect_client(&sb);
+	CHECK(b != NULL);
+	if (!b)
+		return;
+	pump(a, b);
+	tc_make_toplevel(b);
+	pump(a, b);
+	CHECK_EQ(sb.cfg_w, app_rect.w);
+	CHECK_EQ(sb.cfg_h, app_rect.h);
+	CHECK(!app->rot);
+	CHECK(pk_rect_contains(app->rect, app_rect) && pk_rect_contains(app_rect, app->rect));
+	CHECK(!sa.activated);
+	CHECK_EQ(sa.cfg_w, land.h);
+	CHECK_EQ(sa.cfg_h, land.w);
+	tc_draw(b, app_rect.w, app_rect.h, 0xff0000ff, 0, 0, app_rect.w, app_rect.h);
+	pump(a, b);
+	CHECK_EQ(screen_px(10, app_rect.y + 10), 0x0000ff);
+
+	/* Tillbaka till den liggande: liggande yta och configure; den ritar om och syns vriden. */
+	pk_wl_show(S.wl, wa);
+	pump(a, b);
+	CHECK(app->rot);
+	CHECK(sa.activated);
+	CHECK_EQ(sa.cfg_w, land.h);
+	CHECK_EQ(sb.cfg_w, app_rect.w);
+	tc_draw(a, land.h, land.w, 0xffff0000, 0, 0, land.h, land.w);
+	pump(a, b);
+	tc_draw(a, land.h, land.w, 0xff00ff00, 0, 0, 100, 50);
+	pump(a, b);
+	CHECK_EQ(screen_px(land.x + land.w - 1, land.y), 0x00ff00);
+	CHECK_EQ(screen_px(0, SCREEN_H - 1), 0xff0000);
+
+	/* Klienten slutar vara liggande medan den visas: stående yta och configure. */
+	pk_wl_set_landscape(S.wl, wa, false);
+	pump(a, b);
+	CHECK(!app->rot);
+	CHECK_EQ(sa.cfg_w, app_rect.w);
+	CHECK_EQ(sa.cfg_h, app_rect.h);
+
+	tc_disconnect(b);
+	close_window(a);
+	pk_wl_set_landscape_area(S.wl, (struct pk_rect){ 0, 0, 0, 0 });
+}
+
 /* foot: underytor, urklippshanteraren och server-side dekoration finns; en underyta på (10,10)
  * syns i appytan ovanför föräldern, flyttas vid förälderns commit och försvinner med sig själv. */
 static void test_subsurface(void)
@@ -1863,6 +1956,76 @@ static void test_apps(void)
 		unlink(rep[i]);
 }
 
+/* En app med '|landscape' i listan: liggande från textraden till nederkanten, utan tangentbord;
+ * Hem ger tangentbordet och den stående appytan tillbaka. */
+static void test_apps_landscape(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], rep[128], conf[512];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/app-land.txt", rundir);
+	snprintf(conf, sizeof(conf), "Spel|exec %s/launch_client -c 00ff00 %s|landscape\n", cwd, rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	CHECK(S.app.e[0].landscape);
+	pump(NULL, NULL);
+	struct pk_rect area = pk_ui_app_area(&S.ui), kbd = S.ui.kbd.rect;
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
+
+	tap_tile(0);
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	RUN_UNTIL(screen_px(10, SCREEN_H - 1) == 0x00ff00, 1000);
+	CHECK(app->rot && app->visible);
+	CHECK_EQ(app->rect.y, area.y);
+	CHECK_EQ(app->rect.y + app->rect.h, SCREEN_H);
+	CHECK_EQ(app->fb.w, SCREEN_H - area.y);
+	CHECK_EQ(app->fb.h, SCREEN_W);
+	CHECK(!S.comp.surf[PK_SURF_KBD].visible);
+	/* Där tangentbordet låg syns appen, och ett tryck där går till appen, inte till en tangent. */
+	CHECK_EQ(screen_px(10, SCREEN_H - 1), 0x00ff00);
+	CHECK_EQ(screen_px(SCREEN_W - 10, area.y + 10), 0x00ff00);
+	char text0[sizeof(S.ui.home.text)];
+	memcpy(text0, S.ui.home.text, sizeof(text0));
+	int k = pk_kbd_find(&S.ui.kbd, "a");
+	CHECK(k >= 0);
+	if (k >= 0) {
+		struct pk_rect z = S.ui.kbd.zones.z[k].px;
+		CHECK(pk_rect_contains(kbd, z));
+		tap_at(z.x + z.w / 2, z.y + z.h / 2);
+	}
+	CHECK(!memcmp(text0, S.ui.home.text, sizeof(text0)));
+	CHECK_EQ(count_lines(rep, "key"), 0);
+
+	/* Hem: tangentbordet tillbaka, appytan stående och dold. */
+	tap_at(area.x + 10, S.ui.home.line.y + 5);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(S.comp.surf[PK_SURF_KBD].visible);
+	CHECK(!app->rot && !app->visible);
+	CHECK(pk_rect_contains(app->rect, area) && pk_rect_contains(area, app->rect));
+	pump(NULL, NULL);
+	CHECK(screen_px(10, SCREEN_H - 1) != 0x00ff00);
+
+	/* Rutan visar den liggande igen. */
+	tap_tile(0);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(app->rot && !S.comp.surf[PK_SURF_KBD].visible);
+	RUN_UNTIL(screen_px(10, SCREEN_H - 1) == 0x00ff00, 1000);
+	CHECK_EQ(screen_px(10, SCREEN_H - 1), 0x00ff00);
+
+	S.app.close_ms = 200;
+	S.app.term_ms = 200;
+	pk_app_close(&S.app, 0);
+	RUN_UNTIL(!S.app.e[0].pid, 2000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
+	app_rig_close();
+	unlink(rep);
+}
+
 /* Okända klienter får bara rutor som finns; när alla är tagna kopplas nästa bort med ett fel. */
 static void test_unknown_full(void)
 {
@@ -1982,6 +2145,7 @@ int main(void)
 	test_popup();
 	test_frames_on_destroyed_surface();
 	test_no_touch();
+	test_landscape();
 	test_subsurface();
 	test_subsurface_review();
 	test_multi();
@@ -1992,6 +2156,7 @@ int main(void)
 	test_integration();
 	test_launch();
 	test_apps();
+	test_apps_landscape();
 	test_unknown_full();
 	test_orphan_process();
 	test_listen_default();
