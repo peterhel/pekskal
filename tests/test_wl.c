@@ -181,6 +181,13 @@ static int test_sync(void *data, int fd, bool start)
 
 #define TEST_RENDER_DEV makedev(226, 128)
 
+/* Värden har ingen dma-buf att ge: testerna tar memfd i stället. */
+static bool accept_memfd(int fd)
+{
+	(void)fd;
+	return true;
+}
+
 static char rundir[64];
 
 static void srv_start(void)
@@ -199,8 +206,10 @@ static void srv_start(void)
 		return;
 	pk_wl_set_map_cb(S.wl, srv_map, NULL);
 	S.dma = pk_wl_enable_dmabuf(S.wl, TEST_RENDER_DEV);
-	if (S.dma)
+	if (S.dma) {
 		pk_dmabuf_set_sync(S.dma, test_sync, NULL);
+		pk_dmabuf_set_check(S.dma, accept_memfd);
+	}
 	pk_loop_init(&S.loop);
 	pk_loop_set_prepare(&S.loop, srv_prepare, NULL);
 	pk_loop_add(&S.loop, pk_wl_fd(S.wl), srv_wl, NULL);
@@ -1168,6 +1177,22 @@ static void test_dmabuf_errors(void)
 	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INCOMPLETE, .plane = 1);
 	/* Import som inte går (y_invert) via create_immed: invalid_wl_buffer. */
 	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_WL_BUFFER, .flags = 1, .immed = true);
+	/* Med den riktiga kontrollen avvisas en memfd (som klienten kunde krympa efter kontrollen):
+	 * failed via create, invalid_wl_buffer via create_immed. */
+	pk_dmabuf_set_check(S.dma, NULL);
+	EXPECT_DMABUF_ERROR(0, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_WL_BUFFER, .immed = true);
+	struct tc_state sm;
+	struct tc *m = open_window(&sm, 0, 0xff0000ff);
+	CHECK(m != NULL);
+	if (m) {
+		tc_dmabuf_draw(m, &(struct tc_dmabuf){ .w = 64, .h = 32 });
+		pump(m, NULL);
+		CHECK_EQ(sm.dmabuf_failed, 1);
+		CHECK_EQ(sm.dmabuf_created, 0);
+		CHECK_EQ(tc_error(m), 0);
+		close_window(m);
+	}
+	pk_dmabuf_set_check(S.dma, accept_memfd);
 	/* Servern lever och tar nya klienter efter alla fel. */
 	struct tc_state st;
 	struct tc *c = open_window(&st, 0, 0xff0000ff);

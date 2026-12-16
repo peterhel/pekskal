@@ -28,8 +28,12 @@ typedef int (*pk_dmabuf_sync_fn)(void *data, int fd, bool start);
 struct pk_dmabuf_ctx *pk_dmabuf_create(struct wl_display *dpy, dev_t dev);
 /* Efter wl_display_destroy (buffertarna är borta då). */
 void pk_dmabuf_destroy(struct pk_dmabuf_ctx *ctx);
-/* Byt synkroniseringen (test); NULL = DMA_BUF_IOCTL_SYNC, som en memfd utan stöd för klarar. */
+/* Byt synkroniseringen (test); NULL = DMA_BUF_IOCTL_SYNC. */
 void pk_dmabuf_set_sync(struct pk_dmabuf_ctx *ctx, pk_dmabuf_sync_fn fn, void *data);
+/* Godtas fd:n som buffert? Standard (NULL): bara riktiga dma-bufs (fstatfs, DMA_BUF_MAGIC), annars
+ * failed/invalid_wl_buffer. Test byter till en som godtar memfd. */
+typedef bool (*pk_dmabuf_check_fn)(int fd);
+void pk_dmabuf_set_check(struct pk_dmabuf_ctx *ctx, pk_dmabuf_check_fn fn);
 /* Kopieringstiden: en rad per PK_DMABUF_STATS kopior till out (NULL = ingen); räknar om från noll. */
 #define PK_DMABUF_STATS 100
 void pk_dmabuf_set_log(struct pk_dmabuf_ctx *ctx, FILE *out);

@@ -6,10 +6,12 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 #include <drm_fourcc.h>
 #include <linux/dma-buf.h>
+#include <linux/magic.h>
 #include <wayland-server.h>
 
 #include "linux-dmabuf-v1-server-protocol.h"
@@ -37,6 +39,7 @@ struct pk_dmabuf_ctx {
 	size_t table_len;
 	pk_dmabuf_sync_fn sync;
 	void *sync_data;
+	pk_dmabuf_check_fn check;
 	FILE *log;
 	int copies;
 	uint64_t sum_us, max_us, sum_px;
@@ -78,8 +81,17 @@ static int ioctl_sync(void *data, int fd, bool start)
 	do
 		r = ioctl(fd, DMA_BUF_IOCTL_SYNC, &s);
 	while (r && (errno == EINTR || errno == EAGAIN));
-	/* ENOTTY: ingen riktig dmabuf (memfd i test), inget att synka. */
-	return r && errno != ENOTTY ? -1 : 0;
+	return r ? -1 : 0;
+}
+
+/*
+ * Bara riktiga dma-bufs: deras storlek ligger fast. En memfd kan klienten krympa efter
+ * kontrollen, och då dör skalet av SIGBUS i kopian.
+ */
+static bool is_dma_buf(int fd)
+{
+	struct statfs st;
+	return fstatfs(fd, &st) == 0 && st.f_type == DMA_BUF_MAGIC;
 }
 
 static void copy_swap(uint32_t *dst, const uint32_t *src, int n)
@@ -233,8 +245,8 @@ static struct pk_dmabuf *import(struct wl_resource *r, int32_t w, int32_t h, uin
 		return NULL;
 	}
 	*fatal = false;
-	if (size < 0 || flags)
-		return NULL; /* storleken går inte att se, eller y-invert/interlaced som vi inte kan */
+	if (size < 0 || flags || !p->ctx->check(fd))
+		return NULL; /* ingen dma-buf, storleken går inte att se, eller y-invert/interlaced */
 	struct pk_dmabuf *b = calloc(1, sizeof(*b));
 	void *map = b ? mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
 	if (map == MAP_FAILED) {
@@ -420,6 +432,7 @@ struct pk_dmabuf_ctx *pk_dmabuf_create(struct wl_display *dpy, dev_t dev)
 		return NULL;
 	ctx->dev = dev;
 	ctx->sync = ioctl_sync;
+	ctx->check = is_dma_buf;
 	if (make_table(ctx)) {
 		free(ctx);
 		return NULL;
@@ -444,6 +457,11 @@ void pk_dmabuf_set_sync(struct pk_dmabuf_ctx *ctx, pk_dmabuf_sync_fn fn, void *d
 {
 	ctx->sync = fn ? fn : ioctl_sync;
 	ctx->sync_data = data;
+}
+
+void pk_dmabuf_set_check(struct pk_dmabuf_ctx *ctx, pk_dmabuf_check_fn fn)
+{
+	ctx->check = fn ? fn : is_dma_buf;
 }
 
 void pk_dmabuf_set_log(struct pk_dmabuf_ctx *ctx, FILE *out)
