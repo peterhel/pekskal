@@ -1,0 +1,42 @@
+/*
+ * Applistan: en app per rad, 'Namn|kommando' eller 'Namn|kommando|#rrggbb' (rutans färg).
+ * Tomma rader och rader som börjar med '#' hoppas över tyst; felaktiga rader hoppas över med en
+ * rad på stderr. Läses från /etc/pekskal/apps.conf och sedan appanvändarens
+ * ~/.config/pekskal/apps.conf (en app med samma namn ersätts på sin plats, nya läggs sist), eller
+ * bara från --apps FIL. Ingen lista alls: en ruta 'Terminal|foot'.
+ */
+#ifndef PK_APPLIST_H
+#define PK_APPLIST_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define PK_APPLIST_MAX 32
+#define PK_APP_NAME_MAX 48
+#define PK_APP_CMD_MAX 256
+#define PK_APPLIST_SYSTEM "/etc/pekskal/apps.conf"
+#define PK_APPLIST_USER ".config/pekskal/apps.conf" /* under appanvändarens hem */
+
+struct pk_app_def {
+	char name[PK_APP_NAME_MAX];
+	char cmd[PK_APP_CMD_MAX];
+	bool has_color;
+	uint32_t color; /* 0xrrggbb */
+};
+
+struct pk_applist {
+	struct pk_app_def a[PK_APPLIST_MAX];
+	int n;
+};
+
+/* Lägg till raderna i text; src (filnamn) står i felraderna på err. Antal godtagna rader. */
+int pk_applist_parse(struct pk_applist *l, const char *text, const char *src, FILE *err);
+/* Samma från en fil. -1 om den inte gick att läsa (inget skrivs då på err). */
+int pk_applist_load(struct pk_applist *l, const char *path, FILE *err);
+/* En app: 'Namn|cmd'. Namnet blir kommandots första ord utan katalog (--app foot → 'foot'). */
+void pk_applist_single(struct pk_applist *l, const char *cmd);
+/* Standardlistan: 'Terminal|foot'. */
+void pk_applist_default(struct pk_applist *l);
+
+#endif

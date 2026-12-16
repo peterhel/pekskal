@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "applist.h"
 #include "display.h"
 #include "font.h"
 #include "kbd.h"
@@ -560,8 +561,78 @@ static void test_timelog(void)
 	rig_close(&r);
 }
 
+/* Applistan: giltiga rader, kommentarer, felrader (en rad på stderr var), samma namn ersätts. */
+static void test_applist(void)
+{
+	struct pk_applist l = { .n = 0 };
+	char *errbuf = NULL;
+	size_t errlen = 0;
+	FILE *err = open_memstream(&errbuf, &errlen);
+	const char *text = "# kommentar\n"
+			   "\n"
+			   "Terminal|foot\n"
+			   "  Webb | epiphany --new-window |#3366cc \r\n"
+			   "utan streck\n"
+			   "|tomt namn\n"
+			   "Tom|  \n"
+			   "Färg|x|blå\n"
+			   "Färg2|x|#12345\n"
+			   "Kort|a|b|#123456\n"
+			   "Sist|sist";
+	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 3);
+	fclose(err);
+	CHECK_EQ(l.n, 3);
+	CHECK(!strcmp(l.a[0].name, "Terminal") && !strcmp(l.a[0].cmd, "foot") && !l.a[0].has_color);
+	CHECK(!strcmp(l.a[1].name, "Webb") && !strcmp(l.a[1].cmd, "epiphany --new-window"));
+	CHECK(l.a[1].has_color);
+	CHECK_EQ(l.a[1].color, 0x3366cc);
+	CHECK(!strcmp(l.a[2].name, "Sist") && !strcmp(l.a[2].cmd, "sist"));
+	int lines = 0;
+	for (size_t i = 0; i < errlen; i++)
+		lines += errbuf[i] == '\n';
+	CHECK_EQ(lines, 6);
+	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
+	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
+	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
+	CHECK(strstr(errbuf, "test.conf:8: färgen"));
+	CHECK(strstr(errbuf, "test.conf:9: färgen"));
+	CHECK(strstr(errbuf, "test.conf:10: färgen"));
+	free(errbuf);
+
+	/* Användarens fil efter systemets: samma namn ersätts på sin plats, nya sist. */
+	CHECK_EQ(pk_applist_parse(&l, "Webb|firefox\nNy|ny|#ffffff\n", "user.conf", NULL), 2);
+	CHECK_EQ(l.n, 4);
+	CHECK(!strcmp(l.a[1].name, "Webb") && !strcmp(l.a[1].cmd, "firefox") && !l.a[1].has_color);
+	CHECK(!strcmp(l.a[3].name, "Ny"));
+
+	/* För långa fält, och en full lista. */
+	char longline[400];
+	memset(longline, 'x', sizeof(longline));
+	longline[0] = 'A';
+	longline[1] = '|';
+	longline[sizeof(longline) - 1] = 0;
+	l.n = 0;
+	CHECK_EQ(pk_applist_parse(&l, longline, "lång", NULL), 0);
+	for (int i = 0; i < PK_APPLIST_MAX + 3; i++) {
+		char line[32];
+		snprintf(line, sizeof(line), "App%d|cmd", i);
+		pk_applist_parse(&l, line, "full", NULL);
+	}
+	CHECK_EQ(l.n, PK_APPLIST_MAX);
+
+	/* Saknad fil; --app som en lista med en rad; standardlistan. */
+	CHECK_EQ(pk_applist_load(&l, "/finns/inte/apps.conf", NULL), -1);
+	pk_applist_single(&l, "/usr/bin/foot -e htop");
+	CHECK_EQ(l.n, 1);
+	CHECK(!strcmp(l.a[0].name, "foot") && !strcmp(l.a[0].cmd, "/usr/bin/foot -e htop"));
+	pk_applist_default(&l);
+	CHECK_EQ(l.n, 1);
+	CHECK(!strcmp(l.a[0].name, "Terminal") && !strcmp(l.a[0].cmd, "foot"));
+}
+
 int main(void)
 {
+	test_applist();
 	test_zones();
 	test_font();
 	test_layout();

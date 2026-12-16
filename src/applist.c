@@ -1,0 +1,136 @@
+#include "applist.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Ta bort blanktecken runt [s, e) och kopiera till dst. false om det inte ryms. */
+static bool copy_trimmed(char *dst, size_t size, const char *s, const char *e)
+{
+	while (s < e && isspace((unsigned char)*s))
+		s++;
+	while (e > s && isspace((unsigned char)e[-1]))
+		e--;
+	if ((size_t)(e - s) >= size)
+		return false;
+	memcpy(dst, s, e - s);
+	dst[e - s] = 0;
+	return true;
+}
+
+static bool parse_color(const char *s, uint32_t *out)
+{
+	if (s[0] != '#' || strlen(s) != 7)
+		return false;
+	for (int i = 1; i < 7; i++)
+		if (!isxdigit((unsigned char)s[i]))
+			return false;
+	*out = (uint32_t)strtoul(s + 1, NULL, 16);
+	return true;
+}
+
+/* Samma namn ersätts på sin plats, annars sist. false om listan är full. */
+static bool add(struct pk_applist *l, const struct pk_app_def *d)
+{
+	for (int i = 0; i < l->n; i++) {
+		if (!strcmp(l->a[i].name, d->name)) {
+			l->a[i] = *d;
+			return true;
+		}
+	}
+	if (l->n == PK_APPLIST_MAX)
+		return false;
+	l->a[l->n++] = *d;
+	return true;
+}
+
+/* En rad (utan radslut). NULL = godtagen eller tyst överhoppad, annars orsaken. */
+static const char *parse_line(struct pk_applist *l, const char *s, const char *e, int *added)
+{
+	const char *p = s;
+	while (p < e && isspace((unsigned char)*p))
+		p++;
+	if (p == e || *p == '#')
+		return NULL;
+	const char *bar1 = memchr(s, '|', e - s);
+	if (!bar1)
+		return "saknar '|' (Namn|kommando)";
+	const char *bar2 = memchr(bar1 + 1, '|', e - bar1 - 1);
+	struct pk_app_def d = { 0 };
+	if (!copy_trimmed(d.name, sizeof(d.name), s, bar1))
+		return "för långt namn";
+	if (!d.name[0])
+		return "tomt namn";
+	if (!copy_trimmed(d.cmd, sizeof(d.cmd), bar1 + 1, bar2 ? bar2 : e))
+		return "för långt kommando";
+	if (!d.cmd[0])
+		return "tomt kommando";
+	if (bar2) {
+		char col[16];
+		if (!copy_trimmed(col, sizeof(col), bar2 + 1, e) || !parse_color(col, &d.color))
+			return "färgen ska vara #rrggbb";
+		d.has_color = true;
+	}
+	if (!add(l, &d))
+		return "listan är full";
+	(*added)++;
+	return NULL;
+}
+
+int pk_applist_parse(struct pk_applist *l, const char *text, const char *src, FILE *err)
+{
+	int added = 0, line = 0;
+	for (const char *s = text; *s;) {
+		const char *e = strchr(s, '\n');
+		if (!e)
+			e = s + strlen(s);
+		line++;
+		const char *why = parse_line(l, s, e, &added);
+		if (why && err)
+			fprintf(err, "pekskal: %s:%d: %s, raden hoppas över\n", src, line, why);
+		s = *e ? e + 1 : e;
+	}
+	return added;
+}
+
+int pk_applist_load(struct pk_applist *l, const char *path, FILE *err)
+{
+	FILE *f = fopen(path, "re");
+	if (!f)
+		return -1;
+	/* Listan är liten: läs allt, högst 64 kB. */
+	char *buf = malloc(65536);
+	size_t n = buf ? fread(buf, 1, 65535, f) : 0;
+	fclose(f);
+	if (!buf)
+		return -1;
+	buf[n] = 0;
+	int added = pk_applist_parse(l, buf, path, err);
+	free(buf);
+	return added;
+}
+
+void pk_applist_single(struct pk_applist *l, const char *cmd)
+{
+	struct pk_app_def d = { 0 };
+	const char *s = cmd;
+	while (isspace((unsigned char)*s))
+		s++;
+	const char *e = s;
+	while (*e && !isspace((unsigned char)*e))
+		e++;
+	for (const char *p = s; p < e; p++)
+		if (*p == '/')
+			s = p + 1;
+	if (!copy_trimmed(d.name, sizeof(d.name), s, e) || !d.name[0])
+		snprintf(d.name, sizeof(d.name), "App");
+	snprintf(d.cmd, sizeof(d.cmd), "%s", cmd);
+	l->n = 0;
+	add(l, &d);
+}
+
+void pk_applist_default(struct pk_applist *l)
+{
+	l->n = 0;
+	pk_applist_parse(l, "Terminal|foot", "standard", NULL);
+}
