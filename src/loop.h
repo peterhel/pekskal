@@ -28,6 +28,7 @@ struct pk_loop {
 	int wake_ms;          /* prepare får sätta: poll väntar högst så länge, -1 = utan gräns; ett varv */
 	uint64_t woke_us;     /* senaste poll-retur, 0 = ingen än */
 	uint64_t busy_max_us; /* längsta tid från poll-retur till nästa poll; den som läser nollställer */
+	uint64_t skip_us;     /* prepare får sätta: tid som inte räknas i varvet (loggskrivning); ett varv */
 };
 
 void pk_loop_init(struct pk_loop *l);

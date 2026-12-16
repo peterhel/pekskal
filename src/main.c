@@ -58,6 +58,7 @@ struct shell {
 	bool verbose;
 	int frames; /* bildrutor sedan loopens senaste mätrad */
 	uint64_t last_input; /* senaste tryck eller knapp: loggen väntar 200 ms efter den */
+	uint64_t flush_max;  /* längsta loggskrivning sedan mätraden; räknas inte i loopens varv */
 };
 
 #define LOOP_STATS 100
@@ -78,11 +79,13 @@ static void on_flip(void *data, uint64_t t_us)
 	pk_wl_flip_done(s->wl, t_us);
 	if (++s->frames == LOOP_STATS && s->log.out) {
 		/* Stopp i loopen: längsta varv från poll-retur till nästa poll. */
-		const char *fmt = "loop: längsta varv %.3f ms på %d bildrutor\n";
-		fprintf(s->log.out, fmt, s->loop.busy_max_us / 1000.0, LOOP_STATS);
+		const char *fmt = "loop: längsta varv %.3f ms, längsta loggskrivning %.3f ms på %d bildrutor\n";
+		double busy = s->loop.busy_max_us / 1000.0, flush = s->flush_max / 1000.0;
+		fprintf(s->log.out, fmt, busy, flush, LOOP_STATS);
 		if (s->verbose && s->log.out != stderr)
-			fprintf(stderr, fmt, s->loop.busy_max_us / 1000.0, LOOP_STATS);
+			fprintf(stderr, fmt, busy, flush, LOOP_STATS);
 		s->loop.busy_max_us = 0;
+		s->flush_max = 0;
 		s->frames = 0;
 	}
 }
@@ -143,8 +146,13 @@ static void flush_log(struct shell *s, struct pk_logbuf *b, bool idle)
 {
 	uint64_t now = pk_now_us();
 	int64_t wait = pk_logbuf_wait(b, now, s->last_input);
-	if (wait == 0 && idle && !pk_loop_pending(&s->loop))
+	if (wait == 0 && idle && !pk_loop_pending(&s->loop)) {
 		pk_logbuf_flush(b, now);
+		uint64_t took = pk_now_us() - now;
+		s->loop.skip_us += took;
+		if (took > s->flush_max)
+			s->flush_max = took;
+	}
 	else if (wait > 0 && (s->loop.wake_ms < 0 || wait / 1000 + 1 < s->loop.wake_ms))
 		s->loop.wake_ms = (int)(wait / 1000 + 1);
 }

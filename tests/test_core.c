@@ -670,13 +670,17 @@ static void on_pipe(void *data, int fd, short revents)
 }
 
 static int prepared;
+static bool skip;
 static void on_prepare(void *data)
 {
 	struct pk_loop *l = data;
 	prepared++;
 	if (l) {
 		l->wake_ms = 20;
+		uint64_t t = pk_now_us();
 		usleep(2000); /* ett långsamt varv */
+		if (skip)
+			l->skip_us += pk_now_us() - t;
 	}
 }
 
@@ -721,6 +725,12 @@ static void test_loop(void)
 	CHECK_EQ(l.busy_max_us, 0); /* första varvet: ingen poll-retur före */
 	CHECK_EQ(pk_loop_once(&l, -1), 0);
 	CHECK(l.busy_max_us >= 2000 && l.busy_max_us < 1000000);
+	/* Det prepare säger åt loopen att inte räkna (loggskrivningen) syns inte i varvet. */
+	skip = true;
+	l.busy_max_us = 0;
+	CHECK_EQ(pk_loop_once(&l, -1), 0);
+	CHECK_EQ(pk_loop_once(&l, -1), 0);
+	CHECK(l.busy_max_us < 1500);
 }
 
 static void test_repaint(void)

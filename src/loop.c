@@ -50,12 +50,13 @@ bool pk_loop_pending(const struct pk_loop *l)
 int pk_loop_once(struct pk_loop *l, int timeout_ms)
 {
 	l->wake_ms = -1;
+	l->skip_us = 0;
 	if (l->prepare)
 		l->prepare(l->prepare_data);
 	if (l->quit)
 		return 0;
 	if (l->woke_us) {
-		uint64_t busy = pk_now_us() - l->woke_us;
+		uint64_t busy = pk_now_us() - l->woke_us - l->skip_us;
 		if (busy > l->busy_max_us)
 			l->busy_max_us = busy;
 	}
