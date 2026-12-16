@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -2087,6 +2088,102 @@ static void test_apps_landscape(void)
 	unlink(rep);
 }
 
+/* En app med '|ljud' får pkspelare att släppa ljudet när den startas: 'release' på audio_sock (här en
+ * falsk pkspelare). En app utan '|ljud' skickar inget, och utan pkspelare startar appen ändå. */
+static int fake_spelare(const char *path)
+{
+	struct sockaddr_un sa = { .sun_family = AF_UNIX };
+	if (strlen(path) >= sizeof(sa.sun_path))
+		return -1;
+	memcpy(sa.sun_path, path, strlen(path));
+	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd >= 0 && (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) || listen(fd, 4))) {
+		close(fd);
+		fd = -1;
+	}
+	return fd;
+}
+
+/* Det som kommit till den falska pkspelaren: "" = ingen anslutning, "-" = anslutning utan rad. */
+static void fake_spelare_got(int lfd, char *buf, size_t n)
+{
+	buf[0] = 0;
+	int c = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
+	if (c < 0)
+		return;
+	char line[64];
+	ssize_t r = recv(c, line, sizeof(line), MSG_DONTWAIT);
+	snprintf(buf, n, "%.*s", r > 0 ? (int)r : 1, r > 0 ? line : "-");
+	close(c);
+}
+
+static void test_apps_audio(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], rep[2][128], conf[1024], sock[128], got[64];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep[0], sizeof(rep[0]), "%s/app-tyst.txt", rundir);
+	snprintf(rep[1], sizeof(rep[1]), "%s/app-ljud.txt", rundir);
+	snprintf(sock, sizeof(sock), "%s/pkspelare", rundir);
+	snprintf(conf, sizeof(conf), "Tyst|exec %s/launch_client -c ff0000 %s\nFilm|exec %s/launch_client -c 00ff00 %s|ljud\n",
+		 cwd, rep[0], cwd, rep[1]);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	CHECK(!S.app.e[0].audio && S.app.e[1].audio);
+	S.app.audio_sock = sock;
+	int lfd = fake_spelare(sock);
+	if (lfd < 0)
+		printf("apps_audio: unix-socket gick inte att skapa i %s (sandlåda?): bara att appen startar ändå\n", rundir);
+	pump(NULL, NULL);
+
+	tap_tile(0);
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	if (lfd >= 0) {
+		fake_spelare_got(lfd, got, sizeof(got));
+		CHECK(!strcmp(got, "")); /* ingen '|ljud': pkspelare får inget */
+	}
+	tap_at(pk_ui_app_area(&S.ui).x + 10, S.ui.home.line.y + 5); /* Hem */
+	tap_tile(1);
+	if (lfd >= 0) {
+		fake_spelare_got(lfd, got, sizeof(got));
+		CHECK(!strcmp(got, "release")); /* direkt vid starten, innan appen visat något */
+	}
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	/* Visas igen när den redan kör: ingen ny release. */
+	tap_at(pk_ui_app_area(&S.ui).x + 10, S.ui.home.line.y + 5);
+	tap_tile(1);
+	CHECK_EQ(S.app.cur, 1);
+	if (lfd >= 0) {
+		fake_spelare_got(lfd, got, sizeof(got));
+		CHECK(!strcmp(got, ""));
+		close(lfd);
+		unlink(sock);
+	}
+
+	/* Ingen pkspelare: en rad på stderr, appen startar ändå. */
+	S.app.close_ms = 200;
+	S.app.term_ms = 200;
+	pk_app_close(&S.app, 1);
+	RUN_UNTIL(!S.app.e[1].pid && !S.app.e[1].client, 2000);
+	tap_tile(1);
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+
+	for (int i = 0; i < 2; i++)
+		pk_app_close(&S.app, i);
+	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[1].pid, 2000);
+	CHECK(!S.app.e[0].pid && !S.app.e[1].pid);
+	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
+	app_rig_close();
+	for (int i = 0; i < 2; i++)
+		unlink(rep[i]);
+}
+
 /* Rutan eller 'pkctl show': samma väg som ett tryck på rutan, också medan en app visas. */
 static void show_app(int i)
 {
@@ -2389,6 +2486,7 @@ int main(void)
 	test_launch();
 	test_apps();
 	test_apps_landscape();
+	test_apps_audio();
 	test_apps_switch();
 	test_unknown_full();
 	test_orphan_process();

@@ -5,7 +5,8 @@
  * och skriver appens RSS. Skärmen dumpas som PPM i build/.
  * pkspelare är falsk: testet själv i andra änden av en socketpair (PKSPELARE_SOCKET). Den svarar
  * på subscribe, tar emot play/toggle/seek och skickar tillstånd: pkmusik ska rita det, och bara
- * när något kommer. Bryts förbindelsen ska spelarens rad säga det.
+ * när något kommer. Avslutar pkspelare och en ny svarar på socketen (release) ansluter pkmusik
+ * igen utan felrad; går det inte ska spelarens rad säga att spelaren inte svarar.
  * argv[1] = pkmusik. Med MUSIK_JF_URL=http://... (en server som svarar med ett album-svar)
  * hämtas Jellyfin-albumen via curl.
  */
@@ -16,6 +17,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -457,6 +459,58 @@ int main(int argc, char **argv)
 	tap(mm_x(8), mm_y(5));
 	pump(300);
 	CHECK(sum(0, head + 3 * row) == sources);
+
+	/* pkspelare avslutar ('release') och en ny tar socketen: pkmusik ansluter igen, utan felrad
+	 * emellan, och visar det den nya rapporterar. Kräver en unix-socket i filsystemet. */
+	struct sockaddr_un sa = { .sun_family = AF_UNIX };
+	int lfd = strlen(nosock) < sizeof(sa.sun_path) ? socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0) : -1;
+	if (lfd >= 0) {
+		memcpy(sa.sun_path, nosock, strlen(nosock));
+		if (bind(lfd, (struct sockaddr *)&sa, sizeof(sa)) || listen(lfd, 4)) {
+			close(lfd);
+			lfd = -1;
+		}
+	}
+	if (lfd < 0) {
+		printf("test_wl_musik: unix-socket går inte att skapa (sandlåda?): återanslutningen provas inte\n");
+	} else {
+		fake_playing(5, true);
+		PUMP_UNTIL(sum(info_y, info_h) != idle_info, 2000);
+		pump(200);
+		unsigned long paused_info = sum(info_y, info_h);
+		CHECK(paused_info != idle_info);
+		pk_loop_remove(&S.loop, fake);
+		close(fake);
+		int nfd = -1;
+		bool steady = true;
+		for (long end = now_ms() + 3000; nfd < 0 && now_ms() < end;) {
+			pk_loop_once(&S.loop, 20);
+			steady &= sum(info_y, info_h) == paused_info;
+			nfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+		}
+		CHECK(nfd >= 0);
+		fake = nfd;
+		char line[64] = "";
+		for (long end = now_ms() + 2000; !line[0] && now_ms() < end;) {
+			pk_loop_once(&S.loop, 20);
+			steady &= sum(info_y, info_h) == paused_info;
+			ssize_t n = recv(fake, line, sizeof(line) - 1, MSG_DONTWAIT);
+			line[n > 0 ? n : 0] = 0;
+		}
+		CHECK(!strcmp(line, "subscribe"));
+		fake_playing(5, true); /* den nya pkspelare: pausad på samma spår */
+		pk_loop_add(&S.loop, fake, on_fake, NULL);
+		for (long end = now_ms() + 1000; now_ms() < end;) {
+			pk_loop_once(&S.loop, 20);
+			steady &= sum(info_y, info_h) == paused_info;
+		}
+		CHECK(steady); /* ingen "Spelaren svarar inte" under tiden */
+		CHECK(sum(info_y, info_h) == paused_info);
+		fake_send(IDLE_STATE);
+		PUMP_UNTIL(sum(info_y, info_h) == idle_info, 2000);
+		close(lfd);
+		unlink(nosock);
+	}
 
 	/* pkspelare försvinner: raden säger att spelaren inte svarar, appen lever vidare. */
 	pk_loop_remove(&S.loop, fake);

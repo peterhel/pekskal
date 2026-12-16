@@ -29,6 +29,8 @@ struct mu_player;
 /* ao = mpv:s ljudutgång ("alsa"; "null" för mätning utan ljudkort). */
 struct mu_player *mu_player_new(const char *ao);
 void mu_player_free(struct mu_player *p);
+/* libmpv är laddad och mpv skapad (sedan första uppspelningen, tills mu_player_free). */
+bool mu_player_loaded(const struct mu_player *p);
 /* Läs i poll; -1 innan mpv startats. */
 int mu_player_fd(const struct mu_player *p);
 
