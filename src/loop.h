@@ -5,7 +5,7 @@
 #ifndef PK_LOOP_H
 #define PK_LOOP_H
 
-#include <stdbool.h>
+#include <signal.h>
 
 #define PK_LOOP_MAX_FDS 16
 
@@ -22,7 +22,7 @@ struct pk_loop {
 	int n;
 	pk_prepare_cb prepare;
 	void *prepare_data;
-	bool quit;
+	volatile sig_atomic_t quit; /* får sättas från en signalhanterare */
 };
 
 void pk_loop_init(struct pk_loop *l);

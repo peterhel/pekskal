@@ -23,13 +23,21 @@ struct pk_touch_event {
 
 typedef void (*pk_touch_cb)(void *data, const struct pk_touch_event *ev);
 
+/* Vändning efter skalning, i skärmens koordinater: först byte av axlar, sedan spegling. */
+enum {
+	PK_TOUCH_SWAP_XY = 1 << 0,
+	PK_TOUCH_INVERT_X = 1 << 1,
+	PK_TOUCH_INVERT_Y = 1 << 2,
+};
+
 struct pk_touch_axis {
 	int min, max; /* från EVIOCGABS */
-	int px;       /* skärmens pixlar längs axeln */
+	int px;       /* skärmens pixlar längs den axel enhetens axel hamnar på */
 };
 
 struct pk_touch {
 	int fd;
+	unsigned flags; /* PK_TOUCH_SWAP_XY osv. */
 	struct pk_touch_axis ax, ay;
 	int slot;
 	bool dropped; /* SYN_DROPPED: släng tills nästa SYN_REPORT */
@@ -41,6 +49,8 @@ struct pk_touch {
 	} s[PK_TOUCH_SLOTS];
 	pk_touch_cb cb;
 	void *data;
+	/* Läs alla slots för en ABS_MT-kod (EVIOCGMTSLOTS). NULL = går inte; tester sätter en egen. */
+	int (*get_slots)(struct pk_touch *t, unsigned code, int32_t *vals, int n);
 };
 
 /* Skala ett ABS-värde i [min, max] till [0, px-1]. */
@@ -49,12 +59,15 @@ int pk_abs_to_px(int v, int min, int max, int px);
 /* Sätt upp parsern utan fd (tester). */
 void pk_touch_init(struct pk_touch *t, struct pk_touch_axis ax, struct pk_touch_axis ay,
 		   pk_touch_cb cb, void *data);
-/* Mata en händelse; cb anropas vid SYN_REPORT för varje ändrat finger. */
+/*
+ * Mata en händelse; cb anropas vid SYN_REPORT för varje ändrat finger. Efter SYN_DROPPED
+ * slängs paketet och alla slots läses om via get_slots vid nästa SYN_REPORT.
+ */
 void pk_touch_feed(struct pk_touch *t, const struct input_event *ev);
 
-/* Öppna enheten, läs ABS-intervallen, sätt CLOCK_MONOTONIC. -1 vid fel. */
-int pk_touch_open(struct pk_touch *t, const char *path, int w_px, int h_px, pk_touch_cb cb,
-		  void *data);
+/* Öppna enheten, läs ABS-intervallen, sätt CLOCK_MONOTONIC. w_px x h_px är skärmen. -1 vid fel. */
+int pk_touch_open(struct pk_touch *t, const char *path, int w_px, int h_px, unsigned flags,
+		  pk_touch_cb cb, void *data);
 /* Läs allt som finns på fd:n (icke-blockerande) och mata parsern. -1 vid fel. */
 int pk_touch_read(struct pk_touch *t);
 void pk_touch_close(struct pk_touch *t);

@@ -248,6 +248,18 @@ static void record(void *data, const struct pk_touch_event *ev)
 	{ .input_event_sec = (sec), .input_event_usec = (usec), .type = (t), .code = (c), .value = (v) }
 #define SYN(sec, usec) EV(sec, usec, EV_SYN, SYN_REPORT, 0)
 
+static int32_t fake_id[PK_TOUCH_SLOTS], fake_x[PK_TOUCH_SLOTS], fake_y[PK_TOUCH_SLOTS];
+
+static int fake_get_slots(struct pk_touch *t, unsigned code, int32_t *vals, int n)
+{
+	(void)t;
+	const int32_t *src = code == ABS_MT_TRACKING_ID ? fake_id
+			     : code == ABS_MT_POSITION_X ? fake_x
+			     : fake_y;
+	memcpy(vals, src, sizeof(int32_t) * n);
+	return 0;
+}
+
 static void feed(struct pk_touch *t, const struct input_event *ev, size_t n)
 {
 	for (size_t i = 0; i < n; i++)
@@ -320,18 +332,60 @@ static void test_evdev(void)
 	CHECK_EQ(ngot, 1);
 	CHECK(got[0].type == PK_TOUCH_DOWN && got[0].x == 0 && got[0].y == 0);
 
-	/* SYN_DROPPED: allt fram till nästa SYN_REPORT slängs. */
+	/*
+	 * SYN_DROPPED: det trasiga paketet slängs och alla slots läses om. Under tappet lyftes
+	 * slot 0 och ett nytt finger kom i slot 1.
+	 */
+	for (int i = 0; i < PK_TOUCH_SLOTS; i++)
+		fake_id[i] = -1;
+	fake_id[1] = 20, fake_x[1] = 400, fake_y[1] = 640;
+	t.get_slots = fake_get_slots;
 	static const struct input_event drop[] = {
+		EV(13, 0, EV_ABS, ABS_MT_POSITION_X, 300), /* före tappet, i det trasiga paketet */
 		EV(13, 0, EV_SYN, SYN_DROPPED, 0),
-		EV(13, 0, EV_ABS, ABS_MT_POSITION_X, 400),
-		SYN(13, 0),
-		EV(13, 8000, EV_ABS, ABS_MT_POSITION_Y, 640),
+		EV(13, 0, EV_ABS, ABS_MT_POSITION_X, 777),
+		SYN(13, 4000),
+		EV(13, 8000, EV_ABS, ABS_MT_SLOT, 1),
+		EV(13, 8000, EV_ABS, ABS_MT_POSITION_Y, 0),
 		SYN(13, 8000),
 	};
 	ngot = 0;
-	feed(&t, drop, 5);
+	feed(&t, drop, 7);
+	CHECK_EQ(ngot, 3);
+	CHECK(got[0].type == PK_TOUCH_UP && got[0].slot == 0 && got[0].x == 0);
+	CHECK_EQ(got[0].t_us, 13004000);
+	CHECK(got[1].type == PK_TOUCH_DOWN && got[1].slot == 1);
+	CHECK_EQ(got[1].x, 200);
+	CHECK_EQ(got[1].y, 320);
+	CHECK(got[2].type == PK_TOUCH_MOTION && got[2].slot == 1 && got[2].y == 0);
+
+	/* Fingret i slot 1 lyftes och sattes ned igen under tappet (nytt id): UP och sen DOWN. */
+	fake_id[1] = 21, fake_x[1] = 0, fake_y[1] = 0;
+	static const struct input_event drop2[] = {
+		EV(15, 0, EV_SYN, SYN_DROPPED, 0),
+		SYN(15, 0),
+	};
+	ngot = 0;
+	feed(&t, drop2, 2);
+	CHECK_EQ(ngot, 2);
+	CHECK(got[0].type == PK_TOUCH_UP && got[0].slot == 1);
+	CHECK(got[1].type == PK_TOUCH_DOWN && got[1].slot == 1 && got[1].x == 0);
+
+	/* Går slots inte att läsa: alla fingrar lyfts, så inget fastnar nere. */
+	t.get_slots = NULL;
+	ngot = 0;
+	feed(&t, drop2, 2);
 	CHECK_EQ(ngot, 1);
-	CHECK(got[0].type == PK_TOUCH_MOTION && got[0].x == 0 && got[0].y == 320);
+	CHECK(got[0].type == PK_TOUCH_UP && got[0].slot == 1);
+	static const struct input_event again[] = {
+		EV(16, 0, EV_ABS, ABS_MT_SLOT, 1),
+		EV(16, 0, EV_ABS, ABS_MT_TRACKING_ID, 22),
+		SYN(16, 0),
+	};
+	ngot = 0;
+	feed(&t, again, 3);
+	CHECK_EQ(ngot, 1);
+	CHECK(got[0].type == PK_TOUCH_DOWN);
 
 	/* Ned och upp i samma rapport ger inget; slot utanför intervallet ignoreras. */
 	static const struct input_event odd[] = {
@@ -345,6 +399,50 @@ static void test_evdev(void)
 	ngot = 0;
 	feed(&t, odd, 6);
 	CHECK_EQ(ngot, 0);
+}
+
+static struct pk_touch_event tap(unsigned flags, struct pk_touch_axis ax, struct pk_touch_axis ay,
+				 int raw_x, int raw_y)
+{
+	struct pk_touch t;
+	pk_touch_init(&t, ax, ay, record, NULL);
+	t.flags = flags;
+	const struct input_event ev[] = {
+		EV(1, 0, EV_ABS, ABS_MT_TRACKING_ID, 1),
+		EV(1, 0, EV_ABS, ABS_MT_POSITION_X, raw_x),
+		EV(1, 0, EV_ABS, ABS_MT_POSITION_Y, raw_y),
+		SYN(1, 0),
+	};
+	ngot = 0;
+	feed(&t, ev, 4);
+	CHECK_EQ(ngot, 1);
+	return got[0];
+}
+
+static void test_touch_flags(void)
+{
+	/* Skärm 800x1280. Utan swap: X 0..799 -> 800, Y 0..1279 -> 1280. */
+	struct pk_touch_axis x = { 0, 799, 800 }, y = { 0, 1279, 1280 };
+	struct pk_touch_event e = tap(0, x, y, 10, 20);
+	CHECK(e.x == 10 && e.y == 20);
+	e = tap(PK_TOUCH_INVERT_X, x, y, 10, 20);
+	CHECK(e.x == 789 && e.y == 20);
+	e = tap(PK_TOUCH_INVERT_Y, x, y, 10, 20);
+	CHECK(e.x == 10 && e.y == 1259);
+	e = tap(PK_TOUCH_INVERT_X | PK_TOUCH_INVERT_Y, x, y, 0, 0);
+	CHECK(e.x == 799 && e.y == 1279);
+
+	/*
+	 * Liggande pekpanel på stående skärm: enhetens X 0..1279 längs skärmens höjd, Y 0..799
+	 * längs bredden (så som pk_touch_open sätter px med swap).
+	 */
+	struct pk_touch_axis sx = { 0, 1279, 1280 }, sy = { 0, 799, 800 };
+	e = tap(PK_TOUCH_SWAP_XY, sx, sy, 1000, 30);
+	CHECK(e.x == 30 && e.y == 1000);
+	e = tap(PK_TOUCH_SWAP_XY | PK_TOUCH_INVERT_X, sx, sy, 1000, 30);
+	CHECK(e.x == 769 && e.y == 1000);
+	e = tap(PK_TOUCH_SWAP_XY | PK_TOUCH_INVERT_Y, sx, sy, 1279, 799);
+	CHECK(e.x == 799 && e.y == 0);
 }
 
 /* ---- tidslogg ---- */
@@ -424,6 +522,7 @@ int main(void)
 	test_rects();
 	test_composition();
 	test_evdev();
+	test_touch_flags();
 	test_timelog();
 	test_loop();
 	if (failed) {

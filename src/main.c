@@ -92,21 +92,34 @@ static void on_signal(void *data, int fd, short revents)
 	s->loop.quit = true;
 }
 
+/* Bara om signalfd inte gick att få. */
+static struct shell *sig_shell;
+static void on_signal_handler(int sig)
+{
+	(void)sig;
+	sig_shell->loop.quit = 1;
+}
+
 static void usage(void)
 {
 	fprintf(stderr, "användning: pekskal [--card /dev/dri/card1] [--input /dev/input/event0]\n"
-			"                [--mm BREDDxHÖJD] [--log FIL]\n");
+			"                [--mm BREDDxHÖJD] [--log FIL]\n"
+			"                [--swap-xy] [--invert-x] [--invert-y]\n");
 }
 
 int main(int argc, char **argv)
 {
 	const char *card = "/dev/dri/card1", *input = "/dev/input/event0", *logpath = NULL;
-	int flag_w_mm = PK_DEFAULT_W_MM, flag_h_mm = PK_DEFAULT_H_MM;
+	int flag_w_mm = 0, flag_h_mm = 0;
+	unsigned touch_flags = 0;
 	static const struct option opts[] = {
 		{ "card", required_argument, NULL, 'c' },
 		{ "input", required_argument, NULL, 'i' },
 		{ "mm", required_argument, NULL, 'm' },
 		{ "log", required_argument, NULL, 'l' },
+		{ "swap-xy", no_argument, NULL, 's' },
+		{ "invert-x", no_argument, NULL, 'x' },
+		{ "invert-y", no_argument, NULL, 'y' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
@@ -115,6 +128,9 @@ int main(int argc, char **argv)
 		case 'c': card = optarg; break;
 		case 'i': input = optarg; break;
 		case 'l': logpath = optarg; break;
+		case 's': touch_flags |= PK_TOUCH_SWAP_XY; break;
+		case 'x': touch_flags |= PK_TOUCH_INVERT_X; break;
+		case 'y': touch_flags |= PK_TOUCH_INVERT_Y; break;
 		case 'm':
 			if (sscanf(optarg, "%dx%d", &flag_w_mm, &flag_h_mm) != 2 || flag_w_mm <= 0 ||
 			    flag_h_mm <= 0) {
@@ -143,6 +159,17 @@ int main(int argc, char **argv)
 	sigaddset(&mask, SIGHUP);
 	sigprocmask(SIG_BLOCK, &mask, NULL);
 	s.sfd = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
+	if (s.sfd < 0) {
+		/* Utan SA_RESTART avbryts poll() och loopen ser quit. */
+		fprintf(stderr, "pekskal: signalfd: %s, använder signalhanterare\n", strerror(errno));
+		sig_shell = &s;
+		struct sigaction sa = { .sa_handler = on_signal_handler };
+		sigemptyset(&sa.sa_mask);
+		sigaction(SIGINT, &sa, NULL);
+		sigaction(SIGTERM, &sa, NULL);
+		sigaction(SIGHUP, &sa, NULL);
+		sigprocmask(SIG_UNBLOCK, &mask, NULL);
+	}
 
 	int ret = 1;
 	s.disp = pk_display_open_kms(card);
@@ -150,15 +177,19 @@ int main(int argc, char **argv)
 		goto out;
 	s.m.w_px = pk_display_width(s.disp);
 	s.m.h_px = pk_display_height(s.disp);
+	/* --mm vinner (i915/VBT kan ljuga), sedan connectorn, sist 7-tumsstandarden. */
 	pk_display_mm(s.disp, &s.m.w_mm, &s.m.h_mm);
-	if (!s.m.w_mm || !s.m.h_mm) {
+	if (flag_w_mm) {
 		s.m.w_mm = flag_w_mm;
 		s.m.h_mm = flag_h_mm;
+	} else if (!s.m.w_mm || !s.m.h_mm) {
+		s.m.w_mm = PK_DEFAULT_W_MM;
+		s.m.h_mm = PK_DEFAULT_H_MM;
 	}
 	fprintf(stderr, "pekskal: %dx%d px, %dx%d mm\n", s.m.w_px, s.m.h_px, s.m.w_mm, s.m.h_mm);
 	pk_display_set_flip_cb(s.disp, on_flip, &s);
 
-	if (pk_touch_open(&s.touch, input, s.m.w_px, s.m.h_px, on_touch, &s))
+	if (pk_touch_open(&s.touch, input, s.m.w_px, s.m.h_px, touch_flags, on_touch, &s))
 		goto out;
 
 	pk_comp_init(&s.comp, s.m.w_px, s.m.h_px);

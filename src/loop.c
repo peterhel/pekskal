@@ -40,6 +40,8 @@ int pk_loop_once(struct pk_loop *l, int timeout_ms)
 {
 	if (l->prepare)
 		l->prepare(l->prepare_data);
+	if (l->quit)
+		return 0;
 	struct pollfd p[PK_LOOP_MAX_FDS];
 	int n = l->n;
 	for (int i = 0; i < n; i++)

@@ -33,18 +33,35 @@ void pk_touch_init(struct pk_touch *t, struct pk_touch_axis ax, struct pk_touch_
 		t->s[i].id = -1;
 }
 
+/* Skala, och vänd sedan enligt flaggorna, i skärmens koordinater. */
+static void to_screen(const struct pk_touch *t, int raw_x, int raw_y, int *x, int *y)
+{
+	int sx = pk_abs_to_px(raw_x, t->ax.min, t->ax.max, t->ax.px);
+	int sy = pk_abs_to_px(raw_y, t->ay.min, t->ay.max, t->ay.px);
+	int w = t->ax.px, h = t->ay.px;
+	if (t->flags & PK_TOUCH_SWAP_XY) {
+		int tmp = sx;
+		sx = sy;
+		sy = tmp;
+		w = t->ay.px;
+		h = t->ax.px;
+	}
+	if (t->flags & PK_TOUCH_INVERT_X)
+		sx = w - 1 - sx;
+	if (t->flags & PK_TOUCH_INVERT_Y)
+		sy = h - 1 - sy;
+	*x = sx;
+	*y = sy;
+}
+
 static void emit(struct pk_touch *t, uint64_t t_us)
 {
 	for (int i = 0; i < PK_TOUCH_SLOTS; i++) {
 		if (!t->s[i].dirty)
 			continue;
 		t->s[i].dirty = false;
-		struct pk_touch_event ev = {
-			.slot = i,
-			.x = pk_abs_to_px(t->s[i].raw_x, t->ax.min, t->ax.max, t->ax.px),
-			.y = pk_abs_to_px(t->s[i].raw_y, t->ay.min, t->ay.max, t->ay.px),
-			.t_us = t_us,
-		};
+		struct pk_touch_event ev = { .slot = i, .t_us = t_us };
+		to_screen(t, t->s[i].raw_x, t->s[i].raw_y, &ev.x, &ev.y);
 		if (t->s[i].id >= 0) {
 			ev.type = t->s[i].down ? PK_TOUCH_MOTION : PK_TOUCH_DOWN;
 			t->s[i].down = true;
@@ -59,16 +76,70 @@ static void emit(struct pk_touch *t, uint64_t t_us)
 	}
 }
 
+static int ioctl_get_slots(struct pk_touch *t, unsigned code, int32_t *vals, int n)
+{
+	struct {
+		uint32_t code;
+		int32_t vals[PK_TOUCH_SLOTS];
+	} req = { .code = code };
+	if (ioctl(t->fd, EVIOCGMTSLOTS(sizeof(req)), &req))
+		return -1;
+	memcpy(vals, req.vals, sizeof(int32_t) * n);
+	return 0;
+}
+
+/*
+ * Läs om alla slots efter SYN_DROPPED och markera det som skiljer sig. Ett finger som bytt
+ * tracking id lyfts först, så att nästa tryck blir DOWN. Går det inte att läsa: lyft alla.
+ */
+static void resync(struct pk_touch *t, uint64_t t_us)
+{
+	int32_t id[PK_TOUCH_SLOTS], x[PK_TOUCH_SLOTS], y[PK_TOUCH_SLOTS];
+	bool ok = t->get_slots && t->get_slots(t, ABS_MT_TRACKING_ID, id, PK_TOUCH_SLOTS) == 0 &&
+		  t->get_slots(t, ABS_MT_POSITION_X, x, PK_TOUCH_SLOTS) == 0 &&
+		  t->get_slots(t, ABS_MT_POSITION_Y, y, PK_TOUCH_SLOTS) == 0;
+	if (!ok)
+		fprintf(stderr, "pekskal: SYN_DROPPED utan EVIOCGMTSLOTS, lyfter alla fingrar\n");
+	for (int i = 0; i < PK_TOUCH_SLOTS; i++) {
+		int nid = ok ? id[i] : -1;
+		if (t->s[i].down && nid >= 0 && nid != t->s[i].id) {
+			struct pk_touch_event up = { PK_TOUCH_UP, i, 0, 0, t_us };
+			to_screen(t, t->s[i].raw_x, t->s[i].raw_y, &up.x, &up.y);
+			t->s[i].down = false;
+			if (t->cb)
+				t->cb(t->data, &up);
+		}
+		if (nid != t->s[i].id || (ok && (x[i] != t->s[i].raw_x || y[i] != t->s[i].raw_y)) ||
+		    (nid >= 0) != t->s[i].down)
+			t->s[i].dirty = true;
+		t->s[i].id = nid;
+		if (ok) {
+			t->s[i].raw_x = x[i];
+			t->s[i].raw_y = y[i];
+		}
+	}
+	if (t->fd >= 0) {
+		struct input_absinfo slot;
+		if (ioctl(t->fd, EVIOCGABS(ABS_MT_SLOT), &slot) == 0)
+			t->slot = slot.value;
+	}
+}
+
 void pk_touch_feed(struct pk_touch *t, const struct input_event *ev)
 {
 	if (ev->type == EV_SYN) {
+		uint64_t t_us = (uint64_t)ev->input_event_sec * 1000000 + ev->input_event_usec;
 		if (ev->code == SYN_DROPPED) {
+			/* Det trasiga paketet gäller inte; resync vid nästa SYN_REPORT. */
 			t->dropped = true;
+			for (int i = 0; i < PK_TOUCH_SLOTS; i++)
+				t->s[i].dirty = false;
 		} else if (ev->code == SYN_REPORT) {
-			if (t->dropped)
+			if (t->dropped) {
 				t->dropped = false;
-			else
-				emit(t, (uint64_t)ev->input_event_sec * 1000000 + ev->input_event_usec);
+				resync(t, t_us);
+			}
+			emit(t, t_us);
 		}
 		return;
 	}
@@ -96,8 +167,8 @@ void pk_touch_feed(struct pk_touch *t, const struct input_event *ev)
 	t->s[t->slot].dirty = true;
 }
 
-int pk_touch_open(struct pk_touch *t, const char *path, int w_px, int h_px, pk_touch_cb cb,
-		  void *data)
+int pk_touch_open(struct pk_touch *t, const char *path, int w_px, int h_px, unsigned flags,
+		  pk_touch_cb cb, void *data)
 {
 	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) {
@@ -113,9 +184,13 @@ int pk_touch_open(struct pk_touch *t, const char *path, int w_px, int h_px, pk_t
 	int clk = CLOCK_MONOTONIC;
 	if (ioctl(fd, EVIOCSCLOCKID, &clk))
 		fprintf(stderr, "pekskal: EVIOCSCLOCKID: %s (tiderna blir realtid)\n", strerror(errno));
-	pk_touch_init(t, (struct pk_touch_axis){ x.minimum, x.maximum, w_px },
-		      (struct pk_touch_axis){ y.minimum, y.maximum, h_px }, cb, data);
+	/* Med swap hamnar enhetens X längs skärmens höjd. */
+	bool swap = flags & PK_TOUCH_SWAP_XY;
+	pk_touch_init(t, (struct pk_touch_axis){ x.minimum, x.maximum, swap ? h_px : w_px },
+		      (struct pk_touch_axis){ y.minimum, y.maximum, swap ? w_px : h_px }, cb, data);
+	t->flags = flags;
 	t->fd = fd;
+	t->get_slots = ioctl_get_slots;
 	if (ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &slot) == 0)
 		t->slot = slot.value;
 	fprintf(stderr, "pekskal: %s x %d..%d y %d..%d -> %dx%d px\n", path, x.minimum, x.maximum,
