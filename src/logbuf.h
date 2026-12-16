@@ -38,5 +38,10 @@ void pk_logbuf_add(struct pk_logbuf *b, const char *s, size_t n);
 int64_t pk_logbuf_wait(const struct pk_logbuf *b, uint64_t now_us, uint64_t last_input_us);
 /* Skriv allt nu (loopen är ledig, eller vid avslut). */
 void pk_logbuf_flush(struct pk_logbuf *b, uint64_t now_us);
+/*
+ * Vid krasch (SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGILL) skrivs a och b (b får vara NULL) med
+ * write(2), sedan dör processen av samma signal. Kraschmeddelandet ska inte ligga kvar i minnet.
+ */
+void pk_logbuf_on_crash(struct pk_logbuf *a, struct pk_logbuf *b);
 
 #endif

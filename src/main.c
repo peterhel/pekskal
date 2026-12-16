@@ -454,6 +454,7 @@ int main(int argc, char **argv)
 	if (errf)
 		stderr = errf;
 	logf = logfd < 0 ? stderr : pk_logbuf_file(&s.fileb);
+	pk_logbuf_on_crash(&s.errb, logfd < 0 ? NULL : &s.fileb);
 	pk_timelog_init(&s.log, logf);
 	pk_repaint_init(&s.rp, repaint_ms, stderr);
 	if (repaint_ms && (s.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK)) < 0)

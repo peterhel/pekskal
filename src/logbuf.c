@@ -1,6 +1,7 @@
 #include "logbuf.h"
 
 #include <errno.h>
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -120,4 +121,54 @@ void pk_logbuf_flush(struct pk_logbuf *b, uint64_t now_us)
 	if (w < b->len)
 		b->dropped += lines(b->buf + w, b->len - w);
 	b->len = 0;
+}
+
+static struct pk_logbuf *crash_bufs[2];
+
+/* Bara async-signal-safe: write, inget stdio. */
+static void crash_put(int fd, const char *s, size_t n)
+{
+	while (n) {
+		ssize_t w = write(fd, s, n);
+		if (w < 0 && errno == EINTR)
+			continue;
+		if (w <= 0)
+			return;
+		s += w;
+		n -= (size_t)w;
+	}
+}
+
+static void on_crash(int sig)
+{
+	int e = errno;
+	for (int i = 0; i < 2; i++) {
+		struct pk_logbuf *b = crash_bufs[i];
+		if (!b || b->fd < 0)
+			continue;
+		if (b->dropped) {
+			static const char head[] = "logg: rader slängda före kraschen\n";
+			crash_put(b->fd, head, sizeof(head) - 1);
+		}
+		crash_put(b->fd, b->buf, b->len);
+		b->len = 0;
+	}
+	errno = e;
+	/* SA_RESETHAND: standardhanteringen gäller igen och tar signalen när hanteraren återvänder. */
+	raise(sig);
+}
+
+void pk_logbuf_on_crash(struct pk_logbuf *a, struct pk_logbuf *b)
+{
+	crash_bufs[0] = a;
+	crash_bufs[1] = b;
+	/* Egen stack: en SIGSEGV från en full stack ska också nå hanteraren. */
+	static char alt[16384];
+	stack_t st = { .ss_sp = alt, .ss_size = sizeof(alt) };
+	sigaltstack(&st, NULL);
+	struct sigaction sa = { .sa_handler = on_crash, .sa_flags = SA_RESETHAND | SA_ONSTACK };
+	sigemptyset(&sa.sa_mask);
+	static const int sigs[] = { SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGILL };
+	for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++)
+		sigaction(sigs[i], &sa, NULL);
 }

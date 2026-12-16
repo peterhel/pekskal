@@ -1,8 +1,11 @@
 /* Värdtester. Rör aldrig /dev/dri eller /dev/input: allt går mot headless och inspelade händelser. */
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "display.h"
@@ -535,6 +538,43 @@ static ssize_t fake_write(int fd, const void *buf, size_t n)
 	return (ssize_t)n;
 }
 
+/* En krasch skriver det som låg i bufferten och dör av samma signal. */
+static void crash_child(int sig)
+{
+	char path[256];
+	snprintf(path, sizeof(path), "%s/pekskal-krasch-XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+	int fd = mkstemp(path);
+	CHECK(fd >= 0);
+	if (fd < 0)
+		return;
+	unlink(path);
+	FILE *out = fdopen(fd, "w+");
+	pid_t pid = fork();
+	if (pid == 0) {
+		struct rlimit none = { 0, 0 };
+		setrlimit(RLIMIT_CORE, &none);
+		static struct pk_logbuf b;
+		pk_logbuf_init(&b, fileno(out), NULL);
+		FILE *f = pk_logbuf_file(&b);
+		pk_logbuf_on_crash(&b, NULL);
+		fprintf(f, "före krasch\n");
+		fprintf(f, "kraschmeddelandet\n");
+		if (sig == SIGABRT)
+			abort();
+		raise(sig);
+		_exit(0);
+	}
+	int st = 0;
+	CHECK_EQ(waitpid(pid, &st, 0), pid);
+	CHECK(WIFSIGNALED(st));
+	CHECK_EQ(WTERMSIG(st), sig);
+	char got[128] = { 0 };
+	rewind(out);
+	CHECK(fread(got, 1, sizeof(got) - 1, out) > 0);
+	CHECK(strcmp(got, "före krasch\nkraschmeddelandet\n") == 0);
+	fclose(out);
+}
+
 static void test_logbuf(void)
 {
 	static struct pk_logbuf b;
@@ -793,6 +833,8 @@ int main(void)
 	test_touch_flags();
 	test_timelog();
 	test_logbuf();
+	crash_child(SIGABRT);
+	crash_child(SIGSEGV);
 	test_loop();
 	test_repaint();
 	if (failed) {
