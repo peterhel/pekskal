@@ -15,6 +15,7 @@
 #include <stdbool.h>
 
 #include "kbd.h"
+#include "timelog.h"
 #include "ui_home.h"
 
 #define PK_DEFAULT_FONT "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf"
@@ -24,6 +25,7 @@ struct pk_ui {
 	struct pk_font *font;
 	struct pk_home home;
 	struct pk_kbd kbd;
+	struct pk_timelog *log; /* NULL = ingen loggning; sätts efter pk_ui_init */
 };
 
 /* Öppna fonten, skapa hemmet (PK_SURF_BG) och tangentbordet (PK_SURF_KBD). -1 vid fel. */
@@ -33,6 +35,8 @@ void pk_ui_finish(struct pk_ui *ui);
 /*
  * Tangentbordet först (det ligger överst), sedan hemmet om inte en synlig app-yta täcker punkten.
  * false = ingen tog trycket; det är appens (steg 3) eller ingens.
+ * Ett DOWN loggas i log bara om det skadade någon yta under anropet (även via on_key/on_app);
+ * ett tryck som inte ritar något skulle annars få tiden från en senare ritning.
  */
 bool pk_ui_touch(struct pk_ui *ui, const struct pk_touch_event *ev);
 /* Skärmrektangeln mellan textraden och tangentbordet. */

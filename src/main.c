@@ -34,9 +34,7 @@ struct shell {
 static void on_touch(void *data, const struct pk_touch_event *ev)
 {
 	struct shell *s = data;
-	if (ev->type == PK_TOUCH_DOWN)
-		pk_timelog_input(&s->log, ev->t_us, ev->x, ev->y);
-	pk_ui_touch(&s->ui, ev);
+	pk_ui_touch(&s->ui, ev); /* loggar trycket om det ritade något */
 }
 
 static void on_flip(void *data, uint64_t t_us)
@@ -191,6 +189,7 @@ int main(int argc, char **argv)
 	pk_comp_init(&s.comp, s.m.w_px, s.m.h_px);
 	if (pk_ui_init(&s.ui, &s.comp, &s.m, font))
 		goto out;
+	s.ui.log = &s.log;
 
 	pk_loop_init(&s.loop);
 	pk_loop_set_prepare(&s.loop, prepare, &s);
