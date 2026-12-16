@@ -1244,6 +1244,14 @@ int pk_wl_listen(struct pk_wl *wl, const char *socket)
 	return 0;
 }
 
+int pk_wl_listen_default(struct pk_wl *wl, const char *socket)
+{
+	const char *dir = getenv("XDG_RUNTIME_DIR");
+	if (!socket && (!dir || !*dir))
+		return 1;
+	return pk_wl_listen(wl, socket);
+}
+
 struct wl_client *pk_wl_add_client_fd(struct pk_wl *wl, int fd)
 {
 	struct wl_client *c = wl_client_create(wl->dpy, fd);

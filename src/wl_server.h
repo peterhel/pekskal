@@ -34,6 +34,12 @@ void pk_wl_destroy(struct pk_wl *wl);
 
 /* Lyssna på socket i XDG_RUNTIME_DIR; NULL = första lediga wayland-N. -1 vid fel. */
 int pk_wl_listen(struct pk_wl *wl, const char *socket);
+/*
+ * Som skalet startar: utan begärd socket (NULL) och utan XDG_RUNTIME_DIR (root under systemd
+ * eller sudo) lyssnar servern inte alls och klienter kommer bara via app-rutans WAYLAND_SOCKET.
+ * 0 = lyssnar, 1 = ingen socket, -1 = fel (begärd socket eller runtime-katalog som inte gick).
+ */
+int pk_wl_listen_default(struct pk_wl *wl, const char *socket);
 /* Socketnamnet (värdet för WAYLAND_DISPLAY), "" innan pk_wl_listen. */
 const char *pk_wl_socket(const struct pk_wl *wl);
 /* Ta in en klient på en redan ansluten fd (socketpair, WAYLAND_SOCKET). Servern äger fd:n.
