@@ -1017,6 +1017,148 @@ static void test_fullscreen(void)
 	close_window(c);
 }
 
+/* Klientens pekarhändelser sedan n, som typ/id-par jämförda med want (id -2 = struntar i). */
+static bool ptr_seq(const struct tc_state *st, int n, const int *want, int nwant)
+{
+	if (st->ntouch - n != nwant / 2) {
+		fprintf(stderr, "  %d händelser, väntade %d:", st->ntouch - n, nwant / 2);
+		for (int i = n; i < st->ntouch; i++)
+			fprintf(stderr, " %d/%d", st->touch[i].type, st->touch[i].id);
+		fprintf(stderr, "\n");
+		return false;
+	}
+	for (int i = 0; i < nwant / 2; i++)
+		if (st->touch[n + i].type != want[2 * i] || (want[2 * i + 1] != -2 && st->touch[n + i].id != want[2 * i + 1]))
+			return false;
+	return true;
+}
+
+#define F TC_P_FRAME, -2
+#define PTR_SEQ(st, n, ...)                                                   \
+	do {                                                                    \
+		static const int w_[] = { __VA_ARGS__ };                        \
+		CHECK(ptr_seq(&(st), (n), w_, sizeof(w_) / sizeof(w_[0]))); \
+	} while (0)
+
+/* Musläge ('|mus'): ingen wl_touch i sätet; kort tryck = vänsterklick där fingret gick ned, långt
+ * (PK_WL_LONG_PRESS_MS, via händelsernas tid eller timern) = högerklick, drag (PK_WL_SLOP_MM) =
+ * vänster nere medan pekaren följer fingret. */
+static void test_mouse(void)
+{
+	struct tc_state st;
+	struct tc *c = connect_client_flags(&st, TC_POINTER);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	struct wl_client *wc = last_client;
+	pk_wl_set_mouse(S.wl, wc, true);
+	pump(c, NULL);
+	CHECK(st.seat_caps & WL_SEAT_CAPABILITY_POINTER);
+	CHECK(!(st.seat_caps & WL_SEAT_CAPABILITY_TOUCH));
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, app_rect.w, app_rect.h, 0xff0000ff, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	const int x0 = 100, y0 = app_rect.y + 100;
+	/* 3 mm på en 107 mm bred panel med 800 bildpunkter: 22 bildpunkter. */
+	const int slop = PK_WL_SLOP_MM * SCREEN_W / 107;
+
+	/* Kort tryck som darrar lite: vänsterklick i punkten där fingret gick ned. */
+	int n = st.ntouch = 0; /* TC_MAX_EV: räkna om från 0 för varje del */
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, x0, y0, 1000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + slop - 2, y0, 1100000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 1150000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_BUTTON, 1, F, TC_P_BUTTON, 0, F, TC_P_LEAVE, -1, F);
+	CHECK(st.touch[n].x == 100 && st.touch[n].y == 100);
+
+	/* Långt tryck (enligt händelsernas tid): högerklick, inget vänsterklick. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 2000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + 3, y0 + 3, 2000000 + PK_WL_LONG_PRESS_MS * 1000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us += 300000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_BUTTON, 3, F, TC_P_BUTTON, 2, F, TC_P_LEAVE, -1, F);
+
+	/* Långt tryck medan fingret ligger still: timern ger högerklicket innan fingret släpps. */
+	n = st.ntouch = 0;
+	uint64_t t0 = pk_now_us();
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, t0 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	while (st.ntouch < n + 6 && pk_now_us() - t0 < 2000000) {
+		tc_flush(c);
+		pk_loop_once(&S.loop, 20);
+		tc_read(c);
+	}
+	CHECK(pk_now_us() - t0 >= PK_WL_LONG_PRESS_MS * 1000ull);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_BUTTON, 3, F, TC_P_BUTTON, 2, F);
+	n = st.ntouch = 0;
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = pk_now_us();
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_LEAVE, -1, F);
+
+	/* Drag: inget under slop, sedan vänster ned (i punkten där fingret gick ned) och motion. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 3000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + 10, y0, 3050000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.x = x0 + 50;
+	ev.t_us = 3100000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.x = x0 + 60;
+	ev.t_us = 3900000; /* länge, men fingret har rört sig: inget högerklick */
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_BUTTON, 1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F, TC_P_BUTTON, 0,
+		F, TC_P_LEAVE, -1, F);
+	if (st.ntouch == n + 12)
+		CHECK(st.touch[n + 4].x == 150 && st.touch[n + 6].x == 160);
+
+	/* Utan musläge: sätet har wl_touch igen och klienten tar den. */
+	pk_wl_set_mouse(S.wl, wc, false);
+	pump(c, NULL);
+	CHECK(st.seat_caps & WL_SEAT_CAPABILITY_TOUCH);
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 4000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	CHECK_EQ(st.ntouch, n + 4);
+	CHECK_EQ(st.touch[n].type, TC_DOWN);
+
+	/* Musläge igen fast klienten har wl_touch: pek går ändå till pekaren. */
+	pk_wl_set_mouse(S.wl, wc, true);
+	pump(c, NULL);
+	CHECK(!(st.seat_caps & WL_SEAT_CAPABILITY_TOUCH));
+	n = st.ntouch = 0;
+	ev.type = PK_TOUCH_DOWN;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	/* Appen döljs mitt i trycket: bara leave, inget klick och ingen timer som slår till sedan. */
+	pk_wl_show(S.wl, NULL);
+	ev.type = PK_TOUCH_UP;
+	CHECK(!pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_LEAVE, -1, F);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
+#undef F
+
 /* Liggande klient: configure med bredd > höjd, bilden vriden medurs i den liggande appytan, pek
  * vridet tillbaka; en stående klient bredvid får sin egen storlek. */
 static void test_landscape(void)
@@ -2808,6 +2950,7 @@ int main(void)
 	test_no_touch();
 	test_pointer();
 	test_fullscreen();
+	test_mouse();
 	test_landscape();
 	test_subsurface();
 	test_subsurface_review();

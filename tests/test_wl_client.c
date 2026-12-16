@@ -186,7 +186,8 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t 
 		       uint32_t state)
 {
 	(void)p, (void)serial, (void)time;
-	touch_add(d, TC_P_BUTTON, button == 0x110 ? (int)state : -1, 0, 0); /* BTN_LEFT */
+	/* BTN_LEFT: 0/1, BTN_RIGHT: 2/3 */
+	touch_add(d, TC_P_BUTTON, button == 0x110 ? (int)state : button == 0x111 ? 2 + (int)state : -1, 0, 0);
 }
 
 static void ptr_frame(void *d, struct wl_pointer *p)

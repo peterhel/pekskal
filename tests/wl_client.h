@@ -17,7 +17,7 @@
 #define TC_DMABUF_V3 2 /* bind zwp_linux_dmabuf_v1 version 3 (annars 4) */
 #define TC_POINTER 4   /* be om wl_pointer; dess händelser hamnar i touch[] som TC_P_* */
 
-/* TC_P_BUTTON: id = 1 nedtryckt, 0 släppt (bara BTN_LEFT räknas, andra knappar blir id -1). */
+/* TC_P_BUTTON: id = 1 nedtryckt, 0 släppt för BTN_LEFT; 3 och 2 för BTN_RIGHT; andra knappar -1. */
 enum { TC_DOWN, TC_MOTION, TC_UP, TC_FRAME, TC_CANCEL, TC_P_ENTER, TC_P_LEAVE, TC_P_MOTION, TC_P_BUTTON, TC_P_FRAME };
 
 /* Det klienten har sett. */

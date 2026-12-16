@@ -3,7 +3,8 @@
  * (ARGB8888/XRGB8888), wl_output, xdg_wm_base med toplevels som alltid får appytans storlek
  * (MAXIMIZED, eller FULLSCREEN efter set_fullscreen),
  * wl_seat med wl_touch, wl_keyboard och wl_pointer (bara för klienter utan wl_touch: ett finger
- * blir vänster musknapp, med enter före och leave efter varje tryck), och zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
+ * blir vänster musknapp, med enter före och leave efter varje tryck; i musläge, pk_wl_set_mouse,
+ * klick, högerklick och drag), och zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
  *
  * Liggande läge per klient (pk_wl_set_landscape): visas en sådan klient blir appytan liggande i
  * pk_wl_set_landscape_area (bilden vrids 90° medurs i CPU vid kopian till skärmen, bara det
@@ -27,6 +28,11 @@
 #include "display.h"
 #include "surface.h"
 #include "touch.h"
+
+/* Musläge: ett tryck som ligger still så här länge blir ett högerklick; ett som rör sig så här
+ * långt blir ett drag. */
+#define PK_WL_LONG_PRESS_MS 500
+#define PK_WL_SLOP_MM 3
 
 struct pk_wl;
 struct wl_client;
@@ -108,6 +114,15 @@ void pk_wl_configure(struct pk_wl *wl);
 void pk_wl_set_landscape_area(struct pk_wl *wl, struct pk_rect r);
 /* Klienten c visas liggande (on) eller stående: ny configure, och visas den byts appytan. */
 void pk_wl_set_landscape(struct pk_wl *wl, struct wl_client *c, bool on);
+
+/*
+ * Klienten c i musläge (on, '|mus' i applistan) eller inte: i musläge annonseras ingen wl_touch
+ * (sätet skickar nya capabilities) och pek går till wl_pointer: ett kort tryck är ett
+ * vänsterklick där fingret gick ned, ett som ligger still PK_WL_LONG_PRESS_MS ett högerklick
+ * (direkt, fingret är fortfarande nere), och ett som rör sig PK_WL_SLOP_MM ett drag med vänster
+ * knapp nere. Enter och leave runt varje tryck som annars.
+ */
+void pk_wl_set_mouse(struct pk_wl *wl, struct wl_client *c, bool on);
 
 /*
  * Pek i skärmkoordinater. true = händelsen gick till klienten och skalet ska låta bli den.
