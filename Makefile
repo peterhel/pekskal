@@ -1,11 +1,11 @@
 CC ?= cc
 CFLAGS ?= -O2
 override CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra $(shell pkg-config --cflags libdrm freetype2 wayland-server)
-override LDLIBS += $(shell pkg-config --libs libdrm freetype2 wayland-server)
+override LDLIBS += $(shell pkg-config --libs libdrm freetype2 wayland-server) -lm
 WAYLAND_SCANNER ?= wayland-scanner
 
 B := build
-CORE := fb display display_kms surface mm touch loop timelog repaint
+CORE := fb display display_kms surface mm touch loop timelog repaint mixer
 UI := zones font kbd ui_home ui_shell applist
 WL := wl_server wl_keymap wl_app wl_launch xdg-shell-protocol xdg-decoration-unstable-v1-protocol
 CORE_O := $(CORE:%=$(B)/%.o)
@@ -23,6 +23,9 @@ $(B)/test_core: $(CORE_O) $(B)/test_core.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 $(B)/test_ui: $(CORE_O) $(UI_O) $(B)/test_ui.o
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+
+$(B)/test_vol: $(CORE_O) $(UI_O) $(B)/test_vol.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 # Klienten bor i en egen fil: server- och klienthuvudena för wayland krockar i samma fil.
@@ -52,8 +55,8 @@ $(B)/test_%.o: tests/test_%.c src/*.h tests/*.h $(GEN_H) | $(B)
 $(B):
 	mkdir -p $@
 
-test: $(B)/test_core $(B)/test_ui $(B)/test_wl $(B)/launch_client
-	cd $(B) && ./test_core && ./test_ui && ./test_wl
+test: $(B)/test_core $(B)/test_ui $(B)/test_vol $(B)/test_wl $(B)/launch_client
+	cd $(B) && ./test_core && ./test_ui && ./test_vol && ./test_wl
 
 clean:
 	rm -rf $(B) pekskal

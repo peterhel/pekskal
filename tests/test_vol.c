@@ -1,0 +1,335 @@
+/*
+ * Värdtester för volymen: procent mot Master-värden och dB, mixern mot ett falskt kort (ioctl via
+ * funktionspekare, händelser genom en socketpair). Värdens /dev/snd rörs aldrig.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <sound/asound.h>
+#include <sound/tlv.h>
+
+#include "mixer.h"
+
+static int failed, checks;
+
+#define CHECK(c)                                                                     \
+	do {                                                                         \
+		checks++;                                                            \
+		if (!(c)) {                                                          \
+			failed++;                                                    \
+			fprintf(stderr, "%s:%d: FEL: %s\n", __FILE__, __LINE__, #c); \
+		}                                                                    \
+	} while (0)
+
+#define CHECK_EQ(a, b)                                                                     \
+	do {                                                                               \
+		long long _a = (a), _b = (b);                                              \
+		checks++;                                                                  \
+		if (_a != _b) {                                                            \
+			failed++;                                                          \
+			fprintf(stderr, "%s:%d: FEL: %s = %lld, väntade %lld\n", __FILE__, \
+				__LINE__, #a, _a, _b);                                     \
+		}                                                                          \
+	} while (0)
+
+/* ---- Procent och dB ---- */
+
+static void test_pct_linear(void)
+{
+	struct pk_mixer_elem e = { .numid = 1, .min = 0, .max = 63 };
+	CHECK_EQ(pk_mixer_to_pct(&e, 0), 0);
+	CHECK_EQ(pk_mixer_to_pct(&e, 63), 100);
+	CHECK_EQ(pk_mixer_to_pct(&e, 1), 2);
+	CHECK_EQ(pk_mixer_to_pct(&e, 62), 98);
+	CHECK_EQ(pk_mixer_from_pct(&e, 0), 0);
+	CHECK_EQ(pk_mixer_from_pct(&e, 100), 63);
+	CHECK_EQ(pk_mixer_from_pct(&e, 50), 32);
+	CHECK_EQ(pk_mixer_from_pct(&e, 1), 1); /* över 0 % är aldrig tyst */
+	for (long r = 0; r <= 63; r++)
+		CHECK_EQ(pk_mixer_from_pct(&e, pk_mixer_to_pct(&e, r)), r);
+	/* Grovt element: mellan ändarna aldrig 0 eller 100. */
+	struct pk_mixer_elem g = { .numid = 1, .min = 0, .max = 1000 };
+	CHECK_EQ(pk_mixer_to_pct(&g, 1), 1);
+	CHECK_EQ(pk_mixer_to_pct(&g, 999), 99);
+	struct pk_mixer_elem off = { .numid = 1, .min = -10, .max = 10 };
+	CHECK_EQ(pk_mixer_to_pct(&off, 0), 50);
+	CHECK_EQ(pk_mixer_from_pct(&off, 50), 0);
+	CHECK_EQ(pk_mixer_from_pct(&off, -5), -10);
+	CHECK_EQ(pk_mixer_from_pct(&off, 120), 10);
+}
+
+static void test_pct_db(void)
+{
+	/* Som SOF:s volym: -90 dB i steg om 0,5 dB, tyst vid min, 0..180. */
+	unsigned tlv[] = { SNDRV_CTL_TLVT_DB_SCALE, 8, (unsigned)-9000, 50 | SNDRV_CTL_TLVD_DB_SCALE_MUTE };
+	struct pk_mixer_elem e = { .numid = 1, .min = 0, .max = 180 };
+	pk_mixer_parse_tlv(&e, tlv, sizeof(tlv));
+	CHECK_EQ(e.db, PK_DB_SCALE);
+	CHECK_EQ(e.db_min, -9000);
+	CHECK_EQ(e.db_step, 50);
+	int cdb;
+	CHECK(pk_mixer_db(&e, 180, &cdb) && cdb == 0);
+	CHECK(pk_mixer_db(&e, 0, &cdb) && cdb == -9000);
+	/* 90 dB är mer än 24: kubiskt, så att 50 % blir omkring -18 dB och inte -45. */
+	long r50 = pk_mixer_from_pct(&e, 50);
+	CHECK(pk_mixer_db(&e, r50, &cdb));
+	CHECK(cdb > -1900 && cdb < -1700);
+	CHECK(abs(pk_mixer_to_pct(&e, r50) - 50) <= 1); /* steg om 0,5 dB */
+	CHECK_EQ(pk_mixer_from_pct(&e, 0), 0);
+	CHECK_EQ(pk_mixer_from_pct(&e, 100), 180);
+	CHECK(pk_mixer_from_pct(&e, 6) > 0);
+	/* Stigande, och tillbaka inom en procent för varje steg om 6. */
+	long prev = -1;
+	for (int p = 0; p <= 100; p++) {
+		long r = pk_mixer_from_pct(&e, p);
+		CHECK(r >= prev);
+		prev = r;
+	}
+	for (int p = 0; p <= 100; p += 6) {
+		int back = pk_mixer_to_pct(&e, pk_mixer_from_pct(&e, p));
+		CHECK(back >= p - 1 && back <= p + 1);
+	}
+
+	/* Litet omfång (≤ 24 dB): linjärt i dB. MINMAX i en container. */
+	unsigned c[] = { SNDRV_CTL_TLVT_CONTAINER, 16, SNDRV_CTL_TLVT_DB_MINMAX, 8, (unsigned)-2000, 0 };
+	struct pk_mixer_elem m = { .numid = 1, .min = 0, .max = 20 };
+	pk_mixer_parse_tlv(&m, c, sizeof(c));
+	CHECK_EQ(m.db, PK_DB_MINMAX);
+	CHECK_EQ(m.db_max, 0);
+	CHECK_EQ(pk_mixer_to_pct(&m, 10), 50);
+	CHECK_EQ(pk_mixer_from_pct(&m, 25), 5);
+	CHECK(pk_mixer_db(&m, 5, &cdb) && cdb == -1500);
+
+	/* Okänd TLV (DB_RANGE): ingen dB-skala, linjärt. */
+	unsigned rng[] = { SNDRV_CTL_TLVT_DB_RANGE, 8, 0, 0 };
+	struct pk_mixer_elem l = { .numid = 1, .min = 0, .max = 100 };
+	pk_mixer_parse_tlv(&l, rng, sizeof(rng));
+	CHECK_EQ(l.db, PK_DB_NONE);
+	CHECK_EQ(pk_mixer_from_pct(&l, 37), 37);
+	/* Trasig längd läses inte utanför. */
+	unsigned bad[] = { SNDRV_CTL_TLVT_DB_SCALE, 400, 0, 0 };
+	struct pk_mixer_elem b = { .numid = 1, .min = 0, .max = 10 };
+	pk_mixer_parse_tlv(&b, bad, sizeof(bad));
+	CHECK_EQ(b.db, PK_DB_NONE);
+}
+
+/* ---- Falskt kort ---- */
+
+struct fake_elem {
+	const char *name;
+	int type;
+	unsigned count;
+	long min, max;
+	const unsigned *tlv;
+	unsigned tlv_bytes;
+	long val[2];
+};
+
+struct fake_card {
+	struct fake_elem e[8];
+	int n;
+	int ev;      /* skalets andra ände: händelser skrivs hit */
+	int writes;  /* ELEM_WRITE */
+	bool subscribed;
+};
+
+static const unsigned sof_tlv[] = { SNDRV_CTL_TLVT_DB_SCALE, 8, (unsigned)-9000, 50 | SNDRV_CTL_TLVD_DB_SCALE_MUTE };
+
+static void fake_init(struct fake_card *f)
+{
+	memset(f, 0, sizeof(*f));
+	f->e[f->n++] = (struct fake_elem){ "PGA1.0 1 Master Capture Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 180, NULL, 0, { 0 } };
+	f->e[f->n++] = (struct fake_elem){ "PGA1.0 1 Master Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 180,
+					   sof_tlv, sizeof(sof_tlv), { 90, 90 } };
+	f->e[f->n++] = (struct fake_elem){ "Speaker Playback Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 1, 0, 1, NULL, 0, { 1 } };
+	f->e[f->n++] = (struct fake_elem){ "Speaker Channel Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 2, 0, 1, NULL, 0, { 1, 1 } };
+	f->e[f->n++] = (struct fake_elem){ "HP Playback Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 1, 0, 1, NULL, 0, { 0 } };
+	f->e[f->n++] = (struct fake_elem){ "HP Channel Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 2, 0, 1, NULL, 0, { 0, 0 } };
+}
+
+static struct fake_elem *fake_elem(struct fake_card *f, unsigned numid)
+{
+	return numid >= 1 && numid <= (unsigned)f->n ? &f->e[numid - 1] : NULL;
+}
+
+static struct fake_elem *fake_by_name(struct fake_card *f, const char *name)
+{
+	for (int i = 0; i < f->n; i++)
+		if (!strcmp(f->e[i].name, name))
+			return &f->e[i];
+	return NULL;
+}
+
+/* Som kärnan: en ändring ger en händelse till den som prenumererar. */
+static void fake_notify(struct fake_card *f, unsigned numid)
+{
+	if (!f->subscribed)
+		return;
+	struct snd_ctl_event ev = { .type = SNDRV_CTL_EVENT_ELEM };
+	ev.data.elem.mask = SNDRV_CTL_EVENT_MASK_VALUE;
+	ev.data.elem.id.numid = numid;
+	CHECK_EQ(write(f->ev, &ev, sizeof(ev)), (long long)sizeof(ev));
+}
+
+/* Någon annan (alsactl, en app) ändrar ett värde. */
+static void fake_set(struct fake_card *f, const char *name, long v)
+{
+	struct fake_elem *e = fake_by_name(f, name);
+	e->val[0] = e->val[1] = v;
+	fake_notify(f, (unsigned)(e - f->e) + 1);
+}
+
+static int fake_ioctl(void *ctx, unsigned long req, void *arg)
+{
+	struct fake_card *f = ctx;
+	if (req == SNDRV_CTL_IOCTL_ELEM_LIST) {
+		struct snd_ctl_elem_list *l = arg;
+		l->count = f->n;
+		l->used = 0;
+		for (unsigned i = l->offset; i < (unsigned)f->n && l->used < l->space; i++) {
+			struct snd_ctl_elem_id *id = &l->pids[l->used++];
+			memset(id, 0, sizeof(*id));
+			id->numid = i + 1;
+			id->iface = SNDRV_CTL_ELEM_IFACE_MIXER;
+			snprintf((char *)id->name, sizeof(id->name), "%s", f->e[i].name);
+		}
+		return 0;
+	}
+	if (req == SNDRV_CTL_IOCTL_ELEM_INFO) {
+		struct snd_ctl_elem_info *in = arg;
+		struct fake_elem *e = fake_elem(f, in->id.numid);
+		if (!e)
+			return -1;
+		in->type = e->type;
+		in->count = e->count;
+		in->access = SNDRV_CTL_ELEM_ACCESS_READWRITE | (e->tlv ? SNDRV_CTL_ELEM_ACCESS_TLV_READ : 0);
+		in->value.integer.min = e->min;
+		in->value.integer.max = e->max;
+		return 0;
+	}
+	if (req == SNDRV_CTL_IOCTL_TLV_READ) {
+		struct snd_ctl_tlv *t = arg;
+		struct fake_elem *e = fake_elem(f, t->numid);
+		if (!e || !e->tlv || t->length < e->tlv_bytes)
+			return -1;
+		memcpy(t->tlv, e->tlv, e->tlv_bytes);
+		return 0;
+	}
+	if (req == SNDRV_CTL_IOCTL_ELEM_READ || req == SNDRV_CTL_IOCTL_ELEM_WRITE) {
+		struct snd_ctl_elem_value *v = arg;
+		struct fake_elem *e = fake_elem(f, v->id.numid);
+		if (!e)
+			return -1;
+		for (unsigned i = 0; i < e->count; i++) {
+			if (req == SNDRV_CTL_IOCTL_ELEM_READ) {
+				v->value.integer.value[i] = e->val[i];
+			} else if (v->value.integer.value[i] < e->min || v->value.integer.value[i] > e->max) {
+				errno = EINVAL;
+				return -1;
+			}
+		}
+		if (req == SNDRV_CTL_IOCTL_ELEM_WRITE) {
+			f->writes++;
+			bool changed = false;
+			for (unsigned i = 0; i < e->count; i++) {
+				changed |= e->val[i] != v->value.integer.value[i];
+				e->val[i] = v->value.integer.value[i];
+			}
+			if (changed)
+				fake_notify(f, v->id.numid);
+		}
+		return 0;
+	}
+	if (req == SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS) {
+		f->subscribed = *(int *)arg;
+		return 0;
+	}
+	return -1;
+}
+
+/* Mixern på det falska kortet; skalets ände av socketpairen blir mx->fd. */
+static int fake_attach(struct fake_card *f, struct pk_mixer *mx)
+{
+	int sv[2];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv))
+		return -1;
+	f->ev = sv[1];
+	return pk_mixer_attach(mx, sv[0], fake_ioctl, f, true, stderr);
+}
+
+static void fake_finish(struct fake_card *f, struct pk_mixer *mx)
+{
+	pk_mixer_close(mx);
+	close(f->ev);
+}
+
+static void test_mixer(void)
+{
+	struct fake_card f;
+	struct pk_mixer mx;
+	fake_init(&f);
+	CHECK_EQ(fake_attach(&f, &mx), 0);
+	/* Playback, inte Capture med samma början. */
+	CHECK_EQ(mx.master.numid, 2);
+	CHECK_EQ(mx.master.count, 2);
+	CHECK_EQ(mx.master.max, 180);
+	CHECK_EQ(mx.master.db, PK_DB_SCALE);
+	CHECK_EQ(mx.raw, 90);
+	CHECK(f.subscribed);
+	CHECK_EQ(mx.sw[PK_MIX_SPK].numid, 3);
+	CHECK_EQ(mx.sw[PK_MIX_HP_CH].numid, 6);
+	CHECK_EQ(mx.sw[PK_MIX_HP_CH].count, 2);
+
+	/* Skriv Master: alla kanaler, egen händelse ger ingen ändring. */
+	CHECK_EQ(pk_mixer_set_master(&mx, 120), 0);
+	CHECK_EQ(f.e[1].val[0], 120);
+	CHECK_EQ(f.e[1].val[1], 120);
+	CHECK(!pk_mixer_dispatch(&mx));
+	/* Någon annan ändrar: syns. Andra element: inte. */
+	fake_set(&f, "PGA1.0 1 Master Playback Volume", 60);
+	CHECK(pk_mixer_dispatch(&mx));
+	CHECK_EQ(mx.raw, 60);
+	fake_set(&f, "Speaker Playback Switch", 0);
+	CHECK(!pk_mixer_dispatch(&mx));
+	CHECK(!pk_mixer_dispatch(&mx)); /* inget kvar att läsa */
+
+	CHECK_EQ(pk_mixer_set_switch(&mx, PK_MIX_HP_CH, true), 0);
+	CHECK_EQ(f.e[5].val[0], 1);
+	CHECK_EQ(f.e[5].val[1], 1);
+	CHECK_EQ(pk_mixer_set_master(&mx, 500), -1); /* utanför: kortet säger nej */
+	CHECK_EQ(mx.raw, 60);
+	fake_finish(&f, &mx);
+
+	/* Utan Master: fel. Utan switchar: de hoppas över tyst. */
+	fake_init(&f);
+	f.e[1].name = "Headphone Volume";
+	CHECK_EQ(fake_attach(&f, &mx), -1);
+	fake_finish(&f, &mx);
+	fake_init(&f);
+	f.n = 2;
+	CHECK_EQ(fake_attach(&f, &mx), 0);
+	CHECK_EQ(mx.sw[PK_MIX_SPK].numid, 0);
+	int w = f.writes;
+	CHECK_EQ(pk_mixer_set_switch(&mx, PK_MIX_SPK, false), 0);
+	CHECK_EQ(f.writes, w);
+	fake_finish(&f, &mx);
+}
+
+int main(void)
+{
+	test_pct_linear();
+	test_pct_db();
+	test_mixer();
+	if (failed) {
+		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
+		return 1;
+	}
+	printf("ok: %d kontroller\n", checks);
+	return 0;
+}

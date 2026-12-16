@@ -1,0 +1,354 @@
+#include "mixer.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+#include <sound/asound.h>
+#include <sound/tlv.h>
+
+static const char *const sw_names[PK_MIX_SW_COUNT] = {
+	[PK_MIX_SPK] = "Speaker Playback Switch",
+	[PK_MIX_SPK_CH] = "Speaker Channel Switch",
+	[PK_MIX_HP] = "HP Playback Switch",
+	[PK_MIX_HP_CH] = "HP Channel Switch",
+};
+
+bool pk_mixer_db(const struct pk_mixer_elem *e, long raw, int *cdb)
+{
+	switch (e->db) {
+	case PK_DB_SCALE:
+		*cdb = e->db_min + (int)(raw - e->min) * e->db_step;
+		return e->db_step > 0;
+	case PK_DB_MINMAX:
+		if (e->max <= e->min || e->db_max <= e->db_min)
+			return false;
+		*cdb = e->db_min + (int)((raw - e->min) * (e->db_max - e->db_min) / (e->max - e->min));
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* dB-omfånget, false om det inte finns något att mappa i dB. */
+static bool db_range(const struct pk_mixer_elem *e, int *lo, int *hi)
+{
+	return pk_mixer_db(e, e->min, lo) && pk_mixer_db(e, e->max, hi) && *hi > *lo;
+}
+
+/* Kubisk mappning som alsamixer: amplitudens kubikrot, normerad så att min blir 0. */
+static double cubic_min(int lo, int hi)
+{
+	return pow(10, (lo - hi) / 6000.0);
+}
+
+int pk_mixer_to_pct(const struct pk_mixer_elem *e, long raw)
+{
+	if (raw <= e->min)
+		return 0;
+	if (raw >= e->max)
+		return 100;
+	double n;
+	int lo, hi, d;
+	if (db_range(e, &lo, &hi) && pk_mixer_db(e, raw, &d)) {
+		if (hi - lo <= PK_MIXER_LINEAR_DB) {
+			n = (double)(d - lo) / (hi - lo);
+		} else {
+			double mn = cubic_min(lo, hi);
+			n = (pow(10, (d - hi) / 6000.0) - mn) / (1 - mn);
+		}
+	} else {
+		n = (double)(raw - e->min) / (e->max - e->min);
+	}
+	/* Mellan ändarna är det aldrig 0 eller 100: tyst och fullt syns bara när det är så. */
+	long p = lround(n * 100);
+	return p < 1 ? 1 : p > 99 ? 99 : (int)p;
+}
+
+long pk_mixer_from_pct(const struct pk_mixer_elem *e, int pct)
+{
+	if (pct <= 0 || e->max <= e->min)
+		return e->min;
+	if (pct >= 100)
+		return e->max;
+	double n = pct / 100.0;
+	long raw;
+	int lo, hi;
+	if (db_range(e, &lo, &hi)) {
+		double cdb;
+		if (hi - lo <= PK_MIXER_LINEAR_DB) {
+			cdb = lo + n * (hi - lo);
+		} else {
+			double mn = cubic_min(lo, hi);
+			cdb = hi + 6000 * log10(n * (1 - mn) + mn);
+		}
+		if (e->db == PK_DB_SCALE)
+			raw = e->min + lround((cdb - e->db_min) / e->db_step);
+		else
+			raw = e->min + lround((cdb - e->db_min) * (e->max - e->min) / (e->db_max - e->db_min));
+	} else {
+		raw = e->min + lround(n * (e->max - e->min));
+	}
+	return raw <= e->min ? e->min + 1 : raw > e->max ? e->max : raw;
+}
+
+void pk_mixer_parse_tlv(struct pk_mixer_elem *e, const unsigned *tlv, unsigned bytes)
+{
+	while (bytes >= 8) {
+		unsigned type = tlv[0], len = tlv[1];
+		if (len > bytes - 8)
+			return;
+		switch (type) {
+		case SNDRV_CTL_TLVT_CONTAINER:
+			pk_mixer_parse_tlv(e, tlv + 2, len);
+			if (e->db != PK_DB_NONE)
+				return;
+			break;
+		case SNDRV_CTL_TLVT_DB_SCALE:
+			if (len >= 8) {
+				e->db = PK_DB_SCALE;
+				e->db_min = (int)tlv[2];
+				e->db_step = (int)(tlv[3] & SNDRV_CTL_TLVD_DB_SCALE_MASK);
+				return;
+			}
+			break;
+		case SNDRV_CTL_TLVT_DB_MINMAX:
+		case SNDRV_CTL_TLVT_DB_MINMAX_MUTE:
+			if (len >= 8) {
+				e->db = PK_DB_MINMAX;
+				e->db_min = (int)tlv[2];
+				e->db_max = (int)tlv[3];
+				return;
+			}
+			break;
+		}
+		unsigned step = 8 + ((len + 3) & ~3u);
+		if (step > bytes)
+			return;
+		tlv += step / 4;
+		bytes -= step;
+	}
+}
+
+static int xioctl(struct pk_mixer *mx, unsigned long req, void *arg)
+{
+	if (mx->ioctl)
+		return mx->ioctl(mx->ctx, req, arg);
+	return ioctl(mx->fd, req, arg);
+}
+
+static int read_elem(struct pk_mixer *mx, const struct pk_mixer_elem *e, long *v)
+{
+	struct snd_ctl_elem_value val;
+	memset(&val, 0, sizeof(val));
+	val.id.numid = e->numid;
+	if (xioctl(mx, SNDRV_CTL_IOCTL_ELEM_READ, &val))
+		return -1;
+	*v = val.value.integer.value[0];
+	return 0;
+}
+
+static int write_elem(struct pk_mixer *mx, const struct pk_mixer_elem *e, long v)
+{
+	struct snd_ctl_elem_value val;
+	memset(&val, 0, sizeof(val));
+	val.id.numid = e->numid;
+	for (unsigned i = 0; i < e->count && i < 128; i++)
+		val.value.integer.value[i] = v;
+	return xioctl(mx, SNDRV_CTL_IOCTL_ELEM_WRITE, &val);
+}
+
+static int info_elem(struct pk_mixer *mx, struct pk_mixer_elem *e, bool tlv)
+{
+	struct snd_ctl_elem_info info;
+	memset(&info, 0, sizeof(info));
+	info.id.numid = e->numid;
+	if (xioctl(mx, SNDRV_CTL_IOCTL_ELEM_INFO, &info))
+		return -1;
+	if (info.type != SNDRV_CTL_ELEM_TYPE_INTEGER && info.type != SNDRV_CTL_ELEM_TYPE_BOOLEAN)
+		return -1;
+	e->count = info.count;
+	e->min = info.type == SNDRV_CTL_ELEM_TYPE_BOOLEAN ? 0 : info.value.integer.min;
+	e->max = info.type == SNDRV_CTL_ELEM_TYPE_BOOLEAN ? 1 : info.value.integer.max;
+	if (tlv && (info.access & SNDRV_CTL_ELEM_ACCESS_TLV_READ)) {
+		unsigned buf[64];
+		struct snd_ctl_tlv *t = (struct snd_ctl_tlv *)buf;
+		t->numid = e->numid;
+		t->length = sizeof(buf) - sizeof(*t);
+		if (xioctl(mx, SNDRV_CTL_IOCTL_TLV_READ, t) == 0) {
+			unsigned n = t->tlv[1] + 8;
+			pk_mixer_parse_tlv(e, t->tlv, n < t->length ? n : t->length);
+		}
+	}
+	return 0;
+}
+
+static bool ends_with(const char *s, const char *end)
+{
+	size_t n = strlen(s), m = strlen(end);
+	return n >= m && !strcmp(s + n - m, end);
+}
+
+int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, bool verbose, FILE *log)
+{
+	memset(mx, 0, sizeof(*mx));
+	mx->fd = fd;
+	mx->ioctl = fn;
+	mx->ctx = ctx;
+	mx->log = log;
+	struct snd_ctl_elem_list list;
+	memset(&list, 0, sizeof(list));
+	if (xioctl(mx, SNDRV_CTL_IOCTL_ELEM_LIST, &list))
+		return -1;
+	struct snd_ctl_elem_id *ids = calloc(list.count ? list.count : 1, sizeof(*ids));
+	if (!ids)
+		return -1;
+	list.space = list.count;
+	list.pids = ids;
+	if (xioctl(mx, SNDRV_CTL_IOCTL_ELEM_LIST, &list)) {
+		free(ids);
+		return -1;
+	}
+	for (unsigned i = 0; i < list.used; i++) {
+		char name[SNDRV_CTL_ELEM_ID_NAME_MAXLEN + 1];
+		snprintf(name, sizeof(name), "%.*s", SNDRV_CTL_ELEM_ID_NAME_MAXLEN, (const char *)ids[i].name);
+		if (verbose && log)
+			fprintf(log, "pekskal: mixer %u '%s'\n", ids[i].numid, name);
+		if (ids[i].iface != SNDRV_CTL_ELEM_IFACE_MIXER)
+			continue;
+		if (!mx->master.numid && ends_with(name, PK_MIXER_MASTER))
+			mx->master.numid = ids[i].numid;
+		for (int s = 0; s < PK_MIX_SW_COUNT; s++)
+			if (!mx->sw[s].numid && !strcmp(name, sw_names[s]))
+				mx->sw[s].numid = ids[i].numid;
+	}
+	free(ids);
+	if (!mx->master.numid || info_elem(mx, &mx->master, true) || read_elem(mx, &mx->master, &mx->raw)) {
+		if (log)
+			fprintf(log, "pekskal: mixern saknar ett läsbart '%s'\n", PK_MIXER_MASTER);
+		return -1;
+	}
+	for (int s = 0; s < PK_MIX_SW_COUNT; s++) {
+		if (mx->sw[s].numid && info_elem(mx, &mx->sw[s], false))
+			mx->sw[s].numid = 0;
+		if (!mx->sw[s].numid && log)
+			fprintf(log, "pekskal: mixern saknar '%s'\n", sw_names[s]);
+	}
+	int on = 1;
+	if (xioctl(mx, SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, &on) && log)
+		fprintf(log, "pekskal: mixerns händelser: %s (listen följer inte andras ändringar)\n",
+			strerror(errno));
+	if (log) {
+		const struct pk_mixer_elem *m = &mx->master;
+		fprintf(log, "pekskal: Master %ld..%ld", m->min, m->max);
+		int lo, hi;
+		if (db_range(m, &lo, &hi))
+			fprintf(log, " (%.2f..%.2f dB)", lo / 100.0, hi / 100.0);
+		fprintf(log, ", nu %ld = %d %%\n", mx->raw, pk_mixer_to_pct(m, mx->raw));
+	}
+	return 0;
+}
+
+int pk_mixer_open(struct pk_mixer *mx, const char *card_id, bool verbose, FILE *log)
+{
+	memset(mx, 0, sizeof(*mx));
+	mx->fd = -1;
+	int found = -1;
+	char path[32];
+	for (int i = 0; i < 32; i++) {
+		snprintf(path, sizeof(path), "/dev/snd/controlC%d", i);
+		int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		struct snd_ctl_card_info info;
+		memset(&info, 0, sizeof(info));
+		int r = ioctl(fd, SNDRV_CTL_IOCTL_CARD_INFO, &info);
+		close(fd);
+		if (r)
+			continue;
+		const char *id = (const char *)info.id;
+		if (verbose && log)
+			fprintf(log, "pekskal: ljudkort %d '%.16s'\n", i, id);
+		if (!strncmp(id, card_id, sizeof(info.id))) {
+			found = i;
+			break;
+		}
+		if (found < 0 && strstr(id, card_id))
+			found = i;
+	}
+	if (found < 0) {
+		if (log)
+			fprintf(log, "pekskal: inget ljudkort '%s', ingen volym\n", card_id);
+		return -1;
+	}
+	snprintf(path, sizeof(path), "/dev/snd/controlC%d", found);
+	int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) {
+		if (log)
+			fprintf(log, "pekskal: %s: %s\n", path, strerror(errno));
+		return -1;
+	}
+	if (log)
+		fprintf(log, "pekskal: mixer %s\n", path);
+	if (pk_mixer_attach(mx, fd, NULL, NULL, verbose, log)) {
+		close(fd);
+		mx->fd = -1;
+		return -1;
+	}
+	return 0;
+}
+
+void pk_mixer_close(struct pk_mixer *mx)
+{
+	if (mx->fd >= 0)
+		close(mx->fd);
+	mx->fd = -1;
+}
+
+int pk_mixer_set_master(struct pk_mixer *mx, long raw)
+{
+	if (!mx->master.numid)
+		return -1;
+	if (write_elem(mx, &mx->master, raw)) {
+		if (mx->log)
+			fprintf(mx->log, "pekskal: Master = %ld: %s\n", raw, strerror(errno));
+		return -1;
+	}
+	mx->raw = raw;
+	return 0;
+}
+
+int pk_mixer_set_switch(struct pk_mixer *mx, enum pk_mixer_sw sw, bool on)
+{
+	if (!mx->sw[sw].numid)
+		return 0;
+	if (write_elem(mx, &mx->sw[sw], on)) {
+		if (mx->log)
+			fprintf(mx->log, "pekskal: %s = %d: %s\n", sw_names[sw], on, strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
+bool pk_mixer_dispatch(struct pk_mixer *mx)
+{
+	bool master = false;
+	struct snd_ctl_event ev[8];
+	ssize_t n;
+	while ((n = read(mx->fd, ev, sizeof(ev))) > 0) {
+		for (size_t i = 0; i < (size_t)n / sizeof(ev[0]); i++)
+			if (ev[i].type == SNDRV_CTL_EVENT_ELEM && ev[i].data.elem.mask != SNDRV_CTL_EVENT_MASK_REMOVE &&
+			    (ev[i].data.elem.mask & SNDRV_CTL_EVENT_MASK_VALUE) &&
+			    ev[i].data.elem.id.numid == mx->master.numid)
+				master = true;
+	}
+	long raw;
+	if (!master || read_elem(mx, &mx->master, &raw) || raw == mx->raw)
+		return false;
+	mx->raw = raw;
+	return true;
+}
