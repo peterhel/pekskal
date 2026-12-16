@@ -1,5 +1,5 @@
 # pkspelare: musiken i pekskal, som egen tjänst så att den spelar vidare när skalet startas om.
-# Socketaktiverad: pkspelare.socket äger /run/pekskal/pkspelare och startar tjänsten vid första
+# Socketaktiverad: pkspelare.socket äger /run/pkspelare.sock och startar tjänsten vid första
 # anslutningen. Installera: binären i /usr/local/bin (bredvid pkmusik), den här filen och
 # pkspelare.socket i /etc/systemd/system/, sedan
 # systemctl daemon-reload && systemctl enable --now pkspelare.socket.
