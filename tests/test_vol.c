@@ -11,10 +11,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <linux/input.h>
 #include <sound/asound.h>
 #include <sound/tlv.h>
 
 #include "mixer.h"
+#include "volkeys.h"
 
 static int failed, checks;
 
@@ -321,11 +323,66 @@ static void test_mixer(void)
 	fake_finish(&f, &mx);
 }
 
+/* ---- Knapparna med falsk klocka ---- */
+
+#define MS 1000ull
+
+static void test_volkeys(void)
+{
+	struct pk_volkeys k;
+	pk_volkeys_init(&k);
+	uint64_t t = 1000 * MS;
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+	/* Ett tryck: ett steg, sedan inget. */
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t), PK_VOL_UP);
+	CHECK_EQ(pk_volkeys_deadline(&k), t + 400 * MS);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 0, t + 100 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 500 * MS), PK_VOL_NONE);
+
+	/* Hålls: nästa efter 400 ms, sedan var 120 ms; kärnans upprepning (2) räknas inte. */
+	t = 2000 * MS;
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 1, t), PK_VOL_DOWN);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 2, t + 250 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 399 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 400 * MS), PK_VOL_DOWN);
+	CHECK_EQ(pk_volkeys_deadline(&k), t + 520 * MS);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 519 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 520 * MS), PK_VOL_DOWN);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 640 * MS), PK_VOL_DOWN);
+	/* Sen väckning: ett steg, inte en skur. */
+	CHECK_EQ(pk_volkeys_tick(&k, t + 2000 * MS), PK_VOL_DOWN);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 2000 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_deadline(&k), t + 2120 * MS);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 0, t + 2100 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+
+	/* Båda: tyst en gång, ingen upprepning, inget mer förrän båda släppts. */
+	t = 5000 * MS;
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t), PK_VOL_UP);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 1, t + 30 * MS), PK_VOL_MUTE);
+	CHECK_EQ(pk_volkeys_deadline(&k), 0);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 1000 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 0, t + 1100 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 1, t + 1200 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_tick(&k, t + 2000 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 0, t + 2100 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 0, t + 2200 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 1, t + 2300 * MS), PK_VOL_DOWN);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEDOWN, 0, t + 2400 * MS), PK_VOL_NONE);
+	/* Andra tangenter och dubbla ned bryr den sig inte om. */
+	CHECK_EQ(pk_volkeys_key(&k, KEY_POWER, 1, t), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t + 3000 * MS), PK_VOL_UP);
+	CHECK_EQ(pk_volkeys_key(&k, KEY_VOLUMEUP, 1, t + 3100 * MS), PK_VOL_NONE);
+	CHECK_EQ(pk_volkeys_deadline(&k), t + 3400 * MS);
+}
+
 int main(void)
 {
 	test_pct_linear();
 	test_pct_db();
 	test_mixer();
+	test_volkeys();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;
