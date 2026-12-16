@@ -29,7 +29,7 @@ static const struct {
 	{ "shot", PK_CTL_SHOT, 0 }, { "tap", PK_CTL_TAP, 2 },   { "drag", PK_CTL_DRAG, 5 },
 	{ "key", PK_CTL_KEY, 0 },   { "vol", PK_CTL_VOL, 1 },   { "back", PK_CTL_BACK, 0 },
 	{ "show", PK_CTL_SHOW, 0 }, { "apps", PK_CTL_APPS, 0 }, { "state", PK_CTL_STATE, 0 },
-	{ "power", PK_CTL_POWER, 0 }, { "screen", PK_CTL_SCREEN, 0 },
+	{ "power", PK_CTL_POWER, 0 }, { "screen", PK_CTL_SCREEN, 0 }, { "restart-shell", PK_CTL_RESTART_SHELL, 0 },
 };
 
 /* key: \n, \b och \\ avkodas; annat efter \ är fel. */
@@ -72,7 +72,7 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 		if (!strcmp(buf, cmds[i].name))
 			k = (int)i;
 	if (k < 0) {
-		*err = "okänt kommando (shot, tap, drag, key, vol, back, show, apps, state, power, screen)";
+		*err = "okänt kommando (shot, tap, drag, key, vol, back, show, apps, state, power, screen, restart-shell)";
 		return -1;
 	}
 	c->op = cmds[k].op;
@@ -548,6 +548,16 @@ static void power(struct pk_ctl *c, int fd, bool long_press)
 		reply(fd, "ok skärm %s", pk_power_screen_on(p) ? "på" : "av");
 }
 
+static void restart_shell(struct pk_ctl *c, int fd)
+{
+	if (!c->power)
+		reply(fd, "fel ingen strömmeny");
+	else if (pk_power_restart_shell(c->power, pk_now_us()))
+		reply(fd, "fel ett val i strömmenyn pågår redan");
+	else
+		reply(fd, "ok startar om skalet");
+}
+
 static void run(struct pk_ctl *c, int fd, const char *line)
 {
 	struct pk_ctl_cmd cmd;
@@ -577,6 +587,7 @@ static void run(struct pk_ctl *c, int fd, const char *line)
 	case PK_CTL_APPS: apps(c, fd); break;
 	case PK_CTL_STATE: state(c, fd); break;
 	case PK_CTL_POWER: power(c, fd, cmd.n[0]); break;
+	case PK_CTL_RESTART_SHELL: restart_shell(c, fd); break;
 	case PK_CTL_SCREEN:
 		if (c->power)
 			reply(fd, "ok %s", pk_power_screen_on(c->power) ? "on" : "off");

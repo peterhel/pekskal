@@ -97,12 +97,14 @@ static void test_parse(void)
 	CHECK(c.op == PK_CTL_POWER && c.n[0] == 1);
 	CHECK_EQ(pk_ctl_parse("screen", &c, &err), 0);
 	CHECK(c.op == PK_CTL_SCREEN);
+	CHECK_EQ(pk_ctl_parse("restart-shell\n", &c, &err), 0);
+	CHECK(c.op == PK_CTL_RESTART_SHELL);
 
 	static const char *bad[] = {
 		"", "tapp 1 2", "tap 1", "tap 1 2 3", "tap x 2", "tap 1 2x", "drag 1 2 3 4", "drag 1 2 3 4 0",
 		"drag 1 2 3 4 10001", "vol", "vol tio", "key", "key \\q", "show", "shot rel.png",
 		"shot /a /b", "shot -ppm rel.ppm", "back nu", "state x", "tap 1 99999999999",
-		"power", "power kort", "power short long", "screen on",
+		"power", "power kort", "power short long", "screen on", "restart-shell nu",
 	};
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		err = NULL;
@@ -132,6 +134,7 @@ static struct {
 	struct pk_ctl ctl;
 	struct pk_power power;
 	int execs;          /* falsk exec: inget körs på riktigt */
+	int quits, quit_status; /* falsk quit: skalet avslutas inte */
 	char exec_cmd[64];
 	struct pk_touch_event ev[128];
 	int nev;
@@ -183,6 +186,13 @@ static void on_touch(void *data, const struct pk_touch_event *ev)
 	pk_app_touch(&S.app, ev);
 }
 
+static void fake_quit(void *data, int status)
+{
+	(void)data;
+	S.quits++;
+	S.quit_status = status;
+}
+
 static int fake_exec(void *data, char *const argv[])
 {
 	(void)data;
@@ -217,6 +227,7 @@ static int rig_open(void)
 	CHECK_EQ(pk_ctl_init(&S.ctl, &S.loop, &S.app, NULL, on_touch, NULL, NULL), 0);
 	CHECK_EQ(pk_power_init(&S.power, &S.ui, S.disp, S.wl, &S.app, logf), 0);
 	S.power.exec = fake_exec;
+	S.power.quit = fake_quit;
 	S.ctl.power = &S.power;
 	real_peer_uid = S.ctl.peer_uid;
 	S.ctl.peer_uid = fake_peer_uid;
@@ -612,6 +623,26 @@ static void test_power(void)
 	pk_loop_once(&S.loop, 0);
 	CHECK_EQ(S.execs, 1);
 	CHECK(!strcmp(S.exec_cmd, "systemctl reboot"));
+	CHECK_STR(cmd(fd, "restart-shell", NULL), "fel ett val i strömmenyn pågår redan");
+	close(fd);
+	rig_close();
+
+	/* restart-shell: svar direkt, menyn visar vad som händer, quit när apparna gått (här inga). */
+	if (rig_open())
+		return;
+	fd = ctl_connect(why, sizeof(why));
+	CHECK(fd >= 0);
+	if (fd < 0)
+		return;
+	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm av");
+	CHECK_STR(cmd(fd, "restart-shell", NULL), "ok startar om skalet");
+	CHECK_STR(cmd(fd, "screen", NULL), "ok on");
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, PK_POWER_SHELL);
+	pk_loop_once(&S.loop, 0);
+	CHECK_EQ(S.quits, 1);
+	CHECK_EQ(S.quit_status, PK_POWER_RESTART_STATUS);
+	CHECK_EQ(S.execs, 0);
 	close(fd);
 	rig_close();
 }

@@ -2,6 +2,9 @@
  * Kopplingen mellan gränssnittet (hem, tangentbord) och Wayland-klienterna, en per app:
  * - apparna kommer från applistan (pk_app_set_apps), en ruta var på hemmet; en klient som
  *   skalet inte startat (via socketen) blir en egen app ('okänd') med en ruta om det finns plats;
+ * - listan kan bytas medan skalet kör (pk_app_update_apps): en app som kör behåller sin ruta, och
+ *   finns den inte längre i listan blir den okänd (startas inte igen) och rutan försvinner när den
+ *   gått; övriga rutor läggs ut i listans ordning;
  * - tryck på en ruta: kör appen visas den, annars startas den (rutan markerad tills den visar
  *   något, högst launch_ms) och visas när den mappar;
  * - en app åt gången visas, i pk_ui_app_area mellan textraden och tangentbordet; textraden är
@@ -41,7 +44,8 @@ struct pk_app_entry {
 	bool used;
 	bool unknown; /* klient som skalet inte startat: inget kommando, ingen process */
 	char name[PK_APP_NAME_MAX];
-	char cmd[PK_APP_CMD_MAX];
+	char cmd[PK_APP_CMD_MAX];  /* "" = startas inte (okänd) */
+	char icon[PK_APP_ICON_MAX]; /* som i listan; "" = ingen */
 	uint32_t color;
 	bool landscape;           /* '|landscape' i applistan */
 	bool audio;               /* '|ljud' i applistan */
@@ -63,6 +67,7 @@ struct pk_app {
 	bool can_launch;
 	struct pk_app_entry *adding; /* under launch: klienten som ansluter är den här appens */
 	struct pk_launch_user user;
+	const char *user_name; /* från pk_app_set_apps; ska leva lika länge som appen */
 	int launch_ms, close_ms, term_ms; /* PK_APP_*_MS; tester kortar dem */
 	const char *audio_sock; /* PK_APP_AUDIO_SOCK; NULL = skicka inget */
 };
@@ -75,6 +80,13 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
  * finns då men startar inget.
  */
 int pk_app_set_apps(struct pk_app *a, const struct pk_applist *l, const char *user);
+/*
+ * Byt listan medan apparna kör. En app som kör (klient, process, startar eller stängs) står kvar på
+ * sin ruta: finns namnet i l får den listans färg, ikon och flaggor, och kommandot gäller vid nästa
+ * start; finns det inte blir appen okänd och rutan tas bort när den gått. Övriga rutor får listans
+ * resterande appar i ordning; en ruta vars namn, färg och ikon är oförändrade ritas inte om.
+ */
+void pk_app_update_apps(struct pk_app *a, const struct pk_applist *l);
 /* Genväg: en app med kommandot cmd (NULL eller "" = inga appar). */
 int pk_app_set_command(struct pk_app *a, const char *cmd, const char *user);
 /* Släpp timrarna och callbacks (före pk_wl_destroy). Startade appar får leva vidare; de tappar

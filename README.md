@@ -44,6 +44,13 @@ rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
 
+Listan läses om medan skalet kör när någon av filerna skrivs, byts ut (rename) eller tas bort
+(inotify på katalogerna, 300 ms efter den senaste ändringen; en katalog som inte fanns vid start
+bevakas inte). Nya appar får rutor och borttagna försvinner. En app som kör står kvar på sin ruta:
+finns den kvar i listan gäller ändrade flaggor och ikon direkt och ett ändrat kommando vid nästa
+start; är den borttagen blir den okänd (startas inte igen) tills den stängts, och då försvinner
+rutan. `--app` läses aldrig om.
+
 Felaktiga rader hoppas över med en rad på stderr. Ett tryck på rutan startar appen som
 `--app-user` via `WAYLAND_SOCKET`, eller visar den om den redan kör (rutan har då en liten
 markering). Medan en app visas är raden överst `< Hem`, appens namn och `×`, som stänger appen:
@@ -95,11 +102,13 @@ volymknapparna, eller `--power DEV`; `--power ""` = rör den inte) tas ifrån lo
 inte att ta den skriver skalet en rad på stderr och låter knappen vara. Kort tryck (under 700 ms):
 skärmen av (DPMS) eller på igen. Medan den är av målas och flippas inget, appernas
 frame-callbacks stryps som för dolda appar och tryck på pekskärmen kastas; volymknapparna
-fungerar. Långt tryck (700 ms, medan knappen hålls): en meny mitt på skärmen med Starta om, Stäng
-av och Avbryt (tänder först om skärmen var av). Ett kort tryck eller Avbryt stänger den. Starta om
-och Stäng av skickar close till apparna, väntar tills de gått (högst 2 s) och kör sedan
-`systemctl reboot` respektive `systemctl poweroff` (fork + exec, utdata till loggen); går
-kommandot fel stängs menyn och skalet går vidare.
+fungerar. Långt tryck (700 ms, medan knappen hålls): en meny mitt på skärmen med Starta om skalet,
+Starta om, Stäng av och Avbryt (tänder först om skärmen var av). Ett kort tryck eller Avbryt stänger
+den. Alla tre valen skickar close till apparna och väntar tills de gått (högst 2 s). Starta om och
+Stäng av kör sedan `systemctl reboot` respektive `systemctl poweroff` (fork + exec, utdata till
+loggen); går kommandot fel stängs menyn och skalet går vidare. Starta om skalet avslutar skalet
+rent (CRTC:n återställs) med status 75, och systemd startar det igen (se nedan); musiken i
+pkspelare är en egen tjänst och spelar vidare.
 
 Under last (tar/gzip mot eMMC, swap) ska skalet inte stanna: det går med nice `--nice` (-10) och
 ioprio best-effort 0, och apparna det startar får nice 0 och vanlig ioprio. Efter start låses
@@ -118,6 +127,9 @@ nästa poll), med `--verbose` även på stderr.
     systemctl daemon-reload && systemctl disable lightdm && systemctl enable pekskal
 
 Skalet startas om om det dör; dör det fem gånger på en minut startar LightDM (Lomiri) som reserv.
+Status 75 (Starta om skalet, `pkctl restart-shell`) är inget fel: `SuccessExitStatus=75`, och
+`ExecStopPost` kör `systemctl reset-failed` så att räknaren för StartLimit börjar om. Omstarten
+kommer efter `RestartSec` (2 s), som efter ett fel.
 Loggen hamnar i `/var/log/pekskal.log` (tidslogg) och `/var/log/pekskal.out` (stderr).
 
 ## Fjärrstyrning: pkctl
@@ -139,6 +151,7 @@ släpps in. Över SSH:
     sudo ./pkctl power short           # som ett kort tryck på strömknappen: ok skärm av|på
     sudo ./pkctl power long            # som ett långt: ok meny
     sudo ./pkctl screen                # ok on|off
+    sudo ./pkctl restart-shell         # som Starta om skalet: ok startar om skalet
 
 Svaret skrivs på stdout och börjar med `ok` (status 0) eller `fel` (status 1); status 2 om skalet
 inte gick att nå. Skärmdumpen är det skalet komponerat (det som visas eller visas i nästa

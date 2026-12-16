@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "applist.h"
+#include "appwatch.h"
 #include "display.h"
 #include "font.h"
 #include "icon.h"
@@ -1129,9 +1130,87 @@ static void test_applist(void)
 	CHECK(!strcmp(l.a[0].name, "Terminal") && !strcmp(l.a[0].cmd, "foot"));
 }
 
+/* Bevakningen: skrivning, rename och borttagning av den bevakade filen märks, annat i katalogen
+ * inte; omläsningen väntar PK_APPWATCH_DEBOUNCE_MS efter den senaste ändringen. */
+static void write_file(const char *path, const char *text)
+{
+	FILE *f = fopen(path, "w");
+	if (f) {
+		fputs(text, f);
+		fclose(f);
+	}
+}
+
+static void test_appwatch(void)
+{
+	char dir[256], conf[300], other[300], tmp[300], missing[300];
+	snprintf(dir, sizeof(dir), "%s/pk-appwatch-XXXXXX", tmpdir());
+	if (!mkdtemp(dir)) {
+		CHECK(!"mkdtemp");
+		return;
+	}
+	snprintf(conf, sizeof(conf), "%s/apps.conf", dir);
+	snprintf(other, sizeof(other), "%s/annat.conf", dir);
+	snprintf(tmp, sizeof(tmp), "%s/apps.conf.ny", dir);
+	snprintf(missing, sizeof(missing), "%s/finns-inte/apps.conf", dir);
+	const uint64_t D = PK_APPWATCH_DEBOUNCE_MS * 1000ULL, t = 5000000;
+	struct pk_appwatch w;
+	CHECK(pk_appwatch_init(&w, NULL) >= 0);
+	CHECK_EQ(pk_appwatch_add(&w, conf), 0);
+	CHECK_EQ(pk_appwatch_add(&w, missing), -1);
+	CHECK_EQ(pk_appwatch_add(&w, "relativ"), -1);
+	CHECK_EQ(pk_appwatch_read(&w, t), 0);
+	CHECK_EQ(pk_appwatch_deadline(&w), 0);
+	CHECK(!pk_appwatch_due(&w, t + 10 * D));
+
+	/* En annan fil i katalogen: inget. */
+	write_file(other, "x");
+	CHECK_EQ(pk_appwatch_read(&w, t), 0);
+	CHECK_EQ(pk_appwatch_deadline(&w), 0);
+
+	/* Skriven: omläsning 300 ms efter. En ny skrivning innan dess flyttar fram tiden. */
+	write_file(conf, "A|a\n");
+	CHECK_EQ(pk_appwatch_read(&w, t), 1);
+	CHECK_EQ(pk_appwatch_deadline(&w), t + D);
+	write_file(conf, "A|a\nB|b\n");
+	CHECK_EQ(pk_appwatch_read(&w, t + D / 2), 1);
+	CHECK_EQ(pk_appwatch_deadline(&w), t + D / 2 + D);
+	CHECK(!pk_appwatch_due(&w, t + D));
+	CHECK(pk_appwatch_due(&w, t + D / 2 + D));
+	CHECK(!pk_appwatch_due(&w, t + 3 * D)); /* en gång */
+	CHECK_EQ(pk_appwatch_deadline(&w), 0);
+
+	/* Utbytt med rename (som editorer och install gör), och borttagen. */
+	write_file(tmp, "C|c\n");
+	CHECK_EQ(pk_appwatch_read(&w, t), 0); /* apps.conf.ny är inte apps.conf */
+	CHECK_EQ(rename(tmp, conf), 0);
+	CHECK_EQ(pk_appwatch_read(&w, t), 1);
+	CHECK(pk_appwatch_due(&w, t + D));
+	CHECK_EQ(unlink(conf), 0);
+	CHECK_EQ(pk_appwatch_read(&w, t), 1);
+	CHECK(pk_appwatch_due(&w, t + D));
+
+	/* Ändrad men aldrig stängd: väntar på IN_CLOSE_WRITE. */
+	FILE *f = fopen(conf, "w");
+	CHECK_EQ(pk_appwatch_read(&w, t), 0);
+	if (f) {
+		fputs("D|d\n", f);
+		fflush(f);
+		CHECK_EQ(pk_appwatch_read(&w, t), 0);
+		fclose(f);
+	}
+	CHECK_EQ(pk_appwatch_read(&w, t), 1);
+	pk_appwatch_finish(&w);
+	CHECK_EQ(w.fd, -1);
+	unlink(conf);
+	unlink(other);
+	rmdir(dir);
+}
+
 int main(void)
 {
 	test_applist();
+	test_appwatch();
 	test_icon_find();
 	test_icon_load();
 	test_home_icons();

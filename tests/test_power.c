@@ -111,6 +111,7 @@ static struct {
 	/* Falsk exec: det senaste kommandot, och vad den svarar. */
 	char cmd[64];
 	int execs, exec_status;
+	int quits, quit_status; /* falsk quit: Starta om skalet */
 } S;
 
 static void on_flip(void *data, uint64_t t_us)
@@ -126,6 +127,13 @@ static int fake_exec(void *data, char *const argv[])
 	S.execs++;
 	snprintf(S.cmd, sizeof(S.cmd), "%s %s", argv[0], argv[1] ? argv[1] : "");
 	return S.exec_status;
+}
+
+static void fake_quit(void *data, int status)
+{
+	(void)data;
+	S.quits++;
+	S.quit_status = status;
 }
 
 static FILE *logf;
@@ -147,6 +155,7 @@ static int rig_open(void)
 	logf = fopen("/dev/null", "w");
 	CHECK_EQ(pk_power_init(&S.power, &S.ui, S.disp, S.wl, &S.app, logf), 0);
 	S.power.exec = fake_exec;
+	S.power.quit = fake_quit;
 	return 0;
 }
 
@@ -306,7 +315,8 @@ static void test_menu_layout(void)
 		for (int j = 0; j < i; j++)
 			CHECK(pk_rect_empty(pk_rect_intersect(b, p->btn[j])));
 	}
-	/* Ordningen uppifrån: Starta om, Stäng av, Avbryt. */
+	/* Ordningen uppifrån: Starta om skalet, Starta om, Stäng av, Avbryt. */
+	CHECK(p->btn[PK_POWER_SHELL].y < p->btn[PK_POWER_REBOOT].y);
 	CHECK(p->btn[PK_POWER_REBOOT].y < p->btn[PK_POWER_POWEROFF].y);
 	CHECK(p->btn[PK_POWER_POWEROFF].y < p->btn[PK_POWER_CANCEL].y);
 
@@ -456,6 +466,67 @@ static void test_close_apps(void)
 	rig_close();
 }
 
+/* Starta om skalet: apparna stängs som vid omstart, sedan quit med PK_POWER_RESTART_STATUS och inget
+ * kommando. Utan quit: menyn stängs och skalet går vidare. */
+static void test_restart_shell(void)
+{
+	if (rig_open())
+		return;
+	uint64_t t = 1000 * MS;
+	int x, y;
+	pk_power_action(&S.power, PK_POWER_LONG, t);
+	btn_center(PK_POWER_SHELL, &x, &y);
+	tap(x, y, t + 100 * MS);
+	CHECK_EQ(S.power.chosen, PK_POWER_SHELL);
+	CHECK_EQ(S.quits, 0);
+	frame(t + 200 * MS);
+	CHECK_EQ(S.quits, 1);
+	CHECK_EQ(S.quit_status, PK_POWER_RESTART_STATUS);
+	CHECK_EQ(S.execs, 0);
+	CHECK_EQ(pk_power_deadline(&S.power), 0);
+	frame(t + 300 * MS);
+	CHECK_EQ(S.quits, 1); /* en gång */
+	CHECK_EQ(pk_power_restart_shell(&S.power, t + 400 * MS), -1);
+	rig_close();
+
+	/* Utan quit (inget main): menyn stängs, skalet går vidare. */
+	if (rig_open())
+		return;
+	S.power.quit = NULL;
+	pk_power_action(&S.power, PK_POWER_LONG, t);
+	tap(x, y, t + 100 * MS);
+	frame(t + 200 * MS);
+	CHECK(!S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+	CHECK_EQ(S.execs, 0);
+	rig_close();
+
+	/* pk_power_restart_shell (pkctl) med skärmen av: tänds, menyn visar vad som händer. En app som
+	 * kör får close först; quit väntar på den. */
+	if (rig_open())
+		return;
+	struct pk_app_entry *e = &S.app.e[0];
+	e->pid = fake_app(false);
+	usleep(20000);
+	pk_power_action(&S.power, PK_POWER_SHORT, t);
+	frame(t + 10 * MS);
+	CHECK(!pk_power_screen_on(&S.power));
+	CHECK_EQ(pk_power_restart_shell(&S.power, t + 100 * MS), 0);
+	CHECK(pk_power_screen_on(&S.power));
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, PK_POWER_SHELL);
+	frame(t + 200 * MS);
+	CHECK_EQ(S.quits, 0);
+	for (int i = 0; i < 100 && e->pid; i++) {
+		usleep(10000);
+		pk_app_reap(&S.app);
+	}
+	CHECK_EQ(e->pid, 0);
+	frame(t + 300 * MS);
+	CHECK_EQ(S.quits, 1);
+	rig_close();
+}
+
 /* Riktig exec (inte systemctl): status och utdata till loggen. Grab på något som inte är en
  * evdev-enhet: en rad i loggen, fd:n stängd. */
 static void test_exec_grab(void)
@@ -488,6 +559,7 @@ int main(void)
 	test_menu_layout();
 	test_menu_choice();
 	test_close_apps();
+	test_restart_shell();
 	test_exec_grab();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);

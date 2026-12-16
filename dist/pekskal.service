@@ -2,6 +2,8 @@
 # Installera: den här filen i /etc/systemd/system/, sedan
 #   systemctl daemon-reload && systemctl disable lightdm && systemctl enable pekskal
 # Dör skalet startas det om; dör det för ofta tar LightDM (Lomiri) över som reserv.
+# Starta om skalet (strömmenyn, pkctl restart-shell) avslutar med status 75: ren, och räknas inte
+# mot StartLimit (ExecStopPost nollställer räknaren).
 [Unit]
 Description=pekskal (pekskalet)
 After=systemd-user-sessions.service plymouth-quit-wait.service sound.target
@@ -20,6 +22,10 @@ StandardOutput=append:/var/log/pekskal.out
 StandardError=append:/var/log/pekskal.out
 Restart=always
 RestartSec=2
+# 75 = Starta om skalet: inget fel (ingen OnFailure), och reset-failed nollställer StartLimit-räknaren
+# så att omstarter på begäran inte för skalet närmare LightDM. $$ = skalets egen $.
+SuccessExitStatus=75
+ExecStopPost=-/bin/sh -c '[ "$$EXIT_STATUS" = 75 ] && exec systemctl reset-failed %n; exit 0'
 # Utan direct triggas OnFailure (LightDM) vid varje enskilt fel, och LightDM tar då skärmen.
 RestartMode=direct
 

@@ -24,6 +24,7 @@
 #include <wayland-server-core.h>
 
 #include "applist.h"
+#include "appwatch.h"
 #include "display_priv.h"
 #include "loop.h"
 #include "prio.h"
@@ -2446,6 +2447,150 @@ static void test_orphan_process(void)
 	unlink(rep);
 }
 
+/*
+ * Applistan ändras medan skalet kör, i en egen katalog med bevakningen som i main: nya appar får
+ * rutor, en borttagen app som kör står kvar som okänd tills den stängts, ändrade flaggor och
+ * kommandon gäller (kommandot vid nästa start), och en oförändrad lista ritar inget. '+' efter
+ * en app i reload_write: färg och kommando 112233, landscape och ljud.
+ */
+static char reload_conf[200], reload_cwd[256], reload_rep[3][160];
+
+static void reload_write(const char *apps)
+{
+	char text[2048] = "";
+	for (const char *p = apps; *p; p++) {
+		int i = *p == 'R' ? 0 : *p == 'G' ? 1 : 2;
+		const char *name[] = { "Röd", "Grön", "Blå" }, *col[] = { "ff0000", "00ff00", "0000ff" };
+		const char *extra = p[1] == '+' ? "|#112233|landscape|ljud" : "";
+		snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s|exec %s/launch_client -c %s %s%s%s\n",
+			 name[i], reload_cwd, p[1] == '+' ? "112233" : col[i], reload_rep[i], p[1] == '+' ? " " : "", extra);
+		if (p[1] == '+')
+			p++;
+	}
+	FILE *f = fopen(reload_conf, "w");
+	if (f) {
+		fputs(text, f);
+		fclose(f);
+	}
+}
+
+/* Som main: ändringen märks, väntar ut debounce och läses om. */
+static void reload(struct pk_appwatch *w)
+{
+	uint64_t t = pk_now_us();
+	CHECK_EQ(pk_appwatch_read(w, t), 1);
+	CHECK(!pk_appwatch_due(w, t));
+	CHECK(pk_appwatch_due(w, t + PK_APPWATCH_DEBOUNCE_MS * 1000ULL));
+	struct pk_applist l = { .n = 0 };
+	CHECK(pk_applist_load(&l, reload_conf, stderr) >= 0);
+	pk_app_update_apps(&S.app, &l);
+}
+
+static void test_apps_reload(void)
+{
+	if (app_rig_open())
+		return;
+	if (!getcwd(reload_cwd, sizeof(reload_cwd)))
+		strcpy(reload_cwd, ".");
+	char dir[100];
+	snprintf(dir, sizeof(dir), "%s/conf", rundir);
+	CHECK_EQ(mkdir(dir, 0700), 0);
+	snprintf(reload_conf, sizeof(reload_conf), "%s/apps.conf", dir);
+	for (int i = 0; i < 3; i++)
+		snprintf(reload_rep[i], sizeof(reload_rep[i]), "%s/reload%d.txt", rundir, i);
+	reload_write("RG");
+	struct pk_appwatch w;
+	CHECK(pk_appwatch_init(&w, stderr) >= 0);
+	CHECK_EQ(pk_appwatch_add(&w, reload_conf), 0);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_load(&l, reload_conf, stderr), 2);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	struct pk_home *h = &S.ui.home;
+	struct pk_rect line = h->line, area = pk_ui_app_area(&S.ui);
+
+	/* Grön startas och lämnas dold. */
+	tap_tile(1);
+	pid_t green = S.app.e[1].pid;
+	CHECK(green > 0);
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	tap_at(area.x + 10, line.y + 5);
+	CHECK_EQ(S.app.cur, -1);
+
+	/* Grön bort, Blå först: Grön står kvar på sin ruta som okänd, Blå och Röd på de lediga. */
+	reload_write("BR");
+	reload(&w);
+	CHECK(S.app.e[1].used && S.app.e[1].unknown && !S.app.e[1].cmd[0]);
+	CHECK_EQ(S.app.e[1].pid, green);
+	CHECK(h->tile[1].used && h->tile[1].running && !strcmp(h->tile[1].name, "Grön"));
+	CHECK(!strcmp(S.app.e[0].name, "Blå") && !strcmp(h->tile[0].name, "Blå"));
+	CHECK(!strcmp(S.app.e[2].name, "Röd") && !strcmp(h->tile[2].name, "Röd"));
+	CHECK(!h->tile[3].used && !S.app.e[3].used);
+	/* Den går fortfarande att visa. */
+	tap_tile(1);
+	CHECK_EQ(S.app.cur, 1);
+	tap_at(area.x + 10, line.y + 5);
+
+	/* Flaggor ändras på Blå (som inte kör): färg, landscape, ljud. */
+	reload_write("B+R");
+	reload(&w);
+	CHECK_EQ(S.app.e[0].color, 0x112233);
+	CHECK_EQ(h->tile[0].color, 0x112233);
+	CHECK(S.app.e[0].landscape && S.app.e[0].audio);
+	CHECK(S.app.e[1].unknown && S.app.e[1].pid == green);
+
+	/* Samma lista igen: inget ritas om. */
+	pump(NULL, NULL);
+	CHECK(!pk_comp_has_damage(&S.comp));
+	reload_write("B+R");
+	reload(&w);
+	CHECK(!pk_comp_has_damage(&S.comp));
+
+	/* Grön stängs: rutan försvinner när den gått, och nästa omläsning lägger ut listan tätt. */
+	S.app.close_ms = 200;
+	S.app.term_ms = 200;
+	pk_app_close(&S.app, 1);
+	RUN_UNTIL(!S.app.e[1].used, 2000);
+	CHECK(!S.app.e[1].used && !h->tile[1].used);
+	reload_write("B+R");
+	reload(&w);
+	CHECK(!strcmp(S.app.e[1].name, "Röd") && !h->tile[2].used);
+
+	/* Röd kör och får nytt kommando och färg: står kvar (samma process), kommandot vid nästa start. */
+	tap_tile(1);
+	pid_t red = S.app.e[1].pid;
+	CHECK(red > 0);
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	tap_at(area.x + 10, line.y + 5);
+	reload_write("BR+");
+	reload(&w);
+	CHECK_EQ(S.app.e[1].pid, red);
+	CHECK(!S.app.e[1].unknown);
+	CHECK(strstr(S.app.e[1].cmd, "|") == NULL && strstr(S.app.e[1].cmd, "-c 112233"));
+	CHECK_EQ(h->tile[1].color, 0x112233);
+	CHECK(h->tile[1].running);
+	/* Grön tillbaka medan Röd kör: Röd på sin ruta, Grön på första lediga efter Blå. */
+	reload_write("BGR");
+	reload(&w);
+	CHECK(!strcmp(S.app.e[1].name, "Röd") && S.app.e[1].pid == red);
+	CHECK(!strcmp(S.app.e[2].name, "Grön"));
+	pk_app_close(&S.app, 1);
+	RUN_UNTIL(!S.app.e[1].pid, 2000);
+	CHECK_EQ(S.app.e[1].pid, 0);
+	CHECK(S.app.e[1].used && h->tile[1].used); /* i listan: rutan står kvar */
+
+	kill(-green, SIGKILL);
+	kill(-red, SIGKILL);
+	while (waitpid(-1, NULL, WNOHANG) > 0)
+		;
+	pk_appwatch_finish(&w);
+	app_rig_close();
+	unlink(reload_conf);
+	rmdir(dir);
+	for (int i = 0; i < 3; i++)
+		unlink(reload_rep[i]);
+}
+
 int main(void)
 {
 	snprintf(rundir, sizeof(rundir), "/tmp/pekskal-test-XXXXXX");
@@ -2490,6 +2635,7 @@ int main(void)
 	test_apps_switch();
 	test_unknown_full();
 	test_orphan_process();
+	test_apps_reload();
 	test_listen_default();
 	rmdir(rundir);
 

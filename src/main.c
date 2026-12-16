@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
+#include <limits.h>
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
@@ -20,6 +21,7 @@
 #include <xf86drm.h>
 
 #include "applist.h"
+#include "appwatch.h"
 #include "ctl.h"
 #include "display.h"
 #include "logbuf.h"
@@ -68,6 +70,9 @@ struct shell {
 	uint64_t last_input; /* senaste tryck eller knapp: loggen väntar 200 ms efter den */
 	uint64_t flush_max;  /* längsta loggskrivning sedan mätraden; räknas inte i loopens varv */
 	struct pk_ctl ctl;   /* kontrollsocketen (pkctl) */
+	int exit_status;     /* Starta om skalet: PK_POWER_RESTART_STATUS, annars 0 */
+	struct pk_appwatch aw; /* applistornas filer; fd -1 = läses bara vid start */
+	const char *apps, *app_cmd, *app_user; /* --apps, --app, --app-user: som vid start */
 };
 
 #define LOOP_STATS 100
@@ -83,6 +88,14 @@ static void on_touch(void *data, const struct pk_touch_event *ev)
 }
 
 /* Kontrollsocketens tryck: samma väg som pekskärmen, och loggen väntar som efter ett riktigt. */
+/* Starta om skalet: loopen slutar, städningen återställer CRTC, och main avslutar med status. */
+static void on_power_quit(void *data, int status)
+{
+	struct shell *s = data;
+	s->exit_status = status;
+	s->loop.quit = true;
+}
+
 static void on_ctl_touch(void *data, const struct pk_touch_event *ev)
 {
 	struct shell *s = data;
@@ -178,6 +191,36 @@ static void flush_log(struct shell *s, struct pk_logbuf *b, bool idle)
 		s->loop.wake_ms = (int)(wait / 1000 + 1);
 }
 
+static void load_apps(struct pk_applist *l, const char *apps, const char *app_cmd, const char *app_user);
+
+/* En applista har ändrats och ändringarna har lagt sig: läs om, annars väck loopen i tid. */
+static void reload_apps(struct shell *s)
+{
+	uint64_t now = pk_now_us(), due = pk_appwatch_deadline(&s->aw);
+	if (pk_appwatch_due(&s->aw, now)) {
+		static struct pk_applist l;
+		fprintf(stderr, "pekskal: applistan har ändrats, läses om\n");
+		load_apps(&l, s->apps, s->app_cmd, s->app_user);
+		pk_app_update_apps(&s->app, &l);
+	} else if (due) {
+		int ms = (int)((due - now) / 1000 + 1);
+		if (s->loop.wake_ms < 0 || ms < s->loop.wake_ms)
+			s->loop.wake_ms = ms;
+	}
+}
+
+static void on_appwatch(void *data, int fd, short revents)
+{
+	(void)fd;
+	(void)revents;
+	struct shell *s = data;
+	if (pk_appwatch_read(&s->aw, pk_now_us()) < 0) {
+		fprintf(stderr, "pekskal: bevakningen av applistan slutade fungera\n");
+		pk_loop_remove(&s->loop, s->aw.fd);
+		pk_appwatch_finish(&s->aw);
+	}
+}
+
 /*
  * Skadat och ingen flip på väg: måla i repaint-fönstret före nästa vblank (timern), så att det
  * som kommer under tiden, t.ex. klientens commit efter ett tryck, följer med i samma flip.
@@ -209,6 +252,7 @@ static void prepare(void *data)
 				s->loop.quit = true;
 		}
 	}
+	reload_apps(s);
 	pk_app_reap(&s->app); /* även utan signalfd: ett dött barn väcker loopen via sin socket */
 	pk_wl_flush(s->wl);
 	bool idle = (!on || !pk_comp_has_damage(&s->comp)) && !pk_display_flip_pending(s->disp) && !s->timer_armed;
@@ -378,6 +422,16 @@ static void usage(void)
 			"                [--power DEV (\"\" = rör inte strömknappen)]\n");
 }
 
+/* Appanvändarens lista: som root i dess hem, annars i vårt eget. false om sökvägen inte finns. */
+static bool user_apps_path(const char *app_user, char *path, size_t size)
+{
+	const char *home = geteuid() == 0 ? NULL : getenv("HOME");
+	struct passwd *pw = geteuid() == 0 ? getpwnam(app_user) : NULL;
+	if (pw)
+		home = pw->pw_dir;
+	return home && snprintf(path, size, "%s/%s", home, PK_APPLIST_USER) < (int)size;
+}
+
 /*
  * Applistan: --apps FIL vinner, sedan --app (en rad), annars /etc/pekskal/apps.conf följd av
  * appanvändarens ~/.config/pekskal/apps.conf. Ingen lista alls: 'Terminal|foot'.
@@ -396,19 +450,38 @@ static void load_apps(struct pk_applist *l, const char *apps, const char *app_cm
 		return;
 	} else {
 		int found = pk_applist_load(l, PK_APPLIST_SYSTEM, stderr) >= 0;
-		/* Som root är det appanvändarens hem; annars vårt eget. */
-		const char *home = geteuid() == 0 ? NULL : getenv("HOME");
-		struct passwd *pw = geteuid() == 0 ? getpwnam(app_user) : NULL;
-		if (pw)
-			home = pw->pw_dir;
 		char path[512];
-		if (home && snprintf(path, sizeof(path), "%s/%s", home, PK_APPLIST_USER) < (int)sizeof(path))
+		if (user_apps_path(app_user, path, sizeof(path)))
 			found |= pk_applist_load(l, path, stderr) >= 0;
 		if (found)
 			return;
 	}
 	fprintf(stderr, "pekskal: ingen applista, en ruta Terminal|foot\n");
 	pk_applist_default(l);
+}
+
+/* Bevaka filerna som load_apps läser (inte --app); ändras de läses listan om. */
+static void watch_apps(struct shell *s)
+{
+	s->aw.fd = -1;
+	if (s->app_cmd && !s->apps)
+		return;
+	if (pk_appwatch_init(&s->aw, stderr) < 0)
+		return;
+	char path[PATH_MAX];
+	if (s->apps) {
+		if (s->apps[0] == '/' || !realpath(s->apps, path))
+			snprintf(path, sizeof(path), "%s", s->apps);
+		pk_appwatch_add(&s->aw, path);
+	} else {
+		pk_appwatch_add(&s->aw, PK_APPLIST_SYSTEM);
+		if (user_apps_path(s->app_user, path, sizeof(path)))
+			pk_appwatch_add(&s->aw, path);
+	}
+	if (!s->aw.n)
+		pk_appwatch_finish(&s->aw);
+	else
+		pk_loop_add(&s->loop, s->aw.fd, on_appwatch, s);
 }
 
 int main(int argc, char **argv)
@@ -496,6 +569,7 @@ int main(int argc, char **argv)
 	s.tfd = -1;
 	s.vfd = s.keys_fd = s.jack_fd = s.power_fd = -1;
 	s.vol.mx.fd = -1;
+	s.aw.fd = -1;
 	s.verbose = verbose;
 	int logfd = -1;
 	if (logpath && (logfd = open(logpath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)) < 0) {
@@ -591,12 +665,17 @@ int main(int argc, char **argv)
 	open_volume(&s, card_id, keys, jack, verbose);
 	if (pk_power_init(&s.power, &s.ui, s.disp, s.wl, &s.app, stderr))
 		goto out;
+	s.power.quit = on_power_quit;
+	s.power.quit_data = &s;
 	/* Strömknappen tas ifrån logind; inte pekskärmen eller volymknapparna om de också har KEY_POWER. */
 	if (!power || *power) {
 		int skip[] = { s.touch.fd, s.keys_fd };
 		s.power_fd = pk_power_open_input(power, skip, 2, stderr);
 	}
 	static struct pk_applist apps_list;
+	s.apps = apps;
+	s.app_cmd = app_cmd;
+	s.app_user = app_user;
 	load_apps(&apps_list, apps, app_cmd, app_user);
 	if (pk_app_set_apps(&s.app, &apps_list, app_user))
 		fprintf(stderr, "pekskal: app-rutorna startar inga appar\n");
@@ -621,6 +700,7 @@ int main(int argc, char **argv)
 		pk_loop_add(&s.loop, s.jack_fd, on_vol_input, &s);
 	if (s.power_fd >= 0)
 		pk_loop_add(&s.loop, s.power_fd, on_power_input, &s);
+	watch_apps(&s);
 	/* Utan kontrollsocket går skalet som vanligt. */
 	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {
 		s.ctl.power = &s.power;
@@ -629,10 +709,11 @@ int main(int argc, char **argv)
 		else
 			fprintf(stderr, "pekskal: kontrollsocket %s\n", ctl);
 	}
-	ret = pk_loop_run(&s.loop) ? 1 : 0;
+	ret = pk_loop_run(&s.loop) ? 1 : s.exit_status;
 
 out:
 	pk_ctl_finish(&s.ctl);
+	pk_appwatch_finish(&s.aw);
 	pk_volume_finish(&s.vol);
 	if (s.keys_fd >= 0)
 		close(s.keys_fd);
