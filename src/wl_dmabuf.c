@@ -346,18 +346,22 @@ static void send_feedback(struct wl_client *c, struct wl_resource *r, uint32_t i
 		return;
 	}
 	wl_resource_set_implementation(fb, &feedback_impl, NULL, NULL);
-	zwp_linux_dmabuf_feedback_v1_send_format_table(fb, ctx->table_fd, ctx->table_len);
 	struct wl_array dev, idx;
 	wl_array_init(&dev);
 	wl_array_init(&idx);
 	dev_t *d = wl_array_add(&dev, sizeof(*d));
-	if (d)
-		*d = ctx->dev;
-	for (int i = 0; i < NFORMATS; i++) {
-		uint16_t *x = wl_array_add(&idx, sizeof(*x));
-		if (x)
-			*x = i;
+	uint16_t *x = wl_array_add(&idx, NFORMATS * sizeof(*x));
+	if (!d || !x) {
+		/* Halva feedback (tomma arrayer) vore värre än ingen: klienten får no_memory. */
+		wl_array_release(&dev);
+		wl_array_release(&idx);
+		wl_client_post_no_memory(c);
+		return;
 	}
+	*d = ctx->dev;
+	for (int i = 0; i < NFORMATS; i++)
+		x[i] = i;
+	zwp_linux_dmabuf_feedback_v1_send_format_table(fb, ctx->table_fd, ctx->table_len);
 	zwp_linux_dmabuf_feedback_v1_send_main_device(fb, &dev);
 	zwp_linux_dmabuf_feedback_v1_send_tranche_target_device(fb, &dev);
 	zwp_linux_dmabuf_feedback_v1_send_tranche_flags(fb, 0);
