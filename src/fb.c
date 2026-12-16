@@ -53,6 +53,25 @@ void pk_fb_blit(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, stru
 		       (size_t)sr.w * sizeof(uint32_t));
 }
 
+/* I rutor om ROT_TILE x ROT_TILE: källan läses kolumnvis, och en ruta ryms i cachen. */
+#define ROT_TILE 32
+
+void pk_fb_blit_rot(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, struct pk_rect sr)
+{
+	/* Källans (sx, sy) → dst (dx + sr.y + sr.h - 1 - sy, dy + sx - sr.x). */
+	for (int ty = 0; ty < sr.w; ty += ROT_TILE) {
+		for (int tx = 0; tx < sr.h; tx += ROT_TILE) {
+			int ey = imin(ty + ROT_TILE, sr.w), ex = imin(tx + ROT_TILE, sr.h);
+			for (int y = ty; y < ey; y++) {
+				uint32_t *d = pk_fb_at(dst, dx, dy + y);
+				const uint32_t *s = pk_fb_at(src, sr.x + y, sr.y + sr.h - 1);
+				for (int x = tx; x < ex; x++)
+					d[x] = s[-(long)x * src->stride];
+			}
+		}
+	}
+}
+
 int pk_fb_write_ppm(const struct pk_fb *fb, const char *path)
 {
 	FILE *f = fopen(path, "wb");

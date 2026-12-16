@@ -66,11 +66,19 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 		return "för långt kommando";
 	if (!d.cmd[0])
 		return "tomt kommando";
-	if (bar2) {
-		char col[16];
-		if (!copy_trimmed(col, sizeof(col), bar2 + 1, e) || !parse_color(col, &d.color))
-			return "färgen ska vara #rrggbb";
-		d.has_color = true;
+	/* Resten: fält med '|' emellan, en färg och/eller 'landscape', i valfri ordning. */
+	for (const char *f = bar2; f;) {
+		const char *next = memchr(f + 1, '|', e - f - 1);
+		char opt[16];
+		if (!copy_trimmed(opt, sizeof(opt), f + 1, next ? next : e))
+			return "fälten efter kommandot ska vara #rrggbb eller landscape";
+		if (!strcmp(opt, "landscape"))
+			d.landscape = true;
+		else if (parse_color(opt, &d.color))
+			d.has_color = true;
+		else
+			return "fälten efter kommandot ska vara #rrggbb eller landscape";
+		f = next;
 	}
 	if (!add(l, &d))
 		return "listan är full";

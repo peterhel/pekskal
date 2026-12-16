@@ -645,10 +645,16 @@ static void test_applist(void)
 			   "Färg|x|blå\n"
 			   "Färg2|x|#12345\n"
 			   "Kort|a|b|#123456\n"
-			   "Sist|sist";
-	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 3);
+			   "Sist|sist\n"
+			   "Spel|spel|landscape\n"
+			   "Spel2|spel2| #00ff00 | landscape\n"
+			   "Spel3|spel3|liggande";
+	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 5);
 	fclose(err);
-	CHECK_EQ(l.n, 3);
+	CHECK_EQ(l.n, 5);
+	CHECK(l.a[3].landscape && !l.a[3].has_color && !strcmp(l.a[3].cmd, "spel"));
+	CHECK(l.a[4].landscape && l.a[4].has_color && l.a[4].color == 0x00ff00);
+	CHECK(!l.a[0].landscape && !l.a[1].landscape);
 	CHECK(!strcmp(l.a[0].name, "Terminal") && !strcmp(l.a[0].cmd, "foot") && !l.a[0].has_color);
 	CHECK(!strcmp(l.a[1].name, "Webb") && !strcmp(l.a[1].cmd, "epiphany --new-window"));
 	CHECK(l.a[1].has_color);
@@ -657,20 +663,21 @@ static void test_applist(void)
 	int lines = 0;
 	for (size_t i = 0; i < errlen; i++)
 		lines += errbuf[i] == '\n';
-	CHECK_EQ(lines, 6);
+	CHECK_EQ(lines, 7);
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: färgen"));
-	CHECK(strstr(errbuf, "test.conf:9: färgen"));
-	CHECK(strstr(errbuf, "test.conf:10: färgen"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb eller landscape"));
+	CHECK(strstr(errbuf, "test.conf:9: fälten"));
+	CHECK(strstr(errbuf, "test.conf:10: fälten"));
+	CHECK(strstr(errbuf, "test.conf:14: fälten"));
 	free(errbuf);
 
 	/* Användarens fil efter systemets: samma namn ersätts på sin plats, nya sist. */
 	CHECK_EQ(pk_applist_parse(&l, "Webb|firefox\nNy|ny|#ffffff\n", "user.conf", NULL), 2);
-	CHECK_EQ(l.n, 4);
+	CHECK_EQ(l.n, 6);
 	CHECK(!strcmp(l.a[1].name, "Webb") && !strcmp(l.a[1].cmd, "firefox") && !l.a[1].has_color);
-	CHECK(!strcmp(l.a[3].name, "Ny"));
+	CHECK(!strcmp(l.a[5].name, "Ny"));
 
 	/* För långa fält, och en full lista. */
 	char longline[400];

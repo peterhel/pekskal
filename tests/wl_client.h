@@ -15,12 +15,15 @@
 /* tc_connect_fd_flags */
 #define TC_NO_TOUCH 1 /* be inte om wl_touch */
 #define TC_DMABUF_V3 2 /* bind zwp_linux_dmabuf_v1 version 3 (annars 4) */
+#define TC_POINTER 4   /* be om wl_pointer; dess händelser hamnar i touch[] som TC_P_* */
 
-enum { TC_DOWN, TC_MOTION, TC_UP, TC_FRAME, TC_CANCEL };
+/* TC_P_BUTTON: id = 1 nedtryckt, 0 släppt (bara BTN_LEFT räknas, andra knappar blir id -1). */
+enum { TC_DOWN, TC_MOTION, TC_UP, TC_FRAME, TC_CANCEL, TC_P_ENTER, TC_P_LEAVE, TC_P_MOTION, TC_P_BUTTON, TC_P_FRAME };
 
 /* Det klienten har sett. */
 struct tc_state {
 	bool globals; /* compositor, shm, wm_base, seat, output bundna */
+	uint32_t seat_caps;
 	bool subcompositor, data_device_manager, decoration_manager; /* foot kräver de två första */
 	int deco_mode; /* senaste zxdg_toplevel_decoration_v1.configure, 0 = ingen */
 	int configures;

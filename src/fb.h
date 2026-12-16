@@ -34,6 +34,11 @@ bool pk_rect_contains(struct pk_rect outer, struct pk_rect inner);
 void pk_fb_fill(struct pk_fb *fb, struct pk_rect r, uint32_t color);
 /* Kopiera src-rektangeln sr till dst med övre vänstra hörnet i (dx, dy). Ingen klippning. */
 void pk_fb_blit(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, struct pk_rect sr);
+/*
+ * Kopiera src-rektangeln sr vridd 90° medurs till dst: (sr.x, sr.y) hamnar i dst-rektangelns
+ * övre högra hörn (dx + sr.h - 1, dy), och dst-rektangeln är sr.h x sr.w. Ingen klippning.
+ */
+void pk_fb_blit_rot(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, struct pk_rect sr);
 /* Skriv bufferten som binär PPM (P6). 0 vid lyckat, -1 annars. */
 int pk_fb_write_ppm(const struct pk_fb *fb, const char *path);
 

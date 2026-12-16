@@ -154,6 +154,77 @@ static void test_surface_lock(void)
 	CHECK_EQ(locked_kb(), before); /* free = munmap, låset går med */
 }
 
+/* Vriden kopia mot en pixel-för-pixel-referens, med storlekar över och under rutstorleken. */
+static void test_blit_rot(void)
+{
+	enum { SW = 75, SH = 50 };
+	static uint32_t sp[SW * SH], dp[SH * SW];
+	struct pk_fb src = { sp, SW, SH, SW }, dst = { dp, SH, SW, SH };
+	for (int y = 0; y < SH; y++)
+		for (int x = 0; x < SW; x++)
+			sp[y * SW + x] = (uint32_t)(y << 12 | x);
+	struct pk_rect sr = { 3, 5, 70, 41 };
+	pk_fb_fill(&dst, (struct pk_rect){ 0, 0, SH, SW }, 0xffffffff);
+	pk_fb_blit_rot(&dst, 2, 1, &src, sr);
+	int bad = 0;
+	for (int y = 0; y < SW; y++) {
+		for (int x = 0; x < SH; x++) {
+			bool in = x >= 2 && x < 2 + sr.h && y >= 1 && y < 1 + sr.w;
+			/* dst (2 + sr.h - 1 - (sy - sr.y), 1 + sx - sr.x) */
+			uint32_t want = in ? (uint32_t)((sr.y + sr.h - 1 - (x - 2)) << 12 | (sr.x + y - 1)) : 0xffffffff;
+			bad += dp[y * SH + x] != want;
+		}
+	}
+	CHECK_EQ(bad, 0);
+}
+
+/* Liggande yta: bilden vrids medurs till skärmen, skada och pekpunkt följer med. */
+static void test_surface_rot(void)
+{
+	enum { W = 40, H = 60 };
+	struct pk_comp c;
+	pk_comp_init(&c, W, H);
+	CHECK_EQ(pk_surface_alloc_rot(&c, PK_SURF_APP, 4, 6, 16, 24, true), 0);
+	struct pk_fb *fb = pk_surface_fb(&c, PK_SURF_APP);
+	CHECK(fb->w == 24 && fb->h == 16 && c.surf[PK_SURF_APP].rot);
+	for (int y = 0; y < fb->h; y++)
+		for (int x = 0; x < fb->w; x++)
+			*pk_fb_at(fb, x, y) = (uint32_t)(y << 12 | x);
+	pk_surface_set_visible(&c, PK_SURF_APP, true);
+	static uint32_t sp[W * H];
+	struct pk_fb scr = { sp, W, H, W };
+	pk_comp_paint(&c, &scr);
+	int bad = 0;
+	for (int ly = 0; ly < 24; ly++)
+		for (int lx = 0; lx < 16; lx++)
+			bad += *pk_fb_at(&scr, 4 + lx, 6 + ly) != (uint32_t)((16 - 1 - lx) << 12 | ly);
+	CHECK_EQ(bad, 0);
+	/* Ytans övre vänstra hörn syns uppe till höger, nedre högra nere till vänster. */
+	CHECK_EQ(*pk_fb_at(&scr, 4 + 15, 6), 0);
+	CHECK_EQ(*pk_fb_at(&scr, 4, 6 + 23), 15 << 12 | 23);
+
+	int sx, sy;
+	pk_surface_from_screen(&c.surf[PK_SURF_APP], 4 + 15, 6, &sx, &sy);
+	CHECK(sx == 0 && sy == 0);
+	pk_surface_from_screen(&c.surf[PK_SURF_APP], 4 + 2, 6 + 10, &sx, &sy);
+	CHECK(sx == 10 && sy == 13);
+
+	/* Skada (x 5..7, y 1..2) i ytan blir (16 - 1 - 2 .. 16 - 1 - 1, 5..7) i rektangeln. */
+	c.prev.n = 0;
+	*pk_fb_at(fb, 5, 1) = 0xabcdef;
+	pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 5, 1, 3, 2 });
+	CHECK_EQ(c.cur.n, 1);
+	struct pk_rect d = c.cur.r[0];
+	CHECK(d.x == 4 + 13 && d.y == 6 + 5 && d.w == 2 && d.h == 3);
+	pk_comp_paint(&c, &scr);
+	CHECK_EQ(*pk_fb_at(&scr, 4 + 14, 6 + 5), 0xabcdef);
+	/* Utanför ytan klipps skadan i ytans (vridna) mått. */
+	pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 20, 10, 100, 100 });
+	d = c.cur.r[0];
+	CHECK(d.x == 4 && d.y == 6 + 20 && d.w == 6 && d.h == 4);
+	pk_comp_finish(&c);
+}
+
 static void test_composition(void)
 {
 	enum { W = 64, H = 96 };
@@ -997,6 +1068,8 @@ int main(void)
 	test_mm();
 	test_rects();
 	test_composition();
+	test_blit_rot();
+	test_surface_rot();
 	test_surface_lock();
 	test_evdev();
 	test_touch_flags();

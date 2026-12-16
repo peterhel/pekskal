@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <linux/input-event-codes.h>
 #include <wayland-server.h>
 
 #include "timelog.h"
@@ -35,6 +36,7 @@ struct cl {
 	struct surf *top;
 	struct wl_list toplevels; /* struct surf.link */
 	bool mapped;              /* senast rapporterat till map_cb */
+	bool landscape;           /* visas liggande (pk_wl_set_landscape) */
 	bool dying;               /* rivs: skicka inget, städa bara */
 };
 
@@ -76,11 +78,14 @@ struct pk_wl {
 	struct pk_comp *comp;
 	struct pk_display *disp;
 	int w_mm, h_mm;
+	/* Liggande appyta på skärmen (tom = inget liggande läge), och den stående medan den
+	 * liggande används. */
+	struct pk_rect land, port;
 	char socket[64];
 	struct wl_listener client_created;
 	struct wl_list clients; /* struct cl.link */
 	struct cl *shown;       /* den som ritas i appytan, NULL = ingen */
-	struct wl_list keyboards, touches; /* alla klienters */
+	struct wl_list keyboards, touches, pointers; /* alla klienters */
 	/* Frame-callbacks: next skickas vid nästa flip, later vid flippen därefter. */
 	struct wl_list frames_next, frames_later;
 	/* Blir det ingen flip skickas next ändå, högst en gång per FRAME_MS. */
@@ -93,6 +98,10 @@ struct pk_wl {
 	bool hidden_armed;
 	bool asleep; /* skärmen är av: alla callbacks som för dolda */
 	bool owned[PK_TOUCH_SLOTS]; /* fingret gick ned i den visade klienten */
+	/* Klient utan wl_touch men med wl_pointer: ett finger i taget blir vänster musknapp på
+	 * ptr_surf (NULL om ytan försvunnit under trycket). -1 = inget. */
+	int ptr_slot;
+	struct surf *ptr_surf;
 	int keymap_fd;
 	size_t keymap_len;
 	pk_wl_map_cb map_cb;
@@ -427,14 +436,49 @@ static void focus(struct pk_wl *wl, bool enter)
 	}
 }
 
-/* Storleken är alltid appytans; ACTIVATED bara för den visade klienten. */
+/* Appytan liggande om den visade klienten är det, annars stående. Bilden är tom efteråt. */
+static void fit_area(struct pk_wl *wl)
+{
+	struct pk_surface *app = &wl->comp->surf[PK_SURF_APP];
+	bool want = wl->shown && wl->shown->landscape && !pk_rect_empty(wl->land);
+	if (app->rot == want || !app->fb.px)
+		return;
+	if (!app->rot)
+		wl->port = app->rect;
+	struct pk_rect r = want ? wl->land : wl->port;
+	bool vis = app->visible;
+	if (pk_surface_alloc_rot(wl->comp, PK_SURF_APP, r.x, r.y, r.w, r.h, want)) {
+		fprintf(stderr, "pekskal: appytan kunde inte bli %s\n", want ? "liggande" : "stående");
+		return;
+	}
+	pk_surface_set_visible(wl->comp, PK_SURF_APP, vis);
+}
+
+/* Klientens storlek: appytans för den visade, annars den som dess läge (liggande/stående) ger. */
+static void cl_size(struct pk_wl *wl, const struct cl *cl, int *w, int *h)
+{
+	const struct pk_surface *app = &wl->comp->surf[PK_SURF_APP];
+	if (cl != wl->shown && cl->landscape && !pk_rect_empty(wl->land)) {
+		*w = wl->land.h;
+		*h = wl->land.w;
+	} else if (cl != wl->shown && app->rot) {
+		*w = wl->port.w;
+		*h = wl->port.h;
+	} else {
+		*w = app->fb.w;
+		*h = app->fb.h;
+	}
+}
+
+/* Storleken är appytans i klientens läge; ACTIVATED bara för den visade klienten. */
 static void send_configure(struct pk_wl *wl, struct surf *s)
 {
 	if (!s->top || !s->xdg)
 		return;
-	struct pk_fb *fb = pk_surface_fb(wl->comp, PK_SURF_APP);
+	int w, h;
+	cl_size(wl, s->cl, &w, &h);
 	if (wl_resource_get_version(s->top) >= XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION)
-		xdg_toplevel_send_configure_bounds(s->top, fb->w, fb->h);
+		xdg_toplevel_send_configure_bounds(s->top, w, h);
 	/* Maximerad: klienten ska ta exakt den här storleken och strunta i skuggor. */
 	struct wl_array states;
 	wl_array_init(&states);
@@ -445,7 +489,7 @@ static void send_configure(struct pk_wl *wl, struct surf *s)
 		if (active)
 			st[1] = XDG_TOPLEVEL_STATE_ACTIVATED;
 	}
-	xdg_toplevel_send_configure(s->top, fb->w, fb->h, &states);
+	xdg_toplevel_send_configure(s->top, w, h, &states);
 	wl_array_release(&states);
 	xdg_surface_send_configure(s->xdg, wl_display_next_serial(wl->dpy));
 }
@@ -477,8 +521,49 @@ static void update_mapped(struct cl *cl)
 		cl->wl->map_cb(cl->wl->map_data, cl->client, mapped);
 }
 
+/*
+ * Fingret som är pekaren: DOWN = enter och knapp ned, MOTION = motion, UP = knapp upp och leave.
+ * Enter och leave runt varje tryck: ingen pekare som svävar, inget fokus att hålla reda på.
+ */
+static void send_pointer(struct pk_wl *wl, enum pk_touch_type type, uint32_t t, wl_fixed_t x, wl_fixed_t y)
+{
+	struct surf *s = wl->ptr_surf;
+	struct wl_resource *r;
+	if (!s)
+		return;
+	wl_resource_for_each(r, &wl->pointers) {
+		if (!of_shown(wl, r) || dying(r))
+			continue;
+		bool frame = wl_resource_get_version(r) >= WL_POINTER_FRAME_SINCE_VERSION;
+		switch (type) {
+		case PK_TOUCH_DOWN:
+			wl_pointer_send_enter(r, wl_display_next_serial(wl->dpy), s->res, x, y);
+			if (frame)
+				wl_pointer_send_frame(r);
+			wl_pointer_send_button(r, wl_display_next_serial(wl->dpy), t, BTN_LEFT,
+					       WL_POINTER_BUTTON_STATE_PRESSED);
+			break;
+		case PK_TOUCH_MOTION: wl_pointer_send_motion(r, t, x, y); break;
+		case PK_TOUCH_UP:
+			wl_pointer_send_button(r, wl_display_next_serial(wl->dpy), t, BTN_LEFT,
+					       WL_POINTER_BUTTON_STATE_RELEASED);
+			if (frame)
+				wl_pointer_send_frame(r);
+			wl_pointer_send_leave(r, wl_display_next_serial(wl->dpy), s->res);
+			break;
+		}
+		if (frame)
+			wl_pointer_send_frame(r);
+	}
+}
+
 static void cancel_touches(struct pk_wl *wl)
 {
+	if (wl->ptr_slot >= 0) {
+		send_pointer(wl, PK_TOUCH_UP, now_ms(), 0, 0);
+		wl->ptr_slot = -1;
+		wl->ptr_surf = NULL;
+	}
 	bool any = false;
 	for (int i = 0; i < PK_TOUCH_SLOTS; i++) {
 		any |= wl->owned[i];
@@ -768,6 +853,8 @@ static void surface_destroyed(struct wl_resource *r)
 {
 	struct surf *s = wl_resource_get_user_data(r);
 	struct pk_wl *wl = s->wl;
+	if (wl->ptr_surf == s)
+		wl->ptr_surf = NULL; /* ingen leave till en yta som försvinner */
 	/* Som underyta: det den och dess barn täckte ritas om när de är borta. */
 	bool vis = s->parent && shown(wl, s);
 	struct pk_rect covered = vis ? extent(s) : (struct pk_rect){ 0, 0, 0, 0 };
@@ -1095,8 +1182,12 @@ static void bind_output(struct wl_client *c, void *data, uint32_t version, uint3
 
 static void seat_get_pointer(struct wl_client *c, struct wl_resource *r, uint32_t id)
 {
-	/* Ingen pekare, men objektet måste finnas. */
-	create_inert(c, &wl_pointer_interface, wl_resource_get_version(r), id, NULL, NULL);
+	/* Ingen riktig pekare: set_cursor ignoreras, händelser bara från pek (send_pointer). */
+	struct pk_wl *wl = wl_resource_get_user_data(r);
+	struct wl_resource *p = create_inert(c, &wl_pointer_interface, wl_resource_get_version(r), id,
+					     unlink_res, wl);
+	if (p)
+		wl_list_insert(&wl->pointers, wl_resource_get_link(p));
 }
 
 static void seat_get_keyboard(struct wl_client *c, struct wl_resource *r, uint32_t id)
@@ -1138,7 +1229,9 @@ static void bind_seat(struct wl_client *c, void *data, uint32_t version, uint32_
 		return;
 	}
 	wl_resource_set_implementation(r, &seat_impl, data, NULL);
-	wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_KEYBOARD | WL_SEAT_CAPABILITY_TOUCH);
+	/* Pekaren finns för toolkits som kräver den; den rör sig bara när någon trycker. */
+	wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD |
+					     WL_SEAT_CAPABILITY_TOUCH);
 	if (version >= WL_SEAT_NAME_SINCE_VERSION)
 		wl_seat_send_name(r, "seat0");
 }
@@ -1320,6 +1413,8 @@ static void on_client_destroy(struct wl_listener *l, void *data)
 	if (wl->shown == cl) {
 		for (int i = 0; i < PK_TOUCH_SLOTS; i++)
 			wl->owned[i] = false;
+		wl->ptr_slot = -1;
+		wl->ptr_surf = NULL;
 		wl->shown = NULL;
 		recompose_all(wl);
 	}
@@ -1386,8 +1481,10 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	wl->w_mm = w_mm;
 	wl->h_mm = h_mm;
 	wl->keymap_fd = -1;
+	wl->ptr_slot = -1;
 	wl_list_init(&wl->keyboards);
 	wl_list_init(&wl->touches);
+	wl_list_init(&wl->pointers);
 	wl_list_init(&wl->frames_next);
 	wl_list_init(&wl->frames_later);
 	wl_list_init(&wl->clients);
@@ -1525,6 +1622,7 @@ void pk_wl_show(struct pk_wl *wl, struct wl_client *c)
 		configure_all(o);
 	}
 	wl->shown = n;
+	fit_area(wl);
 	if (n) {
 		/* Det den committat medan den var dold kopieras nu; resten ritar den efter configure. */
 		wl_list_for_each(s, &n->surfaces, clink) {
@@ -1654,17 +1752,38 @@ void pk_wl_flip_done(struct pk_wl *wl, uint64_t t_us)
 
 void pk_wl_configure(struct pk_wl *wl)
 {
-	/* Appytan är ny och tom: rita den ur trädet. */
+	/* Appytan är ny och tom: rita den ur trädet (liggande först, om den visade är det). */
+	fit_area(wl);
 	recompose_all(wl);
 	struct cl *cl;
 	wl_list_for_each(cl, &wl->clients, link)
 		configure_all(cl);
 }
 
-static bool shown_has_touch(struct pk_wl *wl)
+void pk_wl_set_landscape_area(struct pk_wl *wl, struct pk_rect r)
+{
+	wl->land = r;
+}
+
+void pk_wl_set_landscape(struct pk_wl *wl, struct wl_client *c, bool on)
+{
+	struct cl *cl = cl_of(c);
+	if (!cl || cl->dying || cl->landscape == on)
+		return;
+	cl->landscape = on;
+	if (cl == wl->shown) {
+		cancel_touches(wl);
+		fit_area(wl);
+		recompose_all(wl);
+	}
+	configure_all(cl);
+}
+
+/* Har den visade klienten något i listan (wl->touches, wl->pointers)? */
+static bool shown_has(struct pk_wl *wl, struct wl_list *l)
 {
 	struct wl_resource *r;
-	wl_resource_for_each(r, &wl->touches)
+	wl_resource_for_each(r, l)
 		if (of_shown(wl, r))
 			return true;
 	return false;
@@ -1676,19 +1795,36 @@ bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev)
 		return false;
 	struct surf *s = shown_top(wl);
 	const struct pk_surface *app = &wl->comp->surf[PK_SURF_APP], *kbd = &wl->comp->surf[PK_SURF_KBD];
+	bool touch = shown_has(wl, &wl->touches);
 	if (ev->type == PK_TOUCH_DOWN) {
 		struct pk_rect pt = { ev->x, ev->y, 1, 1 };
-		/* Utan wl_touch kan klienten inte ta emot trycket: då är det skalets. */
-		if (!s || !s->has_content || !shown_has_touch(wl) || !app->visible ||
-		    !pk_rect_contains(app->rect, pt) ||
-		    (kbd->visible && pk_rect_contains(kbd->rect, pt)))
+		/* Utan wl_touch kan klienten bara få trycket som pekare, ett finger i taget; går inte
+		 * det heller är trycket skalets. */
+		if (!s || !s->has_content || !app->visible || !pk_rect_contains(app->rect, pt) ||
+		    (kbd->visible && pk_rect_contains(kbd->rect, pt)) ||
+		    (!touch && (wl->ptr_slot >= 0 || !shown_has(wl, &wl->pointers))))
 			return false;
 		wl->owned[ev->slot] = true;
+		if (!touch) {
+			wl->ptr_slot = ev->slot;
+			wl->ptr_surf = s;
+		}
 	} else if (!wl->owned[ev->slot]) {
 		return false;
 	}
 	uint32_t t = (uint32_t)(ev->t_us / 1000);
-	wl_fixed_t x = wl_fixed_from_int(ev->x - app->rect.x), y = wl_fixed_from_int(ev->y - app->rect.y);
+	int ax, ay; /* liggande: vriden tillbaka till appens koordinater */
+	pk_surface_from_screen(app, ev->x, ev->y, &ax, &ay);
+	wl_fixed_t x = wl_fixed_from_int(ax), y = wl_fixed_from_int(ay);
+	if (ev->slot == wl->ptr_slot) {
+		send_pointer(wl, ev->type, t, x, y);
+		if (ev->type == PK_TOUCH_UP) {
+			wl->owned[ev->slot] = false;
+			wl->ptr_slot = -1;
+			wl->ptr_surf = NULL;
+		}
+		return true;
+	}
 	struct wl_resource *r;
 	wl_resource_for_each(r, &wl->touches)
 	{

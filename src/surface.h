@@ -23,8 +23,12 @@ struct pk_damage {
 
 struct pk_surface {
 	struct pk_fb fb;     /* ytans pixlar; fb.px == NULL betyder ingen buffert */
-	struct pk_rect rect; /* var på skärmen, samma storlek som fb */
+	struct pk_rect rect; /* var på skärmen, samma storlek som fb (vriden: fb är rect.h x rect.w) */
 	bool visible;
+	/* Liggande: ytans bild vrids 90° medurs till skärmen, så att ytans överkant ligger längs
+	 * rektangelns högra kant (plattan vriden moturs). Ytans (x, y) syns i rektangelns
+	 * (rect.w - 1 - y, x). */
+	bool rot;
 };
 
 struct pk_comp {
@@ -44,6 +48,10 @@ void pk_comp_finish(struct pk_comp *c);
 
 /* Skapa (eller ersätt) ytans buffert, w x h på skärmposition (x, y). Osynlig från början. -1 vid fel. */
 int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h);
+/* Samma, liggande om rot: (x, y, w, h) är rektangeln på skärmen och bufferten blir h x w. */
+int pk_surface_alloc_rot(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h, bool rot);
+/* Skärmpunkten (x, y) i ytans koordinater (vriden tillbaka om ytan är liggande). */
+void pk_surface_from_screen(const struct pk_surface *s, int x, int y, int *sx, int *sy);
 /* Ytans buffert att rita i. Säg till med pk_surface_damage efteråt. */
 struct pk_fb *pk_surface_fb(struct pk_comp *c, enum pk_surface_id id);
 /* Markera r (i ytans koordinater) som ändrad. */

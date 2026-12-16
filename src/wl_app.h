@@ -9,7 +9,9 @@
  *   processgruppen efter close_ms om klienten inte gått, SIGKILL efter ytterligare term_ms;
  * - tangenttryck och pek går bara till den visade appen, annars till hemmets textrad;
  * - tryck som går till klienten loggas: input → klientens nästa commit → flip;
- * - rutan för en app som kör har en liten markering.
+ * - rutan för en app som kör har en liten markering;
+ * - en app med '|landscape' visas liggande från textraden till skärmens nederkant (bilden vriden
+ *   medurs: plattan hålls vriden moturs) och tangentbordet döljs medan den syns.
  */
 #ifndef PK_WL_APP_H
 #define PK_WL_APP_H
@@ -37,6 +39,7 @@ struct pk_app_entry {
 	char name[PK_APP_NAME_MAX];
 	char cmd[PK_APP_CMD_MAX];
 	uint32_t color;
+	bool landscape;           /* '|landscape' i applistan */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */
 	bool launching;           /* startad men har inte visat något än */

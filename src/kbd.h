@@ -61,7 +61,8 @@ int pk_kbd_init(struct pk_kbd *k, struct pk_comp *comp, struct pk_font *font,
 		const struct pk_metrics *m);
 /* Vart tangenttrycken går. Steg 3 styr om dem till Wayland-klienten här. */
 void pk_kbd_set_on_key(struct pk_kbd *k, pk_kbd_on_key cb, void *data);
-/* En pekhändelse. true om tangentbordet tog den (DOWN på en tangent, eller samma finger sedan). */
+/* En pekhändelse. true om tangentbordet tog den (DOWN på en tangent medan ytan syns, eller samma
+ * finger sedan). */
 bool pk_kbd_touch(struct pk_kbd *k, const struct pk_touch_event *ev);
 /*
  * Ett tangenttryck utan pek (kontrollsocketen): ett tecken, "\b" eller "\n", till samma mottagare

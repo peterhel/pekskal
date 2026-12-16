@@ -1,7 +1,12 @@
 /*
  * Wayland-server i samma process för appytan (PK_SURF_APP). wl_compositor, wl_shm
  * (ARGB8888/XRGB8888), wl_output, xdg_wm_base med toplevels som alltid får appytans storlek,
- * wl_seat med wl_touch och wl_keyboard, och zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
+ * wl_seat med wl_touch, wl_keyboard och wl_pointer (bara för klienter utan wl_touch: ett finger
+ * blir vänster musknapp, med enter före och leave efter varje tryck), och zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
+ *
+ * Liggande läge per klient (pk_wl_set_landscape): visas en sådan klient blir appytan liggande i
+ * pk_wl_set_landscape_area (bilden vrids 90° medurs i CPU vid kopian till skärmen, bara det
+ * skadade), klienten får configure med bredd > höjd och pek vrids tillbaka till dess koordinater.
  *
  * Flera klienter samtidigt, men bara en visad (pk_wl_show): den ritas i appytan, har ACTIVATED
  * och tangentbordsfokus och får pek. De dolda får inga bilder kopierade (bara den senaste
@@ -95,9 +100,18 @@ void pk_wl_set_asleep(struct pk_wl *wl, bool asleep);
 void pk_wl_configure(struct pk_wl *wl);
 
 /*
+ * Var appytan ligger när en liggande klient visas (skärmrektangel, stående; klienten får den
+ * som höjd x bredd). Tom (standard) = inget liggande läge. Sätts före första klienten.
+ */
+void pk_wl_set_landscape_area(struct pk_wl *wl, struct pk_rect r);
+/* Klienten c visas liggande (on) eller stående: ny configure, och visas den byts appytan. */
+void pk_wl_set_landscape(struct pk_wl *wl, struct wl_client *c, bool on);
+
+/*
  * Pek i skärmkoordinater. true = händelsen gick till klienten och skalet ska låta bli den.
  * DOWN tas bara om appytan syns, punkten ligger i den och inte under en synlig
- * tangentbordsyta; MOTION/UP följer det finger som togs.
+ * tangentbordsyta, och klienten har wl_touch (eller wl_pointer, och inget annat finger är
+ * pekaren redan); MOTION/UP följer det finger som togs.
  */
 bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev);
 
