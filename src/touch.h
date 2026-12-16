@@ -1,0 +1,62 @@
+/*
+ * Pekskärm via evdev, multitouch protokoll B. Parsern är skild från fd:n så att den kan
+ * matas med inspelade struct input_event i tester.
+ */
+#ifndef PK_TOUCH_H
+#define PK_TOUCH_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <linux/input.h>
+
+#define PK_TOUCH_SLOTS 10
+
+enum pk_touch_type { PK_TOUCH_DOWN, PK_TOUCH_MOTION, PK_TOUCH_UP };
+
+struct pk_touch_event {
+	enum pk_touch_type type;
+	int slot;
+	int x, y;      /* skärmpixlar; för UP den senaste positionen */
+	uint64_t t_us; /* kärnans tidsstämpel (CLOCK_MONOTONIC när fd:n öppnats med pk_touch_open) */
+};
+
+typedef void (*pk_touch_cb)(void *data, const struct pk_touch_event *ev);
+
+struct pk_touch_axis {
+	int min, max; /* från EVIOCGABS */
+	int px;       /* skärmens pixlar längs axeln */
+};
+
+struct pk_touch {
+	int fd;
+	struct pk_touch_axis ax, ay;
+	int slot;
+	bool dropped; /* SYN_DROPPED: släng tills nästa SYN_REPORT */
+	struct {
+		int id; /* -1 = inget finger */
+		int raw_x, raw_y;
+		bool down;  /* fingret är rapporterat som nere */
+		bool dirty; /* ändrat sedan senaste SYN_REPORT */
+	} s[PK_TOUCH_SLOTS];
+	pk_touch_cb cb;
+	void *data;
+};
+
+/* Skala ett ABS-värde i [min, max] till [0, px-1]. */
+int pk_abs_to_px(int v, int min, int max, int px);
+
+/* Sätt upp parsern utan fd (tester). */
+void pk_touch_init(struct pk_touch *t, struct pk_touch_axis ax, struct pk_touch_axis ay,
+		   pk_touch_cb cb, void *data);
+/* Mata en händelse; cb anropas vid SYN_REPORT för varje ändrat finger. */
+void pk_touch_feed(struct pk_touch *t, const struct input_event *ev);
+
+/* Öppna enheten, läs ABS-intervallen, sätt CLOCK_MONOTONIC. -1 vid fel. */
+int pk_touch_open(struct pk_touch *t, const char *path, int w_px, int h_px, pk_touch_cb cb,
+		  void *data);
+/* Läs allt som finns på fd:n (icke-blockerande) och mata parsern. -1 vid fel. */
+int pk_touch_read(struct pk_touch *t);
+void pk_touch_close(struct pk_touch *t);
+
+#endif
