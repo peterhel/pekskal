@@ -403,6 +403,17 @@ static void test_typing(void)
 	CHECK_EQ(got_sym, 0x20ac);
 	tap_special(&r, PK_KEY_MODE);
 	CHECK(strcmp(r.ui.home.text, "1€ ") == 0); /* hemmet fick inget */
+	/* Utan pek (kontrollsocketen): samma mottagare och keysyms, även tecken som saknas på tangentbordet. */
+	pk_kbd_send(&r.ui.kbd, "Ö");
+	CHECK(strcmp(got, "Ö") == 0);
+	CHECK_EQ(got_sym, 0xd6);
+	pk_kbd_send(&r.ui.kbd, "ł");
+	CHECK_EQ(got_sym, 0x01000142);
+	pk_kbd_send(&r.ui.kbd, "\n");
+	CHECK_EQ(got_sym, PK_KEY_RETURN);
+	pk_kbd_send(&r.ui.kbd, "\b");
+	CHECK_EQ(got_sym, PK_KEY_BACKSPACE);
+	CHECK(!r.ui.kbd.shift);
 	pk_kbd_set_on_key(&r.ui.kbd, pk_home_type, &r.ui.home);
 
 	/* Två fingrar: båda markerade, varje UP släpper sin egen. */

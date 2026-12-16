@@ -1,0 +1,111 @@
+/*
+ * Kontrollsocketen: skalet styrs över SSH med pkctl (se skärmen, tryck, skriv). AF_UNIX
+ * SOCK_SEQPACKET i en katalog som bara ägaren (root) når; dessutom släpps bara klienter med
+ * SO_PEERCRED uid 0 in. Ett kommando per paket, ett svar per paket: 'ok …' eller 'fel …'.
+ *
+ *   shot [-ppm] [FIL]        det som visas, som PNG (eller PPM) i FIL (absolut sökväg; standard
+ *                            shot.png bredvid socketen). Svar 'ok FIL BxH'. En barnprocess
+ *                            komponerar, skriver och svarar; anslutningen stängs efter svaret.
+ *   tap X Y                  DOWN, PK_CTL_TAP_MS, UP. Svar när UP är skickat.
+ *   drag X1 Y1 X2 Y2 MS      DOWN, MOTION var PK_CTL_STEP_MS, UP efter MS ms.
+ *   key TEXT                 som tangentbordet: hemmets textrad eller den visade appen.
+ *                            \n = enter, \b = radera, \\ = \.
+ *   vol N                    volymen i procent (0 = tyst).
+ *   back                     Hem.
+ *   show NAMN                visa appen, eller starta den (som ett tryck på rutan).
+ *   apps                     en rad per app: 'NAMN<tab>tillstånd [visas] [pid=N]'.
+ *   state                    'ok vol=… rss=…kB visad=NAMN|hem'.
+ *
+ * Tryck och drag går genom samma väg som pekskärmen (touch-callbacken: volymlist, app,
+ * tangentbord, tidslogg) men med en egen slot, PK_TOUCH_SYNTH_SLOT. Ett tryck eller drag åt
+ * gången; tiden styrs av en timerfd i loopen, ingen sömn.
+ */
+#ifndef PK_CTL_H
+#define PK_CTL_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
+
+#include "loop.h"
+#include "touch.h"
+
+#define PK_CTL_DEFAULT "/run/pekskal/ctl"
+#define PK_CTL_SHOT_NAME "shot"
+#define PK_CTL_CLIENTS 4
+#define PK_CTL_LINE_MAX 512
+#define PK_CTL_REPLY_MAX 4096
+#define PK_CTL_PATH_MAX 108 /* sun_path */
+#define PK_CTL_TAP_MS 50
+#define PK_CTL_STEP_MS 16
+#define PK_CTL_DRAG_MAX_MS 10000
+#define PK_CTL_SHOT_NICE 10 /* barnet som skriver bilden ska inte ta tid från skalet */
+
+enum pk_ctl_op {
+	PK_CTL_SHOT,
+	PK_CTL_TAP,
+	PK_CTL_DRAG,
+	PK_CTL_KEY,
+	PK_CTL_VOL,
+	PK_CTL_BACK,
+	PK_CTL_SHOW,
+	PK_CTL_APPS,
+	PK_CTL_STATE,
+};
+
+struct pk_ctl_cmd {
+	enum pk_ctl_op op;
+	int n[5];  /* tap X Y, drag X1 Y1 X2 Y2 MS, vol N */
+	bool ppm;  /* shot -ppm */
+	char arg[PK_CTL_LINE_MAX]; /* shot: filen ("" = standard), key: texten avkodad, show: namnet */
+};
+
+/* Tolka en rad (ett \n på slutet tas bort). 0, eller -1 med orsaken i *err. */
+int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err);
+
+struct pk_app;
+struct pk_volume;
+
+struct pk_ctl {
+	struct pk_loop *loop;
+	struct pk_app *app;    /* ui, comp och wl nås genom appen */
+	struct pk_volume *vol; /* NULL = ingen volym */
+	pk_touch_cb touch;     /* samma som pekskärmens */
+	void *touch_data;
+	FILE *log;
+	/* Klientens uid (SO_PEERCRED). Tester sätter en egen. -1 om den inte gick att läsa. */
+	int (*peer_uid)(int fd, uid_t *uid);
+	int lfd; /* lyssnar, -1 = ingen socket */
+	int tfd; /* tryckets timer */
+	int cl[PK_CTL_CLIENTS]; /* -1 = ledig */
+	/* Avvisad: har fått sitt 'fel', stängs när det den skickat är läst. Stängs en unix-socket
+	 * med oläst data får klienten ECONNRESET i stället för svaret. */
+	bool rejected[PK_CTL_CLIENTS];
+	char path[PK_CTL_PATH_MAX];
+	char dir[PK_CTL_PATH_MAX];
+	/* Pågående tryck eller drag. fd: den som väntar på svar, -1 = ingen (gått). */
+	struct {
+		bool on;
+		int fd;
+		int x1, y1, x2, y2, x, y;
+		uint64_t t0, dur_us;
+	} g;
+	pid_t last_shot; /* senaste barnet som skriver en bild (tester väntar på det) */
+};
+
+/* Timern i loopen; ingen socket än. -1 vid fel. */
+int pk_ctl_init(struct pk_ctl *c, struct pk_loop *loop, struct pk_app *app, struct pk_volume *vol,
+		pk_touch_cb touch, void *touch_data, FILE *log /* NULL = stderr */);
+/*
+ * Lyssna på path: katalogen skapas 0700 (finns den ska den vara vår, och blir 0700), socketen
+ * 0600; en gammal socket tas bort. -1 vid fel (orsaken i loggen).
+ */
+int pk_ctl_listen(struct pk_ctl *c, const char *path);
+/* En ansluten klient (från accept eller en socketpair i tester). Inte root, eller fullt: svar
+ * 'fel …', -1; fd:n stängs när det klienten skickat är läst (ledig plats) eller direkt. */
+int pk_ctl_add_client(struct pk_ctl *c, int fd);
+/* Stäng allt och ta bort socketen. Går bra på en nollställd struct som aldrig startats. */
+void pk_ctl_finish(struct pk_ctl *c);
+
+#endif

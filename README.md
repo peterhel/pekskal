@@ -20,7 +20,7 @@ Uppmätt på plattan (2026-12-16):
 
 ## Bygga
 
-    make          # ./pekskal
+    make          # ./pekskal och ./pkctl
     make test     # värdtester, rör aldrig /dev/dri eller /dev/input
 
 Kräver libdrm, freetype2 och libwayland-server (dev-paketen) samt wayland-scanner.
@@ -32,6 +32,7 @@ Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
               [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
               [--card-id rt5640] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
+              [--ctl /run/pekskal/ctl]
 
 Hemmet visar en ruta per app (så många som ryms mellan textraden och tangentbordet). Listan
 läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal/apps.conf` (samma
@@ -65,3 +66,27 @@ klienternas shm låses inte. stderr och `--log` samlas i minnet och skrivs högs
 när loopen är ledig efter en flip; blir bufferten full slängs de äldsta raderna och antalet
 loggas. Tidsloggen får en rad per 100 bildrutor med längsta varvet i loopen (från poll-retur till
 nästa poll), med `--verbose` även på stderr.
+
+## Fjärrstyrning: pkctl
+
+Skalet lyssnar på en kontrollsocket, `--ctl` (standard `/run/pekskal/ctl`, `""` = av): AF_UNIX
+SOCK_SEQPACKET i en katalog 0700, socketen 0600, och bara klienter med uid 0 (SO_PEERCRED)
+släpps in. Över SSH:
+
+    sudo ./pkctl shot                  # ok /run/pekskal/shot.png 800x1280
+    sudo ./pkctl shot -ppm /tmp/s.ppm
+    sudo ./pkctl tap 400 600           # DOWN, 50 ms, UP
+    sudo ./pkctl drag 400 900 400 300 500
+    sudo ./pkctl key 'hej\n'           # \n enter, \b radera, \\ bakstreck
+    sudo ./pkctl vol 40
+    sudo ./pkctl back                  # Hem
+    sudo ./pkctl show Musik            # visa, eller starta som ett tryck på rutan
+    sudo ./pkctl apps                  # en rad per app: namn, tillstånd, pid
+    sudo ./pkctl state                 # volym, skalets RSS, visad app
+
+Svaret skrivs på stdout och börjar med `ok` (status 0) eller `fel` (status 1); status 2 om skalet
+inte gick att nå. Skärmdumpen är det skalet komponerat (det som visas eller visas i nästa
+bildruta), som PNG utan komprimering (3 MB) eller PPM. En barnprocess med nice 10 komponerar,
+skriver och svarar; skalet gör bara `fork`. Tryck och drag går samma väg som pekskärmen (volymlist,
+app, tangentbord, tidslogg) med en egen slot utanför pekskärmens tio, ett åt gången; drag skickar
+MOTION var 16 ms. `key` går dit tangentbordet skriver: hemmets textrad eller den visade appen.

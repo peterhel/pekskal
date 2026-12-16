@@ -105,22 +105,22 @@ bool pk_comp_has_damage(const struct pk_comp *c)
 	return c->cur.n > 0;
 }
 
-static void paint_rect(struct pk_comp *c, struct pk_fb *dst, struct pk_rect r)
+static void paint_rect(const struct pk_comp *c, struct pk_fb *dst, struct pk_rect r)
 {
 	/* Bakifrån: hitta den lägsta ytan som täcker allt, så slipper vi rensa under den. */
 	int first = 0;
 	for (int i = PK_SURF_COUNT - 1; i >= 0; i--) {
-		struct pk_surface *s = &c->surf[i];
+		const struct pk_surface *s = &c->surf[i];
 		if (s->visible && pk_rect_contains(s->rect, r)) {
 			first = i;
 			break;
 		}
 	}
-	struct pk_surface *f = &c->surf[first];
+	const struct pk_surface *f = &c->surf[first];
 	if (!(f->visible && pk_rect_contains(f->rect, r)))
 		pk_fb_fill(dst, r, c->clear);
 	for (int i = first; i < PK_SURF_COUNT; i++) {
-		struct pk_surface *s = &c->surf[i];
+		const struct pk_surface *s = &c->surf[i];
 		if (!s->visible)
 			continue;
 		struct pk_rect o = pk_rect_intersect(r, s->rect);
@@ -140,4 +140,9 @@ void pk_comp_paint(struct pk_comp *c, struct pk_fb *dst)
 		paint_rect(c, dst, all.r[i]);
 	c->prev = c->cur;
 	c->cur.n = 0;
+}
+
+void pk_comp_compose(const struct pk_comp *c, struct pk_fb *dst)
+{
+	paint_rect(c, dst, screen(c));
 }

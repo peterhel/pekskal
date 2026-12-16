@@ -10,7 +10,11 @@
 
 #include <linux/input.h>
 
-#define PK_TOUCH_SLOTS 10
+/* Pekskärmens fingrar, och ett till för kontrollsocketens syntetiska tryck (ctl.h), så att de
+ * aldrig krockar. Mottagarna (tangentbord, wayland, volymlist) räknar med PK_TOUCH_SLOTS. */
+#define PK_TOUCH_DEV_SLOTS 10
+#define PK_TOUCH_SYNTH_SLOT PK_TOUCH_DEV_SLOTS
+#define PK_TOUCH_SLOTS (PK_TOUCH_DEV_SLOTS + 1)
 
 enum pk_touch_type { PK_TOUCH_DOWN, PK_TOUCH_MOTION, PK_TOUCH_UP };
 
@@ -46,7 +50,7 @@ struct pk_touch {
 		int raw_x, raw_y;
 		bool down;  /* fingret är rapporterat som nere */
 		bool dirty; /* ändrat sedan senaste SYN_REPORT */
-	} s[PK_TOUCH_SLOTS];
+	} s[PK_TOUCH_DEV_SLOTS];
 	pk_touch_cb cb;
 	void *data;
 	/* Läs alla slots för en ABS_MT-kod (EVIOCGMTSLOTS). NULL = går inte; tester sätter en egen. */

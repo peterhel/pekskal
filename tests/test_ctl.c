@@ -1,0 +1,634 @@
+/*
+ * Värdtester för kontrollsocketen: protokolltolkningen, och kommandona genom ett headless-skal
+ * (hem, tangentbord, wayland, appar) med en testklient som tar emot pek och tangenter. Klienten
+ * till kontrollsocketen är en SOCK_SEQPACKET-socketpair; den riktiga socketen provas om
+ * sandlådan låter oss binda en.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <linux/input-event-codes.h>
+
+#include "ctl.h"
+#include "display.h"
+#include "loop.h"
+#include "surface.h"
+#include "timelog.h"
+#include "ui_shell.h"
+#include "wl_app.h"
+#include "wl_client.h"
+#include "wl_server.h"
+
+static int failed, checks;
+
+#define CHECK(c)                                                                     \
+	do {                                                                         \
+		checks++;                                                            \
+		if (!(c)) {                                                          \
+			failed++;                                                    \
+			fprintf(stderr, "%s:%d: FEL: %s\n", __FILE__, __LINE__, #c); \
+		}                                                                    \
+	} while (0)
+
+#define CHECK_EQ(a, b)                                                                     \
+	do {                                                                               \
+		long long _a = (a), _b = (b);                                              \
+		checks++;                                                                  \
+		if (_a != _b) {                                                            \
+			failed++;                                                          \
+			fprintf(stderr, "%s:%d: FEL: %s = %lld, väntade %lld\n", __FILE__, \
+				__LINE__, #a, _a, _b);                                     \
+		}                                                                          \
+	} while (0)
+
+#define CHECK_STR(a, b)                                                                        \
+	do {                                                                                   \
+		const char *_a = (a), *_b = (b);                                               \
+		checks++;                                                                      \
+		if (strncmp(_a, _b, strlen(_b))) {                                             \
+			failed++;                                                              \
+			fprintf(stderr, "%s:%d: FEL: '%s' börjar inte med '%s'\n", __FILE__, \
+				__LINE__, _a, _b);                                             \
+		}                                                                              \
+	} while (0)
+
+#define SCREEN_W 800
+#define SCREEN_H 1280
+#define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+static void test_parse(void)
+{
+	struct pk_ctl_cmd c;
+	const char *err = NULL;
+	CHECK_EQ(pk_ctl_parse("tap 10 20\n", &c, &err), 0);
+	CHECK(c.op == PK_CTL_TAP && c.n[0] == 10 && c.n[1] == 20);
+	CHECK_EQ(pk_ctl_parse("drag 1 2 3 4 500", &c, &err), 0);
+	CHECK(c.op == PK_CTL_DRAG && c.n[0] == 1 && c.n[3] == 4 && c.n[4] == 500);
+	CHECK_EQ(pk_ctl_parse("vol 40", &c, &err), 0);
+	CHECK(c.op == PK_CTL_VOL && c.n[0] == 40);
+	CHECK_EQ(pk_ctl_parse("shot", &c, &err), 0);
+	CHECK(c.op == PK_CTL_SHOT && !c.ppm && !c.arg[0]);
+	CHECK_EQ(pk_ctl_parse("shot -ppm /tmp/a.ppm", &c, &err), 0);
+	CHECK(c.ppm && !strcmp(c.arg, "/tmp/a.ppm"));
+	CHECK_EQ(pk_ctl_parse("shot /x.png", &c, &err), 0);
+	CHECK(!c.ppm && !strcmp(c.arg, "/x.png"));
+	CHECK_EQ(pk_ctl_parse("key hej på\\ndig\\b\\\\", &c, &err), 0);
+	CHECK(c.op == PK_CTL_KEY && !strcmp(c.arg, "hej på\ndig\b\\"));
+	CHECK_EQ(pk_ctl_parse("show Musik spelare", &c, &err), 0);
+	CHECK(c.op == PK_CTL_SHOW && !strcmp(c.arg, "Musik spelare"));
+	CHECK_EQ(pk_ctl_parse("back", &c, &err), 0);
+	CHECK_EQ(pk_ctl_parse("apps", &c, &err), 0);
+	CHECK_EQ(pk_ctl_parse("state\n", &c, &err), 0);
+	CHECK(c.op == PK_CTL_STATE);
+
+	static const char *bad[] = {
+		"", "tapp 1 2", "tap 1", "tap 1 2 3", "tap x 2", "tap 1 2x", "drag 1 2 3 4", "drag 1 2 3 4 0",
+		"drag 1 2 3 4 10001", "vol", "vol tio", "key", "key \\q", "show", "shot rel.png",
+		"shot /a /b", "shot -ppm rel.ppm", "back nu", "state x", "tap 1 99999999999",
+	};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		err = NULL;
+		int r = pk_ctl_parse(bad[i], &c, &err);
+		if (r != -1 || !err)
+			fprintf(stderr, "tolkades: '%s'\n", bad[i]);
+		CHECK(r == -1 && err);
+	}
+	CHECK_EQ(pk_ctl_parse("shot -ppm", &c, &err), 0); /* standardfilen, som PPM */
+	CHECK(c.ppm && !c.arg[0]);
+	char longline[PK_CTL_LINE_MAX + 10];
+	memset(longline, 'a', sizeof(longline) - 1);
+	longline[sizeof(longline) - 1] = 0;
+	memcpy(longline, "key ", 4);
+	CHECK_EQ(pk_ctl_parse(longline, &c, &err), -1);
+}
+
+/* Skalet i miniatyr, som main kopplar det. */
+static struct {
+	struct pk_display *disp;
+	struct pk_comp comp;
+	struct pk_loop loop;
+	struct pk_ui ui;
+	struct pk_wl *wl;
+	struct pk_app app;
+	struct pk_timelog log;
+	struct pk_ctl ctl;
+	struct pk_touch_event ev[128];
+	int nev;
+	uint64_t iter_max_us; /* längsta pk_loop_once i cmd() */
+} S;
+
+static uid_t fake_uid;
+static int (*real_peer_uid)(int fd, uid_t *uid);
+
+static int fake_peer_uid(int fd, uid_t *uid)
+{
+	(void)fd;
+	*uid = fake_uid;
+	return 0;
+}
+
+static void prepare(void *data)
+{
+	(void)data;
+	if (pk_comp_has_damage(&S.comp) && !pk_display_flip_pending(S.disp)) {
+		pk_comp_paint(&S.comp, pk_display_back(S.disp));
+		pk_timelog_drawn(&S.log, pk_now_us());
+		pk_display_flip(S.disp);
+	}
+	pk_wl_flush(S.wl);
+}
+
+static void on_flip(void *data, uint64_t t_us)
+{
+	(void)data;
+	pk_timelog_flip(&S.log, t_us);
+	pk_wl_flip_done(S.wl, t_us);
+}
+
+static void on_wl(void *data, int fd, short revents)
+{
+	(void)data, (void)fd, (void)revents;
+	pk_wl_dispatch(S.wl);
+}
+
+/* Som main: samma väg som pekskärmen. */
+static void on_touch(void *data, const struct pk_touch_event *ev)
+{
+	(void)data;
+	if (S.nev < (int)(sizeof(S.ev) / sizeof(S.ev[0])))
+		S.ev[S.nev++] = *ev;
+	pk_app_touch(&S.app, ev);
+}
+
+static char *logtext;
+static size_t loglen;
+static FILE *logf;
+
+static int rig_open(void)
+{
+	memset(&S, 0, sizeof(S));
+	struct pk_metrics m = { SCREEN_W, SCREEN_H, 107, 172 };
+	logf = open_memstream(&logtext, &loglen);
+	pk_timelog_init(&S.log, logf);
+	S.disp = pk_display_open_headless(SCREEN_W, SCREEN_H);
+	pk_display_set_flip_cb(S.disp, on_flip, NULL);
+	pk_comp_init(&S.comp, SCREEN_W, SCREEN_H);
+	CHECK_EQ(pk_ui_init(&S.ui, &S.comp, &m, FONT), 0);
+	S.ui.log = &S.log;
+	S.wl = pk_wl_create(&S.comp, S.disp, m.w_mm, m.h_mm);
+	CHECK(S.wl != NULL);
+	if (!S.wl)
+		return -1;
+	CHECK_EQ(pk_app_init(&S.app, &S.ui, S.wl, &S.log), 0);
+	pk_loop_init(&S.loop);
+	pk_loop_set_prepare(&S.loop, prepare, NULL);
+	pk_loop_add(&S.loop, pk_wl_fd(S.wl), on_wl, NULL);
+	CHECK_EQ(pk_ctl_init(&S.ctl, &S.loop, &S.app, NULL, on_touch, NULL, NULL), 0);
+	real_peer_uid = S.ctl.peer_uid;
+	S.ctl.peer_uid = fake_peer_uid;
+	return 0;
+}
+
+static void rig_close(void)
+{
+	pk_ctl_finish(&S.ctl);
+	pk_app_finish(&S.app);
+	pk_wl_destroy(S.wl);
+	pk_ui_finish(&S.ui);
+	pk_comp_finish(&S.comp);
+	pk_display_close(S.disp);
+	fclose(logf);
+	free(logtext);
+}
+
+/* En klient till kontrollsocketen; -1 om skalet avvisade den (svaret ligger då i *why). */
+static int ctl_connect(char *why, size_t len)
+{
+	int sv[2];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv))
+		return -1;
+	if (pk_ctl_add_client(&S.ctl, sv[0])) {
+		ssize_t n = recv(sv[1], why, len - 1, MSG_DONTWAIT);
+		why[n > 0 ? n : 0] = 0;
+		close(sv[1]);
+		return -1;
+	}
+	return sv[1];
+}
+
+/* Skicka en rad (NULL = ingen, vänta bara) och pumpa skal och testklient tills svaret kommer
+ * (högst 3 s). */
+static const char *cmd(int fd, const char *line, struct tc *c)
+{
+	static char buf[PK_CTL_REPLY_MAX + 1];
+	buf[0] = 0;
+	if (line && send(fd, line, strlen(line), MSG_NOSIGNAL) < 0)
+		return "(send)";
+	uint64_t end = pk_now_us() + 3000000;
+	while (pk_now_us() < end) {
+		if (c)
+			tc_flush(c);
+		uint64_t t = pk_now_us();
+		pk_loop_once(&S.loop, 2);
+		t = pk_now_us() - t;
+		if (t > S.iter_max_us)
+			S.iter_max_us = t;
+		if (c)
+			tc_read(c);
+		struct pollfd p = { fd, POLLIN, 0 };
+		if (poll(&p, 1, 0) > 0) {
+			ssize_t n = recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT);
+			buf[n > 0 ? n : 0] = 0;
+			if (n == 0)
+				return "(stängd)";
+			return buf;
+		}
+	}
+	return "(inget svar)";
+}
+
+static void pump(struct tc *c)
+{
+	for (int i = 0; i < 6; i++) {
+		tc_flush(c);
+		pk_loop_once(&S.loop, 0);
+		tc_read(c);
+	}
+}
+
+static uint32_t screen_px(int x, int y)
+{
+	return *pk_fb_at(pk_display_front(S.disp), x, y) & 0xffffff;
+}
+
+static unsigned char *slurp(const char *path, size_t *len)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f)
+		return NULL;
+	static unsigned char buf[8 << 20];
+	*len = fread(buf, 1, sizeof(buf), f);
+	fclose(f);
+	return buf;
+}
+
+static uint32_t be32(const unsigned char *p)
+{
+	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+/* Pixeln (x, y) ur en PNG från pngw (okomprimerade block om 65535 byte). */
+static uint32_t png_px(const unsigned char *f, int w, int x, int y)
+{
+	size_t stride = 1 + 3 * (size_t)w, off = (size_t)y * stride + 1 + 3 * (size_t)x;
+	/* IDAT börjar efter signatur (8) och IHDR (25): längd, typ, zlib-huvud (2). */
+	const unsigned char *z = f + 8 + 25 + 8 + 2;
+	size_t block = off / 65535;
+	const unsigned char *p = z + block * (65535 + 5) + 5 + off % 65535;
+	/* En pixel kan ligga över en blockgräns; testet väljer pixlar som inte gör det. */
+	return (uint32_t)p[0] << 16 | p[1] << 8 | p[2];
+}
+
+static char tmpdir[128];
+
+static void test_shell(void)
+{
+	if (rig_open())
+		return;
+	char why[600];
+
+	/* Bara root: andra uid avvisas med ett svar, root släpps in. */
+	fake_uid = 1000;
+	CHECK_EQ(ctl_connect(why, sizeof(why)), -1);
+	CHECK_STR(why, "fel bara root");
+	/* Kommandot ligger redan oläst hos skalet när det avvisar (som pkctl: connect, send): svaret
+	 * ska ändå fram, inte försvinna i ECONNRESET när skalet stänger. */
+	{
+		int sv[2];
+		CHECK_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv), 0);
+		CHECK_EQ(send(sv[1], "state", 5, 0), 5);
+		CHECK_EQ(pk_ctl_add_client(&S.ctl, sv[0]), -1);
+		CHECK_STR(cmd(sv[1], NULL, NULL), "fel bara root");
+		char b[8];
+		CHECK_EQ(recv(sv[1], b, sizeof(b), MSG_DONTWAIT), 0); /* sedan stängt */
+		close(sv[1]);
+		/* Skickar den efter avvisningen: svaret är kvar att läsa. */
+		CHECK_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv), 0);
+		CHECK_EQ(pk_ctl_add_client(&S.ctl, sv[0]), -1);
+		send(sv[1], "state", 5, MSG_NOSIGNAL);
+		CHECK_STR(cmd(sv[1], NULL, NULL), "fel bara root");
+		close(sv[1]);
+		pk_loop_once(&S.loop, 0);
+	}
+	fake_uid = 0;
+	int fd = ctl_connect(why, sizeof(why));
+	CHECK(fd >= 0);
+	if (fd < 0)
+		return;
+
+	/* Fel syns som 'fel …' och anslutningen lever vidare. */
+	CHECK_STR(cmd(fd, "hopp", NULL), "fel okänt kommando");
+	CHECK_STR(cmd(fd, "tap 900 10", NULL), "fel utanför skärmen");
+	CHECK_STR(cmd(fd, "vol 30", NULL), "fel ingen mixer");
+	char huge[PK_CTL_LINE_MAX + 50];
+	memset(huge, 'x', sizeof(huge) - 1);
+	huge[sizeof(huge) - 1] = 0;
+	CHECK_STR(cmd(fd, huge, NULL), "fel för lång rad");
+	CHECK_STR(cmd(fd, "state", NULL), "ok vol=ingen rss=");
+	CHECK(strstr(cmd(fd, "state", NULL), "visad=hem") != NULL);
+
+	/* key utan app: hemmets textrad, som tangentbordet. */
+	CHECK_STR(cmd(fd, "key hå\\b\\bej", NULL), "ok 6 tecken");
+	CHECK(!strcmp(S.ui.home.text, "ej"));
+
+	/* tap på en tangent: samma väg som pekskärmen, egen slot, DOWN … UP efter ~50 ms. */
+	int a = pk_kbd_find(&S.ui.kbd, "a");
+	struct pk_rect kz = S.ui.kbd.zones.z[a].px;
+	char line[600];
+	snprintf(line, sizeof(line), "tap %d %d", kz.x + kz.w / 2, kz.y + kz.h / 2);
+	S.nev = 0;
+	CHECK_STR(cmd(fd, line, NULL), "ok");
+	CHECK(!strcmp(S.ui.home.text, "eja"));
+	CHECK_EQ(S.nev, 2);
+	CHECK(S.ev[0].type == PK_TOUCH_DOWN && S.ev[1].type == PK_TOUCH_UP);
+	CHECK_EQ(S.ev[0].slot, PK_TOUCH_SYNTH_SLOT);
+	CHECK(S.ev[1].t_us - S.ev[0].t_us >= PK_CTL_TAP_MS * 1000);
+	CHECK(S.ui.kbd.pressed[PK_TOUCH_SYNTH_SLOT] < 0); /* släppt */
+	fflush(logf);
+	CHECK(strstr(logtext, "touch x=") != NULL); /* tidsloggen fick trycket */
+
+	/* En app (klient via socketpair, 'okänd') som visas mellan textraden och tangentbordet. */
+	int sv[2];
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
+	CHECK(pk_wl_add_client_fd(S.wl, sv[0]) != NULL);
+	struct tc_state st;
+	struct tc *c = tc_connect_fd(sv[1], &st);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	pump(c);
+	tc_make_toplevel(c);
+	pump(c);
+	struct pk_rect area = pk_ui_app_area(&S.ui);
+	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, area.w, area.h);
+	pump(c);
+	CHECK(S.app.cur >= 0);
+	CHECK(strstr(cmd(fd, "state", c), "visad=" PK_APP_UNKNOWN_NAME) != NULL);
+	const char *ap = cmd(fd, "apps", c);
+	CHECK_STR(ap, "ok 1\n" PK_APP_UNKNOWN_NAME "\tkör visas");
+
+	/* tap i appen: klienten får DOWN och UP i appens koordinater, i den syntetiska sloten. */
+	st.ntouch = 0;
+	fflush(logf);
+	size_t log0 = loglen;
+	CHECK_STR(cmd(fd, "tap 100 300", c), "ok");
+	pump(c);
+	int downs = 0, ups = 0;
+	for (int i = 0; i < st.ntouch; i++) {
+		if (st.touch[i].type == TC_DOWN) {
+			downs++;
+			CHECK_EQ(st.touch[i].x, 100);
+			CHECK_EQ(st.touch[i].y, 300 - area.y);
+			CHECK_EQ(st.touch[i].id, PK_TOUCH_SYNTH_SLOT);
+		}
+		ups += st.touch[i].type == TC_UP;
+	}
+	CHECK_EQ(downs, 1);
+	CHECK_EQ(ups, 1);
+	/* Tidsloggen väntar på klientens bild, som för ett riktigt tryck. */
+	tc_draw(c, area.w, area.h, 0xff00ff00, 0, 0, 10, 10);
+	pump(c);
+	fflush(logf);
+	CHECK(loglen > log0 && strstr(logtext + log0, "touch x=100") && strstr(logtext + log0, "(klient: commit="));
+
+	/* drag: DOWN, MOTION i steg om ~16 ms längs linjen, UP i målet efter MS. */
+	st.ntouch = 0;
+	S.nev = 0;
+	CHECK_STR(cmd(fd, "drag 100 300 300 500 160", c), "ok");
+	pump(c);
+	CHECK(S.nev >= 2 + 160 / PK_CTL_STEP_MS - 3);
+	CHECK(S.ev[0].type == PK_TOUCH_DOWN && S.ev[0].x == 100 && S.ev[0].y == 300);
+	CHECK(S.ev[S.nev - 1].type == PK_TOUCH_UP && S.ev[S.nev - 1].x == 300 && S.ev[S.nev - 1].y == 500);
+	CHECK(S.ev[S.nev - 2].type == PK_TOUCH_MOTION && S.ev[S.nev - 2].x == 300);
+	CHECK(S.ev[S.nev - 1].t_us - S.ev[0].t_us >= 160000);
+	bool line_ok = true, step_ok = true;
+	for (int i = 1; i < S.nev - 1; i++) {
+		line_ok &= S.ev[i].type == PK_TOUCH_MOTION && S.ev[i].x - 100 == S.ev[i].y - 300 && S.ev[i].x >= S.ev[i - 1].x;
+		if (i > 1)
+			step_ok &= S.ev[i].t_us - S.ev[i - 1].t_us >= (PK_CTL_STEP_MS - 2) * 1000;
+	}
+	CHECK(line_ok);
+	CHECK(step_ok);
+	int motions = 0;
+	for (int i = 0; i < st.ntouch; i++)
+		motions += st.touch[i].type == TC_MOTION;
+	CHECK(motions >= 160 / PK_CTL_STEP_MS - 3);
+	CHECK(st.ntouch > 0 && st.touch[st.ntouch - 1].type != TC_DOWN);
+
+	/* Ett tryck åt gången: under ett drag avvisas nästa, från en annan anslutning. */
+	int fd2 = ctl_connect(why, sizeof(why));
+	CHECK(fd2 >= 0);
+	CHECK_EQ(send(fd, "drag 10 300 20 300 300", 22, 0), 22);
+	pk_loop_once(&S.loop, 0);
+	CHECK_STR(cmd(fd2, "tap 5 300", c), "fel ett tryck pågår");
+	CHECK_STR(cmd(fd, NULL, c), "ok"); /* väntar ut draget: svaret på det */
+	/* Går den som drar innan det är klart: draget avslutas ändå (UP), ingen får svar. */
+	CHECK_EQ(send(fd2, "drag 10 300 20 300 100", 22, 0), 22);
+	pk_loop_once(&S.loop, 0);
+	close(fd2);
+	S.nev = 0;
+	for (uint64_t end = pk_now_us() + 300000; pk_now_us() < end;)
+		pk_loop_once(&S.loop, 5);
+	CHECK(S.nev > 0 && S.ev[S.nev - 1].type == PK_TOUCH_UP);
+	CHECK(!S.ctl.g.on);
+
+	/* key med appen synlig: till klienten, inte hemmet. */
+	st.nkey = 0;
+	CHECK_STR(cmd(fd, "key aö", c), "ok 2 tecken");
+	pump(c);
+	CHECK_EQ(st.nkey, 4);
+	CHECK_EQ(st.key[0].key, KEY_A);
+	CHECK_EQ(st.key[2].key, KEY_SEMICOLON); /* ö på svensk layout */
+	CHECK(!strcmp(S.ui.home.text, "eja"));
+
+	/* back och show. */
+	CHECK_STR(cmd(fd, "back", c), "ok hem");
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_STR(cmd(fd, "show Finns-inte", c), "fel ingen app");
+	CHECK_STR(cmd(fd, "show " PK_APP_UNKNOWN_NAME, c), "ok visas " PK_APP_UNKNOWN_NAME);
+	CHECK(S.app.cur >= 0);
+	CHECK_STR(cmd(fd, "show OKÄND", c), "fel ingen app"); /* bara ASCII-skiftläge */
+	pump(c);
+	/* Visad igen: servern har släppt den gamla bilden, klienten ritar om. */
+	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, area.w, area.h);
+	pump(c);
+	tc_draw(c, area.w, area.h, 0xff00ff00, 0, 0, 10, 10);
+	pump(c);
+
+	/* shot: barnet skriver och svarar; skalet gör bara fork och mäts. */
+	char png[300];
+	snprintf(png, sizeof(png), "%s/skärm.png", tmpdir);
+	snprintf(line, sizeof(line), "shot %s", png);
+	pump(c);
+	S.iter_max_us = 0;
+	const char *r = cmd(fd, line, c);
+	snprintf(why, sizeof(why), "ok %s 800x1280", png);
+	CHECK(!strcmp(r, why));
+	printf("shot: längsta varv i skalet %.2f ms\n", S.iter_max_us / 1000.0);
+	CHECK(S.iter_max_us < 30000);
+	int status = -1;
+	CHECK_EQ(waitpid(S.ctl.last_shot, &status, 0), S.ctl.last_shot);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	/* Svaret kom från barnet; skalet har släppt anslutningen. */
+	char eof[8];
+	CHECK_EQ(recv(fd, eof, sizeof(eof), 0), 0);
+	close(fd);
+	size_t len = 0;
+	unsigned char *f = slurp(png, &len);
+	CHECK(f != NULL);
+	if (f) {
+		CHECK_EQ(len, 8 + 25 + 12 + 2 + (1280 * 2401 + 65534) / 65535 * 5 + 1280 * 2401 + 4 + 12);
+		CHECK(!memcmp(f + 12, "IHDR", 4) && be32(f + 16) == 800 && be32(f + 20) == 1280);
+		CHECK_EQ(png_px(f, 800, 5, area.y + 100), 0x336699); /* appen */
+		CHECK_EQ(screen_px(5, area.y + 100), 0x336699);
+		CHECK_EQ(png_px(f, 800, 2, area.y + 2), 0x00ff00); /* appens gröna hörn */
+		struct pk_rect lz = S.ui.home.line;
+		CHECK_EQ(png_px(f, 800, lz.x + 1, lz.y + 1), screen_px(lz.x + 1, lz.y + 1));
+		CHECK_EQ(png_px(f, 800, kz.x + 2, kz.y + 2), screen_px(kz.x + 2, kz.y + 2));
+	}
+	snprintf(why, sizeof(why), "%s.tmp", png);
+	CHECK(access(why, F_OK) != 0);
+
+	/* shot -ppm, och ett fel (katalogen finns inte) som barnet svarar med. */
+	fd = ctl_connect(why, sizeof(why));
+	char ppm[300];
+	snprintf(ppm, sizeof(ppm), "%s/skärm.ppm", tmpdir);
+	snprintf(line, sizeof(line), "shot -ppm %s", ppm);
+	snprintf(why, sizeof(why), "ok %s 800x1280", ppm);
+	CHECK(!strcmp(cmd(fd, line, c), why));
+	waitpid(S.ctl.last_shot, NULL, 0);
+	close(fd);
+	f = slurp(ppm, &len);
+	CHECK(f && len == 16 + 800 * 1280 * 3 && !memcmp(f, "P6\n800 1280\n255\n", 16));
+	fd = ctl_connect(why, sizeof(why));
+	snprintf(line, sizeof(line), "shot %s/finns-inte/x.png", tmpdir);
+	CHECK_STR(cmd(fd, line, c), "fel ");
+	waitpid(S.ctl.last_shot, NULL, 0);
+	close(fd);
+	/* Utan socket finns ingen standardfil. */
+	fd = ctl_connect(why, sizeof(why));
+	CHECK_STR(cmd(fd, "shot", c), "fel ange FIL");
+
+	/* Fullt: PK_CTL_CLIENTS anslutningar, nästa avvisas. */
+	int more[PK_CTL_CLIENTS];
+	int n = 0;
+	for (; n < PK_CTL_CLIENTS - 1; n++)
+		more[n] = ctl_connect(why, sizeof(why));
+	CHECK_EQ(ctl_connect(why, sizeof(why)), -1);
+	CHECK_STR(why, "fel för många");
+	for (int i = 0; i < n; i++)
+		close(more[i]);
+	close(fd);
+	pk_loop_once(&S.loop, 0); /* skalet ser att de gått */
+	fd = ctl_connect(why, sizeof(why));
+	CHECK(fd >= 0);
+	close(fd);
+
+	tc_disconnect(c);
+	rig_close();
+}
+
+/* Den riktiga socketen: katalog 0700, socket 0600, SO_PEERCRED. Hoppas över om sandlådan inte
+ * låter oss binda en socket i filsystemet. */
+static void test_listen(void)
+{
+	if (rig_open())
+		return;
+	char dir[192], path[300];
+	snprintf(dir, sizeof(dir), "%s/run", tmpdir);
+	snprintf(path, sizeof(path), "%s/ctl", dir);
+	CHECK_EQ(pk_ctl_listen(&S.ctl, "relativ/ctl"), -1);
+	CHECK_EQ(mkdir(dir, 0755), 0); /* finns redan med fel rättigheter: blir 0700 */
+	if (pk_ctl_listen(&S.ctl, path)) {
+		printf("test_listen: kunde inte binda %s (sandlåda?), hoppar över\n", path);
+		rig_close();
+		return;
+	}
+	struct stat st;
+	CHECK(stat(dir, &st) == 0 && (st.st_mode & 0777) == 0700);
+	CHECK(stat(path, &st) == 0 && S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0600);
+
+	/* Riktig SO_PEERCRED: vi är inte root i testet, så standardkontrollen avvisar oss. */
+	S.ctl.peer_uid = real_peer_uid;
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	snprintf(a.sun_path, sizeof(a.sun_path), "%.*s", (int)sizeof(a.sun_path) - 1, path);
+	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	CHECK_EQ(connect(fd, (struct sockaddr *)&a, sizeof(a)), 0);
+	const char *r = cmd(fd, "state", NULL);
+	if (geteuid() == 0)
+		CHECK_STR(r, "ok vol=");
+	else
+		CHECK_STR(r, "fel bara root");
+	close(fd);
+
+	/* Med falsk uid 0: kommandon, och shot utan FIL hamnar bredvid socketen. */
+	S.ctl.peer_uid = fake_peer_uid;
+	fake_uid = 0;
+	fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	CHECK_EQ(connect(fd, (struct sockaddr *)&a, sizeof(a)), 0);
+	CHECK_STR(cmd(fd, "state", NULL), "ok vol=ingen");
+	char want[400];
+	snprintf(want, sizeof(want), "ok %s/shot.png 800x1280", dir);
+	CHECK(!strcmp(cmd(fd, "shot", NULL), want));
+	waitpid(S.ctl.last_shot, NULL, 0);
+	close(fd);
+	snprintf(want, sizeof(want), "%s/shot.png", dir);
+	CHECK(access(want, R_OK) == 0);
+	unlink(want);
+
+	/* En gammal socket från ett skal som dog tas bort; finish tar bort den nya. */
+	pk_ctl_finish(&S.ctl);
+	CHECK(access(path, F_OK) != 0);
+	rmdir(dir);
+	pk_ctl_init(&S.ctl, &S.loop, &S.app, NULL, on_touch, NULL, NULL);
+	rig_close();
+}
+
+int main(void)
+{
+	const char *t = getenv("TMPDIR");
+	snprintf(tmpdir, sizeof(tmpdir), "%s/pk-ctl-XXXXXX", t && strlen(t) < 60 ? t : "/tmp");
+	if (!mkdtemp(tmpdir)) {
+		perror("mkdtemp");
+		return 1;
+	}
+	char rt[160];
+	snprintf(rt, sizeof(rt), "%s", tmpdir);
+	setenv("XDG_RUNTIME_DIR", rt, 1);
+	signal(SIGPIPE, SIG_IGN);
+	test_parse();
+	test_shell();
+	test_listen();
+	char p[256];
+	snprintf(p, sizeof(p), "%s/skärm.png", tmpdir);
+	unlink(p);
+	snprintf(p, sizeof(p), "%s/skärm.ppm", tmpdir);
+	unlink(p);
+	rmdir(tmpdir);
+	if (failed) {
+		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
+		return 1;
+	}
+	printf("ok: %d kontroller (kontrollsocket)\n", checks);
+	return 0;
+}
