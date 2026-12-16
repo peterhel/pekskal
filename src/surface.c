@@ -40,6 +40,15 @@ static struct pk_rect screen(const struct pk_comp *c)
 	return (struct pk_rect){ 0, 0, c->w, c->h };
 }
 
+static void damage(struct pk_comp *c, struct pk_rect r)
+{
+	r = pk_rect_intersect(r, screen(c));
+	if (pk_rect_empty(r))
+		return;
+	pk_damage_add(&c->cur, r);
+	c->seq++;
+}
+
 int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h)
 {
 	struct pk_surface *s = &c->surf[id];
@@ -47,7 +56,7 @@ int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int
 	if (!px)
 		return -1;
 	if (s->visible)
-		pk_damage_add(&c->cur, pk_rect_intersect(s->rect, screen(c)));
+		damage(c, s->rect);
 	free(s->fb.px);
 	s->fb = (struct pk_fb){ px, w, h, w };
 	s->rect = (struct pk_rect){ x, y, w, h };
@@ -68,7 +77,7 @@ void pk_surface_damage(struct pk_comp *c, enum pk_surface_id id, struct pk_rect 
 	r = pk_rect_intersect(r, (struct pk_rect){ 0, 0, s->rect.w, s->rect.h });
 	r.x += s->rect.x;
 	r.y += s->rect.y;
-	pk_damage_add(&c->cur, pk_rect_intersect(r, screen(c)));
+	damage(c, r);
 }
 
 void pk_surface_set_visible(struct pk_comp *c, enum pk_surface_id id, bool visible)
@@ -77,12 +86,12 @@ void pk_surface_set_visible(struct pk_comp *c, enum pk_surface_id id, bool visib
 	if (s->visible == visible || !s->fb.px)
 		return;
 	s->visible = visible;
-	pk_damage_add(&c->cur, pk_rect_intersect(s->rect, screen(c)));
+	damage(c, s->rect);
 }
 
 void pk_comp_damage_all(struct pk_comp *c)
 {
-	pk_damage_add(&c->cur, screen(c));
+	damage(c, screen(c));
 }
 
 bool pk_comp_has_damage(const struct pk_comp *c)
