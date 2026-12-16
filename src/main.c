@@ -17,6 +17,8 @@
 #include <sys/timerfd.h>
 #include <unistd.h>
 
+#include <xf86drm.h>
+
 #include "applist.h"
 #include "display.h"
 #include "logbuf.h"
@@ -30,6 +32,7 @@
 #include "ui_shell.h"
 #include "volume.h"
 #include "wl_app.h"
+#include "wl_dmabuf.h"
 #include "wl_launch.h"
 #include "wl_server.h"
 
@@ -240,6 +243,22 @@ static void on_mixer(void *data, int fd, short revents)
 }
 
 /* Mixern, knapparna och uttaget. Saknas mixern blir det ingen volym, men skalet går. */
+/* dmabuf för EGL-klienter, med renderingsnoden bredvid kortet som main_device (den öppnar Mesa). */
+static void enable_dmabuf(struct shell *s)
+{
+	char *node = drmGetRenderDeviceNameFromFd(pk_display_fd(s->disp));
+	struct stat st;
+	struct pk_dmabuf_ctx *ctx = node && !stat(node, &st) ? pk_wl_enable_dmabuf(s->wl, st.st_rdev) : NULL;
+	if (ctx) {
+		fprintf(stderr, "pekskal: dmabuf via %s\n", node);
+		if (s->verbose)
+			pk_dmabuf_set_log(ctx, stderr);
+	} else {
+		fprintf(stderr, "pekskal: ingen dmabuf (renderingsnod %s), bara wl_shm\n", node ? node : "saknas");
+	}
+	free(node);
+}
+
 static void open_volume(struct shell *s, const char *card_id, const char *keys, const char *jack,
 			bool verbose)
 {
@@ -510,6 +529,7 @@ int main(int argc, char **argv)
 	s.wl = pk_wl_create(&s.comp, s.disp, s.m.w_mm, s.m.h_mm);
 	if (!s.wl)
 		goto out;
+	enable_dmabuf(&s);
 	int listen = pk_wl_listen_default(s.wl, socket);
 	if (listen < 0) {
 		fprintf(stderr, "pekskal: kunde inte öppna wayland-socketen %s i XDG_RUNTIME_DIR (%s)\n",
