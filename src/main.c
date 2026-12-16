@@ -21,6 +21,7 @@
 #include "logbuf.h"
 #include "loop.h"
 #include "mm.h"
+#include "prio.h"
 #include "repaint.h"
 #include "surface.h"
 #include "timelog.h"
@@ -282,7 +283,8 @@ static void usage(void)
 			"                [--repaint-ms MS (6, 0 = måla direkt)]\n"
 			"                [--apps FIL] [--app KOMMANDO (\"\" = ingen)] [--app-user ANVÄNDARE (phablet)]\n"
 			"                [--swap-xy] [--invert-x] [--invert-y]\n"
-			"                [--card-id ID (rt5640)] [--keys DEV] [--jack DEV] [--verbose]\n");
+			"                [--card-id ID (rt5640)] [--keys DEV] [--jack DEV] [--verbose]\n"
+			"                [--nice N (-10)]\n");
 }
 
 /*
@@ -329,6 +331,7 @@ int main(int argc, char **argv)
 	unsigned touch_flags = 0;
 	const char *card_id = PK_MIXER_CARD_ID, *keys = NULL, *jack = NULL;
 	bool verbose = false;
+	int nice = PK_PRIO_DEFAULT_NICE;
 	static const struct option opts[] = {
 		{ "card", required_argument, NULL, 'c' },
 		{ "input", required_argument, NULL, 'i' },
@@ -347,6 +350,7 @@ int main(int argc, char **argv)
 		{ "keys", required_argument, NULL, 'k' },
 		{ "jack", required_argument, NULL, 'j' },
 		{ "verbose", no_argument, NULL, 'v' },
+		{ "nice", required_argument, NULL, 'n' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
@@ -364,6 +368,12 @@ int main(int argc, char **argv)
 		case 'k': keys = optarg; break;
 		case 'j': jack = optarg; break;
 		case 'v': verbose = true; break;
+		case 'n':
+			if (sscanf(optarg, "%d", &nice) != 1 || nice < -20 || nice > 19) {
+				usage();
+				return 2;
+			}
+			break;
 		case 'r':
 			if (sscanf(optarg, "%d", &repaint_ms) != 1 || repaint_ms < 0 || repaint_ms > 16) {
 				usage();
@@ -384,6 +394,7 @@ int main(int argc, char **argv)
 		}
 	}
 
+	pk_prio_raise(nice, stderr);
 	static struct shell s;
 	s.touch.fd = -1;
 	s.tfd = -1;

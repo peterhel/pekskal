@@ -1,6 +1,6 @@
 /*
  * Appen som test_wl startar via app-rutorna. Skriver det den ärvde till RAPPORT (uid, öppna
- * fd:er, signalmask, WAYLAND_SOCKET, XDG_RUNTIME_DIR), ansluter via WAYLAND_SOCKET och visar ett
+ * fd:er, signalmask, WAYLAND_SOCKET, XDG_RUNTIME_DIR, nice, ioprio), ansluter via WAYLAND_SOCKET och visar ett
  * enfärgat fönster i den storlek configure säger; ritar om vid varje configure. Lägger sedan
  * till en rad i RAPPORT per händelse: enter, leave, key, close.
  *
@@ -11,11 +11,14 @@
  *   -e  vid tangent: ett protokollfel (klienten kopplas bort) och sedan vänta, levande
  */
 #include <dirent.h>
+#include <linux/ioprio.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <wayland-client.h>
@@ -67,6 +70,8 @@ static void report(void)
 	fprintf(f, "blocked=%d\n", blocked);
 	fprintf(f, "wayland_socket=%s\n", getenv("WAYLAND_SOCKET") ? getenv("WAYLAND_SOCKET") : "");
 	fprintf(f, "xdg_runtime_dir=%s\n", getenv("XDG_RUNTIME_DIR") ? getenv("XDG_RUNTIME_DIR") : "");
+	fprintf(f, "nice=%d\n", getpriority(PRIO_PROCESS, 0));
+	fprintf(f, "ioprio=%ld\n", syscall(SYS_ioprio_get, IOPRIO_WHO_PROCESS, 0));
 	fflush(f);
 }
 
