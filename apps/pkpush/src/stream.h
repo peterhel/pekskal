@@ -54,7 +54,7 @@ struct pp_stream {
 /* conf och st ska leva lika länge som strömmen. Token läses här (pp_token_read). -1 vid fel. */
 int pp_stream_init(struct pp_stream *s, const struct pp_conf *conf, struct pp_state *st, pp_stream_msg_fn on_msg,
 		   void *msg_data, FILE *log);
-/* Ämnena har ändrats : koppla upp igen vid nästa pp_stream_step. */
+/* Ämnena har ändrats, eller vi har sovit: koppla upp igen vid nästa pp_stream_step. */
 void pp_stream_topics(struct pp_stream *s);
 /* ms till nästa gång pp_stream_step behövs (utöver aktivitet på curls fd:er), -1 = aldrig. */
 int pp_stream_timeout_ms(const struct pp_stream *s, uint64_t now_us);

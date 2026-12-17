@@ -70,6 +70,10 @@ pkpush startade), så inget som kom medan strömmen var nere går förlorat (ntf
 standard). Ändras ämnena (register, unregister) kopplas den upp igen direkt. Inga ämnen, eller
 ingen server: ingen anslutning alls.
 
+Efter viloläge (s2idle) står poll:s tid stilla och förbindelsen är troligen död; pkpush märker
+resume (en `timerfd` med `TFD_TIMER_CANCEL_ON_SET`, och skillnaden mellan `CLOCK_BOOTTIME` och
+`CLOCK_MONOTONIC`) och kopplar upp igen direkt, med `since=`.
+
 ## Leverans och väckning
 
 Ett meddelande på en apps ämne går till dess lyssnare (`listen`). Lyssnar ingen köas det (högst

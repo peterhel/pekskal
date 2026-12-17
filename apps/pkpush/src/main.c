@@ -14,6 +14,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -29,6 +30,32 @@ static uint64_t now_us(void)
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+}
+
+/* Tid i viloläge hittills: BOOTTIME räknar den, MONOTONIC inte. */
+static int64_t slept_us(void)
+{
+	struct timespec b, m;
+	clock_gettime(CLOCK_BOOTTIME, &b);
+	clock_gettime(CLOCK_MONOTONIC, &m);
+	return ((int64_t)b.tv_sec - m.tv_sec) * 1000000 + (b.tv_nsec - m.tv_nsec) / 1000;
+}
+
+/*
+ * Väckning ur s2idle: poll:s tid står still under viloläget, och TCP-förbindelsen är troligen död
+ * (NAT, wifi som kopplats ned). En timerfd med TFD_TIMER_CANCEL_ON_SET blir läsbar (ECANCELED)
+ * när kärnan säger att klockan hoppat, vilket den också gör vid resume; ingen kostnad annars.
+ * -1 om det inte går (då märks det vid keepalive-tiden).
+ */
+static int resume_fd(void)
+{
+	int fd = timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK);
+	struct itimerspec it = { .it_value = { .tv_sec = INT32_MAX } };
+	if (fd >= 0 && timerfd_settime(fd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &it, NULL)) {
+		close(fd);
+		fd = -1;
+	}
+	return fd;
 }
 
 struct pkpush {
@@ -195,15 +222,19 @@ int main(int argc, char **argv)
 	sigprocmask(SIG_BLOCK, &sigs, NULL);
 	signal(SIGPIPE, SIG_IGN);
 	int sfd = signalfd(-1, &sigs, SFD_CLOEXEC | SFD_NONBLOCK);
+	int rfd = resume_fd();
+	int64_t slept = slept_us();
 	fprintf(stderr, "pkpush: %d appar registrerade, server %s\n", p.st.n, p.conf.server[0] ? "satt" : "saknas");
 
 	for (bool quit = false; !quit;) {
-		struct curl_waitfd w[PP_CLIENTS + 2];
+		struct curl_waitfd w[PP_CLIENTS + 3];
 		unsigned n = 0;
 		if (sfd >= 0)
 			w[n++] = (struct curl_waitfd){ .fd = sfd, .events = CURL_WAIT_POLLIN };
 		if (lfd >= 0)
 			w[n++] = (struct curl_waitfd){ .fd = lfd, .events = CURL_WAIT_POLLIN };
+		if (rfd >= 0)
+			w[n++] = (struct curl_waitfd){ .fd = rfd, .events = CURL_WAIT_POLLIN };
 		for (int i = 0; i < PP_CLIENTS; i++)
 			if (p.srv.cl[i].fd >= 0)
 				w[n++] = (struct curl_waitfd){ .fd = p.srv.cl[i].fd, .events = CURL_WAIT_POLLIN };
@@ -215,6 +246,17 @@ int main(int argc, char **argv)
 				continue;
 			if (w[i].fd == sfd) {
 				quit = true;
+			} else if (w[i].fd == rfd) {
+				/* Klockan hoppade (eller resume): sätt om timern; har vi sovit, koppla upp igen. */
+				close(rfd);
+				rfd = resume_fd();
+				int64_t z = slept_us();
+				if (z - slept > 1000000) {
+					fprintf(stderr, "pkpush: vaken efter %.0f s viloläge, strömmen kopplas upp igen\n",
+						(z - slept) / 1e6);
+					pp_stream_topics(&p.stream);
+				}
+				slept = z;
 			} else if (w[i].fd == lfd) {
 				for (int c; (c = accept4(lfd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC)) >= 0;)
 					pp_srv_add(&p.srv, c);
