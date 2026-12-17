@@ -1164,6 +1164,62 @@ static void test_sleep_suspend(void)
 	fclose(log);
 }
 
+/* Labbläget: ingen suspend (ingen tid ens), sparas och läses om; en saknad fil är på. Stängs det
+ * av med skärmen av räknas tystnaden från då. */
+static void test_sleep_lab(void)
+{
+	char root[] = "lab_XXXXXX", path[64], buf[256];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(path, sizeof(path), "%s/var/labblage", root); /* katalogen var finns inte än */
+	memset(&Z, 0, sizeof(Z));
+	struct pk_sleep sl;
+	FILE *log = fopen("/dev/null", "w");
+	pk_sleep_init(&sl, &z_ops, NULL, log);
+	CHECK(!sl.lab);
+	snprintf(sl.lab_path, sizeof(sl.lab_path), "%s", path);
+	pk_sleep_lab_load(&sl);
+	CHECK(sl.lab); /* ingen fil: på */
+	uint64_t t = 1000 * MS, sus = PK_SLEEP_SUSPEND_MS * MS;
+
+	pk_sleep_screen(&sl, false, t);
+	CHECK_EQ(Z.freezes, 1); /* allt annat sover som vanligt */
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+	CHECK(!pk_sleep_tick(&sl, t + 10 * sus));
+	CHECK_EQ(Z.suspends, 0);
+	pk_sleep_describe(&sl, t, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=av (labbläge)") != NULL);
+
+	/* Av med skärmen av: nedräkningen börjar nu, inte när skärmen släcktes. */
+	uint64_t now = t + 5 * sus;
+	CHECK_EQ(pk_sleep_set_lab(&sl, false, now), 0);
+	CHECK(!strcmp(got(path), "av\n"));
+	CHECK_EQ(pk_sleep_deadline(&sl), now + sus);
+	pk_sleep_describe(&sl, now, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=om 120 s") != NULL);
+	CHECK(pk_sleep_tick(&sl, now + sus));
+	CHECK_EQ(Z.suspends, 1);
+
+	/* Återläsning: av står kvar, på likaså. */
+	struct pk_sleep sl2;
+	pk_sleep_init(&sl2, &z_ops, NULL, log);
+	snprintf(sl2.lab_path, sizeof(sl2.lab_path), "%s", path);
+	pk_sleep_lab_load(&sl2);
+	CHECK(!sl2.lab);
+	CHECK_EQ(pk_sleep_set_lab(&sl2, true, t), 0);
+	CHECK(!strcmp(got(path), "på\n"));
+	sl2.lab = false;
+	pk_sleep_lab_load(&sl2);
+	CHECK(sl2.lab);
+
+	/* Går inte att spara: läget gäller ändå. */
+	snprintf(sl2.lab_path, sizeof(sl2.lab_path), "%s/finns/inte/heller", path);
+	CHECK_EQ(pk_sleep_set_lab(&sl2, false, t), -1);
+	CHECK(!sl2.lab);
+	fclose(log);
+	snprintf(buf, sizeof(buf), "rm -rf %s", root);
+	CHECK_EQ(system(buf), 0);
+}
+
 /* Strömknappen med sömnen: kort tryck fryser, suspend via pk_power_tick tänder skärmen, och
  * trycket som väckte plattan släcker den inte igen. */
 static void test_power_sleep(void)
@@ -1270,6 +1326,7 @@ int main(void)
 	test_app_freeze();
 	test_sleep_governor();
 	test_sleep_suspend();
+	test_sleep_lab();
 	test_power_sleep();
 	test_ssh_sessions();
 	if (failed) {
