@@ -59,6 +59,9 @@ struct pk_kbd {
 /* Skapa ytan längst ned, rita alla tangenter och visa den. -1 vid fel. */
 int pk_kbd_init(struct pk_kbd *k, struct pk_comp *comp, struct pk_font *font,
 		const struct pk_metrics *m);
+/* Nya mått (skärmen vriden): tangenterna längs nederkanten i den nya bredden, ritade igen. Läget
+ * (bokstäver/siffror, shift) står kvar; nedtryckta fingrar glöms. Syns ytan gör den det efteråt. */
+int pk_kbd_set_metrics(struct pk_kbd *k, const struct pk_metrics *m);
 /* Vart tangenttrycken går. Steg 3 styr om dem till Wayland-klienten här. */
 void pk_kbd_set_on_key(struct pk_kbd *k, pk_kbd_on_key cb, void *data);
 /* En pekhändelse. true om tangentbordet tog den (DOWN på en tangent medan ytan syns, eller samma

@@ -6,9 +6,10 @@
  *   shot [-ppm] [FIL]        det som visas, som PNG (eller PPM) i FIL (absolut sökväg; standard
  *                            shot.png bredvid socketen). Svar 'ok FIL BxH'. En barnprocess
  *                            komponerar, skriver och svarar; anslutningen stängs efter svaret.
- *   tap [-app] X Y           DOWN, PK_CTL_TAP_MS, UP. Svar när UP är skickat. -app: (X, Y) i
- *                            den visade appens koordinater (liggande: som i appens bild), inte
- *                            skärmens; 'fel ingen app visas' annars.
+ *   tap [-app] X Y           DOWN, PK_CTL_TAP_MS, UP, i panelens koordinater (som pekskärmen,
+ *                            oavsett vridning). Svar när UP är skickat. -app: (X, Y) i den visade
+ *                            appens koordinater (som i appens bild), inte panelens; 'fel ingen
+ *                            app visas' annars.
  *   drag X1 Y1 X2 Y2 MS      DOWN, MOTION var PK_CTL_STEP_MS, UP efter MS ms.
  *   key TEXT                 som tangentbordet: hemmets textrad eller den visade appen.
  *                            \n = enter, \b = radera, \\ = \. \{NAMN} = en specialtangent till
@@ -40,6 +41,13 @@
  *   lab on|off|state         labbläget (sleep.h: aldrig suspend), på eller av och sparat, eller
  *                            bara läst. Svar 'ok labbläge på|av', med ' (sparas inte)' efter om
  *                            filen inte gick att skriva; 'fel ingen sömn' utan sömn.
+ *   rotate auto|0|90|180|270|state
+ *                            rotationen (orient.h): auto (accelerometern) eller låst med bilden
+ *                            vriden så många grader medurs, sparat; state läser bara. Svar
+ *                            'ok rotation=auto|låst läge=GRADER skärm=GRADER' (läge: plattans
+ *                            eller låsets, skärm: det som visas, en app kan kräva ett annat), med
+ *                            ' (sparas inte)' efter om filen inte gick att skriva; 'fel ingen
+ *                            rotation' utan.
  *   wake APPID [hög]         från pkpush: väck appen med '|push=APPID' (wake.h). Svar 'ok kör NAMN',
  *                            'ok startar NAMN', 'fel ingen app med push=APPID' eller
  *                            'fel NAMN gick inte att starta'.
@@ -94,6 +102,7 @@ enum pk_ctl_op {
 	PK_CTL_WIFI_STATE,
 	PK_CTL_WAKE,
 	PK_CTL_LAB,
+	PK_CTL_ROTATE,
 };
 
 struct pk_ctl_cmd {

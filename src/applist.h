@@ -1,6 +1,7 @@
 /*
  * Applistan: en app per rad, 'Namn|kommando' med valfria fält efter, i valfri ordning: '|#rrggbb'
- * (rutans färg), '|landscape' (appen visas liggande, se pk_wl_set_landscape), '|ljud' (appen vill
+ * (rutans färg), '|landscape' (appen visas alltid liggande, se wl_app.h), '|stående' (alltid
+ * stående; utan någon av dem följer appen plattan), '|ljud' (appen vill
  * ha ljudkortet: pkspelare släpps när den startas, se wl_app.h), '|mus' (pek blir mus, se
  * pk_wl_set_mouse), '|bakgrund' (appen fryses inte när skärmen släcks), '|icon=VÄRDE' (en PNG-sökväg eller ett ikonnamn, se icon.h), '|kat=TEXT'
  * (kategorin på hemmet, fri text, t.ex. spel eller verktyg; saknas den hamnar appen i Övrigt) och
@@ -34,6 +35,7 @@ struct pk_app_def {
 	bool has_color;
 	uint32_t color; /* 0xrrggbb */
 	bool landscape;
+	bool portrait; /* '|stående' */
 	bool audio; /* '|ljud' */
 	bool mouse; /* '|mus' */
 	bool background; /* '|bakgrund' */

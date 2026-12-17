@@ -11,6 +11,7 @@
 
 #include "audio.h"
 #include "font.h"
+#include "orient.h"
 #include "sleep.h"
 #include "timelog.h"
 #include "ui_shell.h"
@@ -28,10 +29,10 @@
 #define GAP_MM 3.0
 
 static const char *const labels[PK_POWER_BUTTONS] = { "Starta om skalet", "Starta om", "Stäng av",
-							"Starta om ljudet", "Labbläge", "Avbryt" };
+							"Starta om ljudet", "Labbläge", "Rotation", "Avbryt" };
 static const char *const busy[PK_POWER_CANCEL] = { "Startar om skalet …", "Startar om …", "Stänger av …",
-						   "Startar om ljudet …", NULL };
-static const char *const verbs[PK_POWER_CANCEL] = { NULL, "reboot", "poweroff", NULL, NULL };
+						   "Startar om ljudet …", NULL, NULL };
+static const char *const verbs[PK_POWER_CANCEL] = { NULL, "reboot", "poweroff", NULL, NULL, NULL };
 
 static void draw(struct pk_power *p)
 {
@@ -48,15 +49,40 @@ static void draw(struct pk_power *p)
 		/* Valt: bara vad som händer, inga knappar. */
 		pk_font_draw_centered(p->font, p->text_px, fb, all, busy[p->chosen], TEXT_FG);
 	} else {
-		char lab[32];
+		char lab[32], rot[32];
 		snprintf(lab, sizeof(lab), "Labbläge: %s", !p->sleep ? "-" : p->sleep->lab ? "på" : "av");
+		snprintf(rot, sizeof(rot), "Rotation: %s", !p->orient ? "-" : p->orient->lock < 0 ? "auto" : "låst");
 		for (int i = 0; i < PK_POWER_BUTTONS; i++) {
-			uint32_t bg = i == p->pressed ? BTN_DOWN : i == PK_POWER_CANCEL || i == PK_POWER_LAB ? BTN_BG : BTN_WARN;
-			pk_fb_fill(fb, p->btn[i], bg);
-			pk_font_draw_centered(p->font, p->text_px, fb, p->btn[i], i == PK_POWER_LAB ? lab : labels[i], TEXT_FG);
+			bool warn = i != PK_POWER_CANCEL && i != PK_POWER_LAB && i != PK_POWER_ROT;
+			pk_fb_fill(fb, p->btn[i], i == p->pressed ? BTN_DOWN : warn ? BTN_WARN : BTN_BG);
+			const char *text = i == PK_POWER_LAB ? lab : i == PK_POWER_ROT ? rot : labels[i];
+			pk_font_draw_centered(p->font, p->text_px, fb, p->btn[i], text, TEXT_FG);
 		}
 	}
 	pk_surface_damage(p->comp, PK_SURF_MENU, all);
+}
+
+/*
+ * Knapparna under varandra, menyn så hög som de behöver och mitt på skärmen. Ryms de inte (skärmen
+ * ligger) blir knapparna lägre, så att menyn får en kant ovanför och under.
+ */
+static int layout(struct pk_power *p)
+{
+	const struct pk_metrics *m = &p->m;
+	double w = m->w_mm - 2 * PK_POWER_PAD_MM < PK_POWER_MENU_W_MM ? m->w_mm - 2 * PK_POWER_PAD_MM : PK_POWER_MENU_W_MM;
+	double bh = PK_POWER_BTN_H_MM, gaps = (PK_POWER_BUTTONS - 1) * GAP_MM;
+	double room = m->h_mm - 4 * PK_POWER_PAD_MM - gaps;
+	if (bh * PK_POWER_BUTTONS > room)
+		bh = room / PK_POWER_BUTTONS;
+	double h = 2 * PK_POWER_PAD_MM + PK_POWER_BUTTONS * bh + gaps;
+	p->rect = pk_mm_rect(m, (m->w_mm - w) / 2, (m->h_mm - h) / 2, w, h);
+	for (int i = 0; i < PK_POWER_BUTTONS; i++) {
+		struct pk_rect b = pk_mm_rect(m, (m->w_mm - w) / 2 + PK_POWER_PAD_MM,
+					      (m->h_mm - h) / 2 + PK_POWER_PAD_MM + i * (bh + GAP_MM),
+					      w - 2 * PK_POWER_PAD_MM, bh);
+		p->btn[i] = (struct pk_rect){ b.x - p->rect.x, b.y - p->rect.y, b.w, b.h };
+	}
+	return pk_surface_alloc(p->comp, PK_SURF_MENU, p->rect.x, p->rect.y, p->rect.w, p->rect.h);
 }
 
 int pk_power_init(struct pk_power *p, struct pk_ui *ui, struct pk_display *disp, struct pk_wl *wl,
@@ -75,19 +101,21 @@ int pk_power_init(struct pk_power *p, struct pk_ui *ui, struct pk_display *disp,
 	p->exec = pk_power_exec_default;
 	p->exec_data = log;
 	pk_powerkey_init(&p->key);
-	/* Knapparna under varandra, menyn så hög som de behöver och mitt på skärmen. */
-	const struct pk_metrics *m = &p->m;
-	double w = m->w_mm - 2 * PK_POWER_PAD_MM < PK_POWER_MENU_W_MM ? m->w_mm - 2 * PK_POWER_PAD_MM : PK_POWER_MENU_W_MM;
-	double h = 2 * PK_POWER_PAD_MM + PK_POWER_BUTTONS * PK_POWER_BTN_H_MM + (PK_POWER_BUTTONS - 1) * GAP_MM;
-	p->rect = pk_mm_rect(m, (m->w_mm - w) / 2, (m->h_mm - h) / 2, w, h);
-	for (int i = 0; i < PK_POWER_BUTTONS; i++) {
-		struct pk_rect b = pk_mm_rect(m, (m->w_mm - w) / 2 + PK_POWER_PAD_MM,
-					      (m->h_mm - h) / 2 + PK_POWER_PAD_MM + i * (PK_POWER_BTN_H_MM + GAP_MM),
-					      w - 2 * PK_POWER_PAD_MM, PK_POWER_BTN_H_MM);
-		p->btn[i] = (struct pk_rect){ b.x - p->rect.x, b.y - p->rect.y, b.w, b.h };
+	p->text_px = pk_mm_to_px_y(&p->m, TEXT_MM);
+	return layout(p);
+}
+
+int pk_power_set_metrics(struct pk_power *p, const struct pk_metrics *m)
+{
+	p->m = *m;
+	p->pressed = -1;
+	if (layout(p))
+		return -1;
+	if (p->menu) {
+		pk_surface_set_visible(p->comp, PK_SURF_MENU, true);
+		draw(p);
 	}
-	p->text_px = pk_mm_to_px_y(m, TEXT_MM);
-	return pk_surface_alloc(p->comp, PK_SURF_MENU, p->rect.x, p->rect.y, p->rect.w, p->rect.h);
+	return 0;
 }
 
 bool pk_power_screen_on(const struct pk_power *p)
@@ -214,6 +242,13 @@ static void choose(struct pk_power *p, int i, uint64_t now_us)
 			draw(p);
 		return;
 	}
+	if (i == PK_POWER_ROT) {
+		if (p->orient)
+			pk_power_set_rotation(p, p->orient->lock < 0 ? pk_orient_get(p->orient) : -1, now_us);
+		else
+			draw(p);
+		return;
+	}
 	if (i == PK_POWER_AUDIO) {
 		if (start_audio(p, now_us, false))
 			show_menu(p, false);
@@ -233,6 +268,19 @@ int pk_power_set_lab(struct pk_power *p, bool on, uint64_t now_us)
 	if (!p->sleep)
 		return -1;
 	int ret = pk_sleep_set_lab(p->sleep, on, now_us);
+	if (p->menu && p->chosen < 0)
+		draw(p);
+	return ret;
+}
+
+int pk_power_set_rotation(struct pk_power *p, int lock, uint64_t now_us)
+{
+	if (!p->orient)
+		return -1;
+	int ret = pk_orient_set_lock(p->orient, lock);
+	pk_orient_set_active(p->orient, !p->off, now_us);
+	if (p->app)
+		pk_app_set_device_rot(p->app, pk_orient_get(p->orient));
 	if (p->menu && p->chosen < 0)
 		draw(p);
 	return ret;

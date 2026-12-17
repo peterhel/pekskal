@@ -23,6 +23,7 @@
 #include "ctl.h"
 #include "display.h"
 #include "loop.h"
+#include "orient.h"
 #include "power.h"
 #include "sleep.h"
 #include "surface.h"
@@ -120,6 +121,14 @@ static void test_parse(void)
 	CHECK(c.op == PK_CTL_LAB && c.n[0] == 0);
 	CHECK_EQ(pk_ctl_parse("lab state", &c, &err), 0);
 	CHECK(c.op == PK_CTL_LAB && c.n[0] == 2);
+	CHECK_EQ(pk_ctl_parse("rotate auto\n", &c, &err), 0);
+	CHECK(c.op == PK_CTL_ROTATE && c.n[0] == -1);
+	CHECK_EQ(pk_ctl_parse("rotate 270", &c, &err), 0);
+	CHECK(c.op == PK_CTL_ROTATE && c.n[0] == 3);
+	CHECK_EQ(pk_ctl_parse("rotate 0", &c, &err), 0);
+	CHECK(c.op == PK_CTL_ROTATE && c.n[0] == 0);
+	CHECK_EQ(pk_ctl_parse("rotate state", &c, &err), 0);
+	CHECK(c.op == PK_CTL_ROTATE && c.n[0] == 4);
 	/* Specialtangenter: kvar som PK_CTL_SPECIAL NAMN }. */
 	CHECK_EQ(pk_ctl_parse("key a\\{esc}\\{ctrl+f5}\\{ctrl+shift+c}{}", &c, &err), 0);
 	CHECK(!strcmp(c.arg, "a\x01" "esc}\x01" "ctrl+f5}\x01" "ctrl+shift+c}{}"));
@@ -141,6 +150,7 @@ static void test_parse(void)
 		"shot /a /b", "shot -ppm rel.ppm", "back nu", "state x", "tap 1 99999999999",
 		"power", "power kort", "power short long", "screen on", "restart-shell nu",
 		"restart-audio nu", "sleep-state nu", "wifi-state nu", "lab", "lab på", "lab on off",
+		"rotate", "rotate 45", "rotate 90 180", "rotate låst", "rotate -90",
 		"key-meta nu", "key \\{", "key \\{esc", "key \\{}", "key \\{f13}", "key \\{f0}", "key \\{f05}",
 		"key \\{ctrl+}", "key \\{ctrl+ab}", "key \\{Esc}", "key \\{☺}", "key \x01",
 	};
@@ -213,10 +223,12 @@ static void on_wl(void *data, int fd, short revents)
 	pk_wl_dispatch(S.wl);
 }
 
-/* Som main: samma väg som pekskärmen. */
-static void on_touch(void *data, const struct pk_touch_event *ev)
+/* Som main: samma väg som pekskärmen, panelens punkt vriden till skärmens. */
+static void on_touch(void *data, const struct pk_touch_event *pev)
 {
 	(void)data;
+	struct pk_touch_event e = *pev, *ev = &e;
+	pk_comp_from_phys(&S.comp, pev->x, pev->y, &e.x, &e.y);
 	if (pk_power_touch(&S.power, ev, pk_now_us()))
 		return;
 	if (S.nev < (int)(sizeof(S.ev) / sizeof(S.ev[0])))
@@ -573,7 +585,7 @@ static void test_shell(void)
 	CHECK_EQ(st.key[6].mods, 0);
 	/* key-meta: en stående app → raden överst, igen → Hem; på hemmet inget. */
 	CHECK_STR(cmd(fd, "key-meta", c), "ok rad");
-	CHECK(S.comp.surf[PK_SURF_BAR].visible && !S.comp.surf[PK_SURF_BAR].rot);
+	CHECK(S.comp.surf[PK_SURF_BAR].visible && S.comp.rot == 0);
 	CHECK_EQ(S.app.cur, 0);
 	CHECK_STR(cmd(fd, "key-meta", c), "ok hem");
 	CHECK_EQ(S.app.cur, -1);
@@ -755,6 +767,36 @@ static void test_power(void)
 	CHECK_STR(cmd(fd, "lab on", NULL), "ok labbläge på (sparas inte)");
 	S.power.sleep = NULL;
 	CHECK_STR(cmd(fd, "lab state", NULL), "fel ingen sömn");
+
+	/* Rotationen: låst i ett läge (skärmen vrids, sparat), auto igen; tap är panelens punkt, vriden
+	 * till skärmens. */
+	CHECK_STR(cmd(fd, "rotate state", NULL), "fel ingen rotation");
+	struct pk_orient o;
+	char rpath[160];
+	snprintf(rpath, sizeof(rpath), "%s/rotation", tmpdir);
+	pk_orient_init(&o, NULL, rpath, NULL);
+	S.power.orient = &o;
+	CHECK_STR(cmd(fd, "rotate state", NULL), "ok rotation=auto läge=0 skärm=0");
+	CHECK_STR(cmd(fd, "rotate 90", NULL), "ok rotation=låst läge=90 skärm=90");
+	CHECK(S.comp.rot == 1 && S.comp.w == 1280);
+	FILE *rf = fopen(rpath, "r");
+	char rbuf[16] = "";
+	if (rf) {
+		CHECK(fgets(rbuf, sizeof(rbuf), rf) != NULL);
+		fclose(rf);
+	}
+	CHECK(!strcmp(rbuf, "90\n"));
+	int rnev = S.nev;
+	CHECK_STR(cmd(fd, "tap 700 100", NULL), "ok");
+	CHECK(S.nev >= rnev + 2 && S.ev[rnev].type == PK_TOUCH_DOWN && S.ev[rnev].x == 100 && S.ev[rnev].y == 800 - 1 - 700);
+	S.nev = nev;
+	CHECK_STR(cmd(fd, "tap 1279 10", NULL), "fel utanför skärmen (800x1280)");
+	CHECK_STR(cmd(fd, "rotate 180", NULL), "ok rotation=låst läge=180 skärm=180");
+	CHECK_STR(cmd(fd, "rotate auto", NULL), "ok rotation=auto läge=180 skärm=180"); /* sensorn tar över därifrån */
+	snprintf(o.lock_path, sizeof(o.lock_path), "/finns/inte/rotation");
+	CHECK_STR(cmd(fd, "rotate 0", NULL), "ok rotation=låst läge=0 skärm=0 (sparas inte)");
+	S.power.orient = NULL;
+	unlink(rpath);
 
 	CHECK_STR(cmd(fd, "power long", NULL), "ok meny");
 	CHECK_STR(cmd(fd, "power short", NULL), "ok meny stängd");

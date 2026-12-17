@@ -25,6 +25,7 @@ struct pk_ui {
 	struct pk_font *font;
 	struct pk_home home;
 	struct pk_kbd kbd;
+	struct pk_metrics m0;   /* panelens mått, ovriden; de nuvarande är home.m */
 	struct pk_timelog *log; /* NULL = ingen loggning; sätts efter pk_ui_init */
 };
 
@@ -32,6 +33,9 @@ struct pk_ui {
 int pk_ui_init(struct pk_ui *ui, struct pk_comp *comp, const struct pk_metrics *m,
 	       const char *font_path);
 void pk_ui_finish(struct pk_ui *ui);
+/* Vrid skärmen q kvartsvarv (pk_comp_set_rot) och lägg ut hemmet och tangentbordet igen för den.
+ * Ingenting om den redan är vriden så. -1 utan minne. */
+int pk_ui_rotate(struct pk_ui *ui, int q);
 /*
  * Tangentbordet först (det ligger överst), sedan hemmet om inte en synlig app-yta täcker punkten.
  * false = ingen tog trycket; det är appens (steg 3) eller ingens.

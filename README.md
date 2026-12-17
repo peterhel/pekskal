@@ -50,7 +50,7 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|bakgrund][|icon=VÄRDE][|kat=TEXT][|push=APPID]
+    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
@@ -97,21 +97,31 @@ blandas mot rutans färg och får rundade hörn; bara den skalade bilden (ca 70 
 inte. En ikon som saknas, är trasig, större än 4 MB eller över 4096 px ger en rad på stderr och
 rutan får bokstaven. PNG-avkodningen är `third_party/stb_image.h` (v2.34, public domain/MIT).
 
-`|landscape` gör appen liggande i helskärm: medan den visas täcker appytan hela skärmen (ingen
-textrad, inget tangentbord) och appen får configure med bredd > höjd, på plattan 1280 x 800.
-Skalet vrider bilden 90° medurs när det kopierar den till skärmen (i CPU, bara det skadade), så
-plattan ska hållas vriden moturs; pek vrids tillbaka till appens koordinater. Läget väljs i listan,
-inte av appen: en Android-app med `screenOrientation="landscape"` eller `userLandscape` får raden
-när den läggs in (ATL behöver inget eget protokoll, den ritar bara i den storlek configure ger).
+Skärmen följer plattan. Skalet läser accelerometern direkt ur IIO (`--accel`, standard
+`/sys/bus/iio/devices`, `""` = ingen; sensorfwd behövs inte), rättar värdena med
+`in_accel_mount_matrix` och byter läge först när plattan lutar 35° bortom gränsen (45°) och
+ligger stilla så i 500 ms; nästan plant räknas inte. Sensorn läses högst 4 gånger i sekunden och
+bara med skärmen på och rotationen på auto; `in_accel_sampling_frequency` sätts till det lägsta
+som räcker och återställs när skalet avslutas. Hela bilden vrids i CPU när den kopieras till
+panelen (bara det skadade): hemmet, raden, laddaren, notiser, volymlisten, strömmenyn och
+tangentbordet läggs ut för den vridna skärmen, och pek vrids tillbaka. Hemmet liggande har fler
+kolumner. En app utan krav följer plattan: den får configure och `wl_output` i appytans nya
+storlek (liggande 1280 x 800 minus tangentbordet, som ligger längs nederkanten).
 
-Varje app ser en `wl_output` lika stor som sin appyta (liggande 1280 x 800, stående appytan från
-skärmens överkant till tangentbordet), med millimetrarna i samma proportion; byter appen läge skickas den
-om, med `done`. Fönster är alltid appytans storlek, MAXIMIZED; en app som ber om helskärm
-(`set_fullscreen`, SDL) får FULLSCREEN i stället, och MAXIMIZED igen efter `unset_fullscreen`.
+`|landscape` gör appen liggande i helskärm: medan den visas täcker appytan hela skärmen (ingen
+textrad, inget tangentbord) och appen får configure med bredd > höjd, på plattan 1280 x 800. Den
+vänds efter hur plattan hålls liggande; står plattan visas den i det senaste liggande läget (från
+start bilden vriden 90° medurs, plattan vriden moturs). `|stående` håller appen stående på samma
+sätt. Läget väljs i listan, inte av appen: en Android-app med `screenOrientation="landscape"` eller
+`userLandscape` får raden när den läggs in (ATL behöver inget eget protokoll, den ritar bara i den
+storlek configure ger).
+
+Rotationslåset: `Rotation: auto/låst` i strömmenyn låser skärmen i det läge den har (sensorn läses
+inte), eller släpper den; `pkctl rotate 0|90|180|270` låser i ett visst läge och `pkctl rotate
+auto` släpper. Låset sparas i `/var/lib/pekskal/rotation` (`auto` eller graderna).
 
 Vägen tillbaka är Windows-knappen. Medan en app visas tar den fram raden `< Hem  Esc  Meny  namn  ×`
-överst: stående längs skärmens överkant, liggande överst i det liggande läget (längs plattans högra
-långsida). Tryck på raden går aldrig till appen. Raden göms efter 4 s;
+överst på skärmen i dess vridning. Tryck på raden går aldrig till appen. Raden göms efter 4 s;
 ett tryck på Esc eller Meny räknar om tiden. `< Hem` och `×` gör som i textraden, `Esc` skickar Esc
 och `Meny` Ctrl+F5 till appen (ScummVM: hoppa över intro, menyn). Ett andra tryck på
 Windows-knappen medan raden syns går Hem. På hemmet gör den inget. Själva tangenten går aldrig till appen. Skalet tar den från pekskärmens ström (Goodix
@@ -171,8 +181,9 @@ inte att ta den skriver skalet en rad på stderr och låter knappen vara. Kort t
 skärmen av (DPMS) eller på igen. Medan den är av målas och flippas inget, appernas
 frame-callbacks stryps som för dolda appar och tryck på pekskärmen kastas; volymknapparna
 fungerar. Långt tryck (700 ms, medan knappen hålls): en meny mitt på skärmen med Starta om skalet,
-Starta om, Stäng av, Starta om ljudet, Labbläge: på/av och Avbryt (tänder först om skärmen var
-av). Labbläge växlar läget (se nedan) och menyn står kvar med det nya. Ett kort tryck
+Starta om, Stäng av, Starta om ljudet, Labbläge: på/av, Rotation: auto/låst och Avbryt (tänder
+först om skärmen var av). Labbläge och Rotation växlar läget (se ovan och nedan) och menyn står
+kvar med det nya; liggande blir knapparna lägre så att menyn ryms. Ett kort tryck
 eller Avbryt stänger den. De tre första valen skickar close till apparna och väntar tills de gått
 (högst 2 s). Starta om och
 Stäng av kör sedan `systemctl reboot` respektive `systemctl poweroff` (fork + exec, utdata till
@@ -308,7 +319,7 @@ släpps in. Över SSH:
 
     sudo ./pkctl shot                  # ok /run/pekskal/shot.png 800x1280
     sudo ./pkctl shot -ppm /tmp/s.ppm
-    sudo ./pkctl tap 400 600           # DOWN, 50 ms, UP
+    sudo ./pkctl tap 400 600           # DOWN, 50 ms, UP; panelens koordinater, som pekskärmen
     sudo ./pkctl drag 400 900 400 300 500
     sudo ./pkctl key 'hej\n'           # \n enter, \b radera, \\ bakstreck
     sudo ./pkctl key '\{ctrl+f5}'      # specialtangent till appen: \{esc} \{f1}…\{f12} \{enter}
@@ -327,6 +338,8 @@ släpps in. Över SSH:
     sudo ./pkctl sleep-state           # skärmen, frysta appar, governor, suspend-nedräkning
     sudo ./pkctl wifi-state            # wifi-vakten: senaste svar från gatewayen, steg, antal tapp
     sudo ./pkctl lab off               # labbläget av (on, state): ok labbläge av
+    sudo ./pkctl rotate 90             # låst liggande (0 90 180 270 auto state):
+                                       # ok rotation=låst läge=90 skärm=90
     sudo ./pkctl wake org.ex.chatt hög # som pkpush: väck appen med push=org.ex.chatt
 
 `wake APPID [hög]` kommer från pkpush (`apps/pkpush`) när ett push-meddelande kommit till en app

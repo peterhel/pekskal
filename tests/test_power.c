@@ -21,6 +21,7 @@
 #include "audio.h"
 #include "cgroup.h"
 #include "display_priv.h"
+#include "orient.h"
 #include "power.h"
 #include "powerkey.h"
 #include "sleep.h"
@@ -305,6 +306,12 @@ static void test_screen(void)
 	rig_close();
 }
 
+static void rotated(void *data, const struct pk_metrics *m)
+{
+	(void)data;
+	CHECK_EQ(pk_power_set_metrics(&S.power, m), 0);
+}
+
 /* Menyn i 107x172 mm (800x1280): mitt på, knappar minst 12 mm höga, inga överlapp. */
 static void test_menu_layout(void)
 {
@@ -324,12 +331,14 @@ static void test_menu_layout(void)
 		for (int j = 0; j < i; j++)
 			CHECK(pk_rect_empty(pk_rect_intersect(b, p->btn[j])));
 	}
-	/* Ordningen uppifrån: Starta om skalet, Starta om, Stäng av, Starta om ljudet, Labbläge, Avbryt. */
+	/* Ordningen uppifrån: Starta om skalet, Starta om, Stäng av, Starta om ljudet, Labbläge, Rotation,
+	 * Avbryt. */
 	CHECK(p->btn[PK_POWER_SHELL].y < p->btn[PK_POWER_REBOOT].y);
 	CHECK(p->btn[PK_POWER_REBOOT].y < p->btn[PK_POWER_POWEROFF].y);
 	CHECK(p->btn[PK_POWER_POWEROFF].y < p->btn[PK_POWER_AUDIO].y);
 	CHECK(p->btn[PK_POWER_AUDIO].y < p->btn[PK_POWER_LAB].y);
-	CHECK(p->btn[PK_POWER_LAB].y < p->btn[PK_POWER_CANCEL].y);
+	CHECK(p->btn[PK_POWER_LAB].y < p->btn[PK_POWER_ROT].y);
+	CHECK(p->btn[PK_POWER_ROT].y < p->btn[PK_POWER_CANCEL].y);
 
 	/* Synlig och överst: menyns färg på skärmen, inte hemmets. */
 	pk_power_action(&S.power, PK_POWER_LONG, 1000 * MS);
@@ -342,6 +351,31 @@ static void test_menu_layout(void)
 	CHECK(cancel != reboot);
 	CHECK(screen_px(p->rect.x + 1, p->rect.y + 1) != reboot);
 	pk_fb_write_ppm(pk_display_front(S.disp), "power_menu.ppm");
+
+	/* Skärmen vrids medan menyn är öppen (som main: rot_cb): mitt på den liggande skärmen, lägre
+	 * knappar som ryms, ritad igen; Avbryt fungerar i skärmens koordinater. */
+	S.app.rot_cb = rotated;
+	pk_app_set_device_rot(&S.app, 1);
+	CHECK(S.power.menu && S.comp.surf[PK_SURF_MENU].visible);
+	CHECK(p->rect.x >= 0 && p->rect.y > 0 && p->rect.x + p->rect.w <= SCREEN_H && p->rect.y + p->rect.h < SCREEN_W);
+	CHECK(abs(p->rect.x + p->rect.w / 2 - SCREEN_H / 2) <= 1);
+	CHECK(abs(p->rect.y + p->rect.h / 2 - SCREEN_W / 2) <= 1);
+	for (int i = 0; i < PK_POWER_BUTTONS; i++) {
+		struct pk_rect b = p->btn[i];
+		CHECK(b.h >= PK_ZONE_MIN_MM * px_per_mm);
+		CHECK(pk_rect_contains((struct pk_rect){ 0, 0, p->rect.w, p->rect.h }, b));
+		for (int j = 0; j < i; j++)
+			CHECK(pk_rect_empty(pk_rect_intersect(b, p->btn[j])));
+	}
+	frame(1100 * MS);
+	frame(1110 * MS);
+	pk_comp_to_phys(&S.comp, p->rect.x + p->btn[PK_POWER_REBOOT].x + 2, p->rect.y + p->btn[PK_POWER_REBOOT].y + 2, &x, &y);
+	CHECK_EQ(screen_px(x, y), reboot);
+	pk_fb_write_ppm(pk_display_front(S.disp), "power_menu_rot.ppm");
+	btn_center(PK_POWER_CANCEL, &x, &y);
+	touch(PK_TOUCH_DOWN, 0, x, y, 1200 * MS);
+	touch(PK_TOUCH_UP, 0, x, y, 1250 * MS);
+	CHECK(!S.power.menu);
 	rig_close();
 }
 
@@ -1279,6 +1313,85 @@ static void test_menu_lab(void)
 	CHECK_EQ(system(cmd), 0);
 }
 
+/*
+ * Rotation: auto/låst i menyn: låser i det läge som gäller, sparat, och menyn står kvar med det
+ * nya; låst följer skärmen inte sensorn; auto igen och sensorn vrider skärmen (och menyn följer).
+ */
+static void test_menu_rot(void)
+{
+	if (rig_open())
+		return;
+	uint64_t t = 1000 * MS;
+	int x, y;
+	char root[] = "mrot_XXXXXX", path[64];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(path, sizeof(path), "%s/rotation", root);
+	S.app.rot_cb = rotated;
+
+	/* Utan orient: knappen gör ingenting, menyn står kvar. */
+	pk_power_action(&S.power, PK_POWER_LONG, t);
+	btn_center(PK_POWER_ROT, &x, &y);
+	tap(x, y, t + 100 * MS);
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+
+	struct pk_orient o;
+	pk_orient_init(&o, NULL, path, logf);
+	S.power.orient = &o;
+	CHECK_EQ(pk_power_set_rotation(&S.power, -1, t), 0);
+	frame(t + 110 * MS);
+	struct pk_rect b = S.power.btn[PK_POWER_ROT];
+	b.x += S.power.rect.x;
+	b.y += S.power.rect.y;
+	uint32_t sum_auto = 0, sum_locked = 0;
+	for (int yy = b.y; yy < b.y + b.h; yy++)
+		for (int xx = b.x; xx < b.x + b.w; xx++)
+			sum_auto = sum_auto * 31 + screen_px(xx, yy);
+	/* Låst i nuvarande läget (stående). */
+	tap(x, y, t + 200 * MS);
+	CHECK_EQ(o.lock, 0);
+	CHECK(!strcmp(got(path), "0\n"));
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+	frame(t + 210 * MS);
+	for (int yy = b.y; yy < b.y + b.h; yy++)
+		for (int xx = b.x; xx < b.x + b.w; xx++)
+			sum_locked = sum_locked * 31 + screen_px(xx, yy);
+	CHECK(sum_auto != sum_locked); /* 'Rotation: auto' blev 'Rotation: låst' */
+	/* Plattan vrids medan det är låst: ingenting. */
+	CHECK(!pk_orient_decide(&o, 9.8, 0, 0, t));
+	CHECK(!pk_orient_decide(&o, 9.8, 0, 0, t + 600 * MS));
+	CHECK_EQ(pk_orient_get(&o), 0);
+	CHECK_EQ(S.comp.rot, 0);
+	/* Auto igen: sensorn börjar i det låsta läget, sedan vrider plattan skärmen och menyn. */
+	tap(x, y, t + 300 * MS);
+	CHECK_EQ(o.lock, -1);
+	CHECK(!strcmp(got(path), "auto\n"));
+	CHECK_EQ(S.comp.rot, 0);
+	CHECK(!pk_orient_decide(&o, 9.8, 0, 0, t + 400 * MS));
+	CHECK(pk_orient_decide(&o, 9.8, 0, 0, t + 900 * MS));
+	pk_app_set_device_rot(&S.app, pk_orient_get(&o)); /* som main efter pk_orient_tick */
+	CHECK_EQ(S.comp.rot, 1);
+	CHECK(S.power.menu && S.power.rect.x + S.power.rect.w <= SCREEN_H);
+	/* Låst liggande från menyn (skärmens koordinater), sedan upp och ned via set_rotation. */
+	btn_center(PK_POWER_ROT, &x, &y);
+	tap(x, y, t + 1000 * MS);
+	CHECK_EQ(o.lock, 1);
+	CHECK(!strcmp(got(path), "90\n"));
+	CHECK_EQ(pk_power_set_rotation(&S.power, 2, t + 1100 * MS), 0);
+	CHECK_EQ(S.comp.rot, 2);
+	CHECK(!strcmp(got(path), "180\n"));
+	/* Med skärmen av läses ingen sensor (och låst inte heller). */
+	pk_orient_set_active(&o, false, t);
+	CHECK_EQ(pk_orient_deadline(&o), 0);
+	S.power.orient = NULL;
+	S.app.rot_cb = NULL;
+	rig_close();
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
 /* Strömknappen med sömnen: kort tryck fryser, suspend via pk_power_tick tänder skärmen, och
  * trycket som väckte plattan släcker den inte igen. */
 static void test_power_sleep(void)
@@ -1581,6 +1694,7 @@ int main(void)
 	test_sleep_suspend();
 	test_sleep_lab();
 	test_menu_lab();
+	test_menu_rot();
 	test_power_sleep();
 	test_ssh_sessions();
 	test_wifi();

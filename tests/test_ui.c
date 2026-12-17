@@ -20,6 +20,8 @@
 #include "ui_bar.h"
 #include "ui_home.h"
 #include "ui_load.h"
+#include "ui_note.h"
+#include "ui_vol.h"
 #include "ui_shell.h"
 #include "zones.h"
 
@@ -1343,7 +1345,7 @@ static void test_applist(void)
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus, bakgrund, icon=…, kat=… eller push=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, icon=…, kat=… eller push=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
@@ -1351,6 +1353,17 @@ static void test_applist(void)
 	CHECK(strstr(errbuf, "test.conf:24: fälten")); /* 'Mus' likaså */
 	CHECK(strstr(errbuf, "test.conf:20: tom ikon"));
 	CHECK(strstr(errbuf, "test.conf:21: fälten"));
+	free(errbuf);
+
+	/* stående: alltid stående; inte ihop med landscape. */
+	l.n = 0;
+	errbuf = NULL;
+	err = open_memstream(&errbuf, &errlen);
+	CHECK_EQ(pk_applist_parse(&l, "Bok|bok| stående |#102030\nBåda|b|landscape|stående\nFel|f|Stående\n", "s.conf", err), 1);
+	fclose(err);
+	CHECK(l.a[0].portrait && !l.a[0].landscape && l.a[0].color == 0x102030);
+	CHECK(strstr(errbuf, "s.conf:2: landscape och stående samtidigt"));
+	CHECK(strstr(errbuf, "s.conf:3: fälten"));
 	free(errbuf);
 
 	/* push=APPID: pkpush:s id, bara tecken som inte behöver citeras. */
@@ -1586,8 +1599,8 @@ static void test_appwatch(void)
 	rmdir(dir);
 }
 
-/* Raden över en liggande app: en vriden remsa längs högra långsidan, gömd efter 4 s (falsk
- * klocka), Esc och Meny räknar om tiden; zonerna träffas genom vridningen. */
+/* Raden över en app: överst på skärmen, gömd efter 4 s (falsk klocka), Esc och Meny räknar om
+ * tiden. Liggande skärm (läge 1): remsan längs panelens högra långsida, bredare knappar. */
 static void test_bar(void)
 {
 	struct rig r;
@@ -1596,38 +1609,73 @@ static void test_bar(void)
 	struct pk_bar b;
 	CHECK_EQ(pk_bar_init(&b, &r.c, r.ui.font, &r.m), 0);
 	const struct pk_surface *s = &r.c.surf[PK_SURF_BAR];
-	CHECK(s->rot && !s->visible);
-	CHECK_EQ(s->rect.x + s->rect.w, 800);
-	CHECK_EQ(s->rect.y, 0);
-	CHECK_EQ(s->rect.h, 1280);
-	CHECK_EQ(s->fb.w, 1280);
-	CHECK_EQ(s->fb.h, s->rect.w);
-	CHECK(s->rect.w >= 90 && s->rect.w <= 110); /* 12 mm */
+	CHECK(!s->visible);
+	CHECK(s->rect.x == 0 && s->rect.y == 0 && s->rect.w == 800 && s->fb.w == 800);
+	CHECK(s->rect.h >= 90 && s->rect.h <= 110); /* 12 mm */
 	CHECK(!pk_bar_visible(&b));
 	CHECK_EQ(pk_bar_deadline(&b), 0);
 
-	/* Radens (x, y) på skärmen: (rect.x + rect.w - 1 - y, x). */
-#define BAR_PT(rr) (s->rect.x + s->rect.w - 1 - ((rr).y + (rr).h / 2)), ((rr).x + (rr).w / 2)
-	uint64_t t0 = 1000000000;
-	CHECK_EQ(pk_bar_show(&b, "ScummVM", true, t0), 0);
+	/* Stående: en rak remsa överst, hela bredden. */
+	uint64_t t2 = 1000000000;
+	CHECK_EQ(pk_bar_show(&b, "ScummVM", t2), 0);
+	CHECK(s->visible && pk_bar_visible(&b));
+	CHECK(b.close.x + b.close.w <= 800 && b.close.x + b.close.w > 790); /* × i högra hörnet */
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "bar-port.ppm"), 0);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 400, 2) & 0xffffff, 0xf4f4f0);
+	int port_home_w = b.home.w;
+#define BAR_PT(rr) ((rr).x + (rr).w / 2), ((rr).y + (rr).h / 2)
+	struct pk_touch_event ph = { PK_TOUCH_DOWN, 0, BAR_PT(b.home), t2 }, pe = { PK_TOUCH_DOWN, 1, BAR_PT(b.esc), t2 },
+			      pm = { PK_TOUCH_DOWN, 2, BAR_PT(b.menu), t2 }, px = { PK_TOUCH_DOWN, 3, BAR_PT(b.close), t2 };
+	enum pk_bar_action act;
+	CHECK(pk_bar_touch(&b, &ph, &act));
+	CHECK_EQ(act, PK_BAR_HOME);
+	CHECK(pk_bar_touch(&b, &pe, &act));
+	CHECK_EQ(act, PK_BAR_ESC);
+	CHECK(pk_bar_touch(&b, &pm, &act));
+	CHECK_EQ(act, PK_BAR_MENU);
+	CHECK(pk_bar_touch(&b, &px, &act));
+	CHECK_EQ(act, PK_BAR_CLOSE);
+	struct pk_touch_event below = { PK_TOUCH_DOWN, 4, 400, s->rect.h + 5, t2 };
+	CHECK(!pk_bar_touch(&b, &below, &act));
+	for (int k = 0; k < 4; k++) {
+		struct pk_touch_event up = { PK_TOUCH_UP, k, 0, 0, t2 };
+		pk_bar_touch(&b, &up, &act);
+	}
+	pk_bar_hide(&b);
+
+	/* Skärmen vriden (läge 1): raden överst på den liggande skärmen, med bredare knappar, och
+	 * på panelen en remsa längs högra kanten. */
+	CHECK_EQ(pk_ui_rotate(&r.ui, 1), 0);
+	CHECK_EQ(pk_bar_set_metrics(&b, &r.ui.home.m), 0);
+	CHECK(!s->visible);
+	CHECK(s->rect.x == 0 && s->rect.y == 0 && s->rect.w == 1280 && s->fb.w == 1280);
+	CHECK(b.home.w > port_home_w);
+	uint64_t t0 = t2 + 10000000;
+	CHECK_EQ(pk_bar_show(&b, "ScummVM", t0), 0);
 	CHECK(pk_bar_visible(&b) && s->visible);
 	CHECK_EQ(pk_bar_deadline(&b), t0 + PK_BAR_SHOW_US);
 	frame(&r);
+	frame(&r);
 	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "bar.ppm"), 0);
+	int ex, ey;
+	pk_comp_to_phys(&r.c, b.esc.x + 3, b.esc.y + b.esc.h / 2, &ex, &ey);
+	CHECK(ex > 700 && ey == b.esc.x + 3);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), ex, ey) & 0xffffff, 0xd0d0c8);
 	/* Radens bakgrund i remsan, över hemmet. */
 	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 800 - 2, 300) & 0xffffff, 0xf4f4f0);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 400, 300) & 0xffffff, 0x203048);
 	pk_bar_tick(&b, t0 + PK_BAR_SHOW_US - 1);
 	CHECK(pk_bar_visible(&b));
 
 	/* Esc räknar om tiden; MOTION och UP för det fingret är radens. */
-	enum pk_bar_action act;
 	uint64_t t1 = t0 + 3000000;
 	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, BAR_PT(b.esc), t1 };
 	CHECK(pk_bar_touch(&b, &ev, &act));
 	CHECK_EQ(act, PK_BAR_ESC);
 	CHECK_EQ(pk_bar_deadline(&b), t1 + PK_BAR_SHOW_US);
 	ev.type = PK_TOUCH_MOTION;
-	ev.x -= 300;
+	ev.y += 300;
 	CHECK(pk_bar_touch(&b, &ev, &act));
 	CHECK_EQ(act, PK_BAR_NONE);
 	ev.type = PK_TOUCH_UP;
@@ -1643,56 +1691,35 @@ static void test_bar(void)
 	CHECK_EQ(act, PK_BAR_HOME);
 	CHECK(pk_bar_touch(&b, &x, &act));
 	CHECK_EQ(act, PK_BAR_CLOSE);
+	CHECK(x.x > 1200); /* × längst bort på den långa raden */
 	CHECK(pk_bar_touch(&b, &name, &act)); /* namnet: radens, men ingenting */
 	CHECK_EQ(act, PK_BAR_NONE);
 	CHECK_EQ(pk_bar_deadline(&b), t1 + 1 + PK_BAR_SHOW_US);
 	/* Utanför raden: inte radens. */
-	struct pk_touch_event out = { PK_TOUCH_DOWN, 5, 400, 640, t1 };
+	struct pk_touch_event out = { PK_TOUCH_DOWN, 5, 640, 400, t1 };
 	CHECK(!pk_bar_touch(&b, &out, &act));
+#undef BAR_PT
 
 	/* Tiden går ut: gömd, och ett tryck där raden låg är inte radens. */
 	pk_bar_tick(&b, t1 + 1 + PK_BAR_SHOW_US);
 	CHECK(!pk_bar_visible(&b) && !s->visible);
 	CHECK_EQ(pk_bar_deadline(&b), 0);
-	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 6, BAR_PT(b.esc), t1 };
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 6, b.esc.x + 2, b.esc.y + 2, t1 };
 	CHECK(!pk_bar_touch(&b, &ev, &act));
 	frame(&r);
 	frame(&r);
-	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 800 - 2, 300) & 0xffffff, 0x203048); /* hemmet igen */
-	/* Visas igen och göms direkt (Hem). */
-	pk_bar_show(&b, "x", true, t1);
+	int bx, by; /* Esc-knappens vänstra kant på panelen: knappen, sedan hemmets textrad */
+	pk_comp_to_phys(&r.c, b.esc.x + 3, b.esc.y + b.esc.h / 2, &bx, &by);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), bx, by) & 0xffffff, 0xf4f4f0);
+	/* Synlig när skärmen vrids tillbaka: ritad igen, överst på den stående. */
+	pk_bar_show(&b, "x", t1);
+	CHECK_EQ(pk_ui_rotate(&r.ui, 0), 0);
+	CHECK_EQ(pk_bar_set_metrics(&b, &r.ui.home.m), 0);
+	CHECK(pk_bar_visible(&b) && s->visible && s->rect.w == 800);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 400, 2) & 0xffffff, 0xf4f4f0);
 	pk_bar_hide(&b);
 	CHECK(!pk_bar_visible(&b) && !s->visible);
-#undef BAR_PT
-
-	/* Stående (över en stående app): en rak remsa överst, hela bredden, zonerna utan vridning. */
-	uint64_t t2 = t1 + 10000000;
-	CHECK_EQ(pk_bar_show(&b, "ScummVM", false, t2), 0);
-	CHECK(!s->rot && s->visible && pk_bar_visible(&b));
-	CHECK(s->rect.x == 0 && s->rect.y == 0 && s->rect.w == 800 && s->fb.w == 800);
-	CHECK(s->rect.h >= 90 && s->rect.h <= 110);
-	CHECK(b.close.x + b.close.w <= 800 && b.close.x + b.close.w > 790); /* × i högra hörnet */
-	frame(&r);
-	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "bar-port.ppm"), 0);
-	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 400, 2) & 0xffffff, 0xf4f4f0);
-#define BAR_PT(rr) ((rr).x + (rr).w / 2), ((rr).y + (rr).h / 2)
-	struct pk_touch_event ph = { PK_TOUCH_DOWN, 0, BAR_PT(b.home), t2 }, pe = { PK_TOUCH_DOWN, 1, BAR_PT(b.esc), t2 },
-			      pm = { PK_TOUCH_DOWN, 2, BAR_PT(b.menu), t2 }, px = { PK_TOUCH_DOWN, 3, BAR_PT(b.close), t2 };
-#undef BAR_PT
-	CHECK(pk_bar_touch(&b, &ph, &act));
-	CHECK_EQ(act, PK_BAR_HOME);
-	CHECK(pk_bar_touch(&b, &pe, &act));
-	CHECK_EQ(act, PK_BAR_ESC);
-	CHECK(pk_bar_touch(&b, &pm, &act));
-	CHECK_EQ(act, PK_BAR_MENU);
-	CHECK(pk_bar_touch(&b, &px, &act));
-	CHECK_EQ(act, PK_BAR_CLOSE);
-	struct pk_touch_event below = { PK_TOUCH_DOWN, 4, 400, s->rect.h + 5, t2 };
-	CHECK(!pk_bar_touch(&b, &below, &act));
-	/* Tillbaka till liggande: remsan längs högra kanten igen. */
-	CHECK_EQ(pk_bar_show(&b, "ScummVM", true, t2), 0);
-	CHECK(s->rot && s->visible && s->rect.x + s->rect.w == 800 && s->rect.h == 1280);
-	pk_bar_hide(&b);
 	rig_close(&r);
 }
 
@@ -1712,10 +1739,10 @@ static void test_load(void)
 	if (rig_open(&r, 94, 151))
 		return;
 	const uint32_t bg = 0x203048, on = 0xf4f4f0, off = 0x485a78;
-	struct pk_rect port = pk_ui_app_area(&r.ui), land = { 0, 0, 800, 1280 };
+	struct pk_rect port = pk_ui_app_area(&r.ui), land = { 0, 0, 1280, 800 };
 	port.h = 1280 - port.y;
 	struct pk_load l;
-	pk_load_init(&l, &r.c, r.ui.font, &r.m, port, land);
+	pk_load_init(&l, &r.c, r.ui.font, &r.m);
 	pk_surface_set_visible(&r.c, PK_SURF_KBD, false); /* som när wl_app visar laddaren */
 	frame(&r);
 	frame(&r);
@@ -1725,8 +1752,8 @@ static void test_load(void)
 
 	/* Stående, utan ikon: bokstaven på rutans färg, namnet, ringen, 'pekskal' nederst. */
 	uint64_t t0 = 1000000000;
-	CHECK_EQ(pk_load_show(&l, "Toca", 0x40a060, NULL, 170, 170, false, t0), 0);
-	CHECK(pk_load_visible(&l) && !s->rot);
+	CHECK_EQ(pk_load_show(&l, "Toca", 0x40a060, NULL, 170, 170, port, t0), 0);
+	CHECK(pk_load_visible(&l));
 	CHECK(s->rect.y == port.y && s->rect.h == port.h && s->fb.w == 800);
 	CHECK_EQ(pk_load_deadline(&l), t0 + PK_LOAD_STEP_US);
 	frame(&r);
@@ -1795,25 +1822,153 @@ static void test_load(void)
 	scr = pk_display_front(r.d);
 	CHECK_EQ(DOT_PX(d1), bg);
 
-	/* Liggande, med ikon: ytan 1280 x 800 vriden medurs. Ytans (x, y) syns i (799 - y, x): ikonen
-	 * i mitten av skärmens höjd, 'pekskal' (ytans nederkant) längs skärmens vänstra kant, och
-	 * ytans överkant (höger kant på skärmen) är tom. */
+	/* Liggande skärm (läge 1), med ikon: ytan 1280 x 800 vriden medurs på panelen. Ytans (x, y)
+	 * syns i (799 - y, x): ikonen i mitten av panelens höjd, 'pekskal' (ytans nederkant) längs
+	 * panelens vänstra kant, och ytans överkant (höger kant på panelen) är tom. */
 	static uint32_t icon[170 * 170];
 	for (int i = 0; i < 170 * 170; i++)
 		icon[i] = 0xc02080;
-	CHECK_EQ(pk_load_show(&l, "ScummVM", 0, icon, 170, 170, true, t0), 0);
-	CHECK(s->rot && s->fb.w == 1280 && s->fb.h == 800);
-	CHECK(s->rect.x == 0 && s->rect.y == 0 && s->rect.w == 800 && s->rect.h == 1280);
+	CHECK_EQ(pk_ui_rotate(&r.ui, 1), 0);
+	pk_surface_set_visible(&r.c, PK_SURF_KBD, false);
+	CHECK_EQ(pk_load_show(&l, "ScummVM", 0, icon, 170, 170, land, t0), 0);
+	CHECK(s->fb.w == 1280 && s->fb.h == 800);
+	CHECK(s->rect.x == 0 && s->rect.y == 0 && s->rect.w == 1280 && s->rect.h == 800);
+	frame(&r);
 	frame(&r);
 	scr = pk_display_front(r.d);
 	CHECK_EQ(pk_fb_write_ppm(scr, "load_land.ppm"), 0);
 	CHECK_EQ(*pk_fb_at(scr, 799 - (l.name_r.y - gap - 20), 640) & 0xffffff, 0xc02080);
 	CHECK(not_color(scr, (struct pk_rect){ 0, 0, 40, 1280 }, bg) > 20);
 	CHECK_EQ(not_color(scr, (struct pk_rect){ 800 - 40, 0, 40, 1280 }, bg), 0);
-	/* Namnets rad: en lodrät remsa på skärmen, inte en vågrät. */
+	/* Namnets rad: en lodrät remsa på panelen, inte en vågrät. */
 	CHECK(not_color(scr, (struct pk_rect){ 799 - l.name_r.y - l.name_r.h + 1, 0, l.name_r.h, 1280 }, bg) > 50);
+	/* Vriden medan den syns: ritad igen i den nya rektangeln, ringen där den var. */
+	pk_load_tick(&l, t0 + PK_LOAD_STEP_US);
+	pk_load_tick(&l, t0 + 2 * PK_LOAD_STEP_US);
+	CHECK_EQ(l.phase, 2);
+	CHECK_EQ(pk_ui_rotate(&r.ui, 0), 0);
+	CHECK_EQ(pk_load_move(&l, &r.ui.home.m, port), 0);
+	CHECK(pk_load_visible(&l) && s->rect.y == port.y && s->rect.w == 800 && s->rect.h == port.h);
+	CHECK_EQ(l.phase, 2);
+	frame(&r);
+	frame(&r);
+	scr = pk_display_front(r.d);
+	CHECK_EQ(DOT_PX(l.dot[2]), on);
+	CHECK_EQ(DOT_PX(l.dot[0]), off);
+	CHECK_EQ(*pk_fb_at(scr, 400 - 85 + 20, port.y + l.name_r.y - gap - 20) & 0xffffff, 0xc02080); /* ikonen */
+	/* Ett fel står kvar när den vrids. */
+	pk_load_fail(&l, "ScummVM");
+	CHECK_EQ(pk_ui_rotate(&r.ui, 3), 0);
+	CHECK_EQ(pk_load_move(&l, &r.ui.home.m, land), 0);
+	CHECK(l.failed && pk_load_deadline(&l) == 0 && s->rect.w == 1280);
 	pk_load_hide(&l);
+	CHECK_EQ(pk_load_move(&l, &r.ui.home.m, port), 0); /* gömd: ingenting */
+	CHECK(!s->fb.px);
 #undef DOT_PX
+	rig_close(&r);
+}
+
+static int rot_app = -1;
+static void rot_on_app(void *data, int app)
+{
+	(void)data;
+	rot_app = app;
+}
+
+/* Rutor i samma rad som ruta 0. */
+static int first_row(const struct pk_home *h)
+{
+	int n = 0;
+	for (int i = 0; i < h->ntiles; i++)
+		n += h->tile[i].used && h->tile[i].r.y == h->tile[0].r.y;
+	return n;
+}
+
+/*
+ * Hemmet på vriden skärm, alla fyra lägen: textraden överst och dashboarden i skärmens bredd (fler
+ * kolumner liggande), vyn till skärmens kant, rutornas storlek orörd, tangentbordet längs
+ * nederkanten; bilden vriden på panelen; ett tryck på en ruta (skärmens koordinater) når appen.
+ * Volymlisten och notisen under textraden följer med och ritas igen om de syns.
+ */
+static void test_home_rot(void)
+{
+	struct rig r;
+	if (rig_open(&r, 94, 151))
+		return;
+	struct pk_home *h = &r.ui.home;
+	for (int i = 0; i < 12; i++) {
+		char n[16];
+		snprintf(n, sizeof(n), "App%d", i);
+		pk_home_set_tile(h, i, n, 0x40a060);
+	}
+	pk_home_set_on_app(h, rot_on_app, NULL);
+	pk_surface_set_visible(&r.c, PK_SURF_KBD, false); /* som wl_app: hemmet utan tangentbord */
+	pk_home_set_bottom(h, r.c.h);
+	int y = h->line.y + h->line.h;
+	struct pk_volbar vb;
+	struct pk_note note;
+	CHECK_EQ(pk_volbar_init(&vb, &r.c, r.ui.font, &r.m, y), 0);
+	CHECK_EQ(pk_note_init(&note, &r.c, r.ui.font, &r.m, y), 0);
+	int cols0 = first_row(h), tile_w = h->tile_w, tile_h = h->tile_h;
+	CHECK(cols0 >= 3);
+	for (int q = 0; q < 4; q++) {
+		CHECK_EQ(pk_ui_rotate(&r.ui, q), 0);
+		CHECK_EQ(pk_volbar_set_metrics(&vb, &h->m, h->line.y + h->line.h), 0);
+		CHECK_EQ(pk_note_set_metrics(&note, &h->m, h->line.y + h->line.h), 0);
+		CHECK(r.c.rot == q && h->m.w_px == (q & 1 ? 1280 : 800) && h->m.h_px == (q & 1 ? 800 : 1280));
+		CHECK(h->m.w_mm == (q & 1 ? 151 : 94));
+		CHECK(h->line.x == 0 && h->line.y == 0 && h->line.w == r.c.w);
+		CHECK(h->vol.x + h->vol.w == r.c.w);
+		CHECK(h->view.y == h->line.h && h->view.y + h->view.h == r.c.h);
+		CHECK(h->tile_w == tile_w && h->tile_h == tile_h);
+		CHECK(q & 1 ? first_row(h) > cols0 : first_row(h) == cols0);
+		int out = 0;
+		for (int i = 0; i < 12; i++)
+			out += h->tile[i].r.x < 0 || h->tile[i].r.x + h->tile[i].r.w > r.c.w;
+		CHECK_EQ(out, 0);
+		CHECK(r.ui.kbd.rect.x == 0 && r.ui.kbd.rect.w == r.c.w && r.ui.kbd.rect.y + r.ui.kbd.rect.h == r.c.h);
+		CHECK(!r.c.surf[PK_SURF_KBD].visible && r.c.surf[PK_SURF_BG].visible);
+		CHECK(vb.rect.w == r.c.w && note.rect.w == r.c.w && note.rect.y == h->line.h);
+		frame(&r);
+		frame(&r);
+		char name[32];
+		snprintf(name, sizeof(name), "home_rot%d.ppm", q);
+		CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), name), 0);
+		/* Textradens mitt på panelen: vid kanten som är skärmens överkant. */
+		int px, py;
+		pk_comp_to_phys(&r.c, r.c.w / 2, 2, &px, &py);
+		CHECK(q == 0 ? py == 2 : q == 1 ? px == 797 : q == 2 ? py == 1277 : px == 2);
+		const struct pk_fb *bg = &r.c.surf[PK_SURF_BG].fb, *scr = pk_display_front(r.d);
+		CHECK_EQ(*pk_fb_at(scr, px, py), *pk_fb_at(bg, r.c.w / 2, 2));
+		/* En ruta: rutans färg nära hörnet, på panelen. */
+		struct pk_rect t = h->tile[5].r;
+		pk_comp_to_phys(&r.c, t.x + t.w / 2, t.y + 6, &px, &py);
+		CHECK_EQ(*pk_fb_at(scr, px, py) & 0xffffff, 0x40a060);
+		rot_app = -1;
+		struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, t.x + t.w / 2, t.y + t.h / 2, 0 };
+		pk_ui_touch(&r.ui, &ev);
+		ev.type = PK_TOUCH_UP;
+		pk_ui_touch(&r.ui, &ev);
+		CHECK_EQ(rot_app, 5);
+	}
+	/* Synliga när skärmen vrids: ritade igen på sin nya plats. */
+	pk_volbar_show(&vb, 40, false, 1000);
+	CHECK_EQ(pk_ui_rotate(&r.ui, 1), 0);
+	CHECK_EQ(pk_volbar_set_metrics(&vb, &h->m, h->line.y + h->line.h), 0);
+	CHECK(pk_volbar_visible(&vb) && vb.rect.w == 1280);
+	frame(&r);
+	frame(&r);
+	int px, py;
+	pk_comp_to_phys(&r.c, vb.rect.x + vb.track.x + 3, vb.rect.y + vb.rect.h / 2, &px, &py);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), px, py) & 0xffffff, 0x3090e0); /* stapelns fyllda del */
+	pk_volbar_tick(&vb, 1000 + PK_VOLBAR_SHOW_US);
+	pk_note_show(&note, "Batteriet är lågt", 1000);
+	CHECK_EQ(pk_ui_rotate(&r.ui, 0), 0);
+	CHECK_EQ(pk_note_set_metrics(&note, &h->m, h->line.y + h->line.h), 0);
+	CHECK(pk_note_visible(&note) && note.rect.w == 800 && !strcmp(note.text, "Batteriet är lågt"));
+	frame(&r);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 3, note.rect.y + 2) & 0xffffff, 0x901010);
 	rig_close(&r);
 }
 
@@ -1826,6 +1981,7 @@ int main(void)
 	test_icon_load();
 	test_home_icons();
 	test_dashboard();
+	test_home_rot();
 	test_zones();
 	test_font();
 	test_layout();

@@ -142,6 +142,12 @@ struct pk_home {
 /* Skapa bakgrundsytan över hela skärmen, med vyn ned till tangentbordet; rita och visa. -1 vid fel. */
 int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 		 const struct pk_metrics *m);
+/*
+ * Nya mått (skärmen vriden, pk_mm_turn): textraden, vyn och rutnätet läggs ut igen för den nya
+ * bredden och allt ritas om. Rutornas och textens storlek i px står kvar, och ikonerna med dem.
+ * Vyn går till skärmens kant om den gjorde det. -1 utan minne.
+ */
+int pk_home_set_metrics(struct pk_home *h, const struct pk_metrics *m);
 /* Släpp ikonerna. */
 void pk_home_finish(struct pk_home *h);
 void pk_home_set_on_app(struct pk_home *h, pk_home_on_app cb, void *data);

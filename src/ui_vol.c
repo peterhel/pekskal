@@ -29,6 +29,15 @@ static void draw(struct pk_volbar *b)
 	pk_surface_damage(b->comp, PK_SURF_VOL, all);
 }
 
+static int layout(struct pk_volbar *b, const struct pk_metrics *m, int y)
+{
+	b->m = *m;
+	b->rect = (struct pk_rect){ 0, y, m->w_px, pk_mm_to_px_y(m, PK_VOLBAR_H_MM) };
+	int px = pk_mm_to_px_x(m, PK_VOLBAR_PAD_MM), py = pk_mm_to_px_y(m, PK_VOLBAR_PAD_MM);
+	b->track = (struct pk_rect){ px, py, b->rect.w - 2 * px, b->rect.h - 2 * py };
+	return pk_surface_alloc(b->comp, PK_SURF_VOL, b->rect.x, b->rect.y, b->rect.w, b->rect.h);
+}
+
 int pk_volbar_init(struct pk_volbar *b, struct pk_comp *comp, struct pk_font *font,
 		   const struct pk_metrics *m, int y)
 {
@@ -38,10 +47,21 @@ int pk_volbar_init(struct pk_volbar *b, struct pk_comp *comp, struct pk_font *fo
 	b->m = *m;
 	b->slot = -1;
 	b->text_px = pk_mm_to_px_y(m, TEXT_MM);
-	b->rect = (struct pk_rect){ 0, y, m->w_px, pk_mm_to_px_y(m, PK_VOLBAR_H_MM) };
-	int px = pk_mm_to_px_x(m, PK_VOLBAR_PAD_MM), py = pk_mm_to_px_y(m, PK_VOLBAR_PAD_MM);
-	b->track = (struct pk_rect){ px, py, b->rect.w - 2 * px, b->rect.h - 2 * py };
-	return pk_surface_alloc(comp, PK_SURF_VOL, b->rect.x, b->rect.y, b->rect.w, b->rect.h);
+	return layout(b, m, y);
+}
+
+int pk_volbar_set_metrics(struct pk_volbar *b, const struct pk_metrics *m, int y)
+{
+	bool vis = pk_volbar_visible(b);
+	if (layout(b, m, y)) {
+		b->hide_at = 0;
+		return -1;
+	}
+	if (vis) {
+		draw(b);
+		pk_surface_set_visible(b->comp, PK_SURF_VOL, true);
+	}
+	return 0;
 }
 
 bool pk_volbar_visible(const struct pk_volbar *b)

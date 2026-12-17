@@ -26,14 +26,19 @@
  *   Ett tryck på raden går aldrig till appen. Hem döljer appen, × stänger den: xdg_toplevel.close, SIGTERM till
  *   processgruppen efter close_ms om klienten inte gått, SIGKILL efter ytterligare term_ms;
  * - tangenttryck och pek går bara till den visade appen, annars till hemmets textrad;
- * - tangentbordet syns bara medan en stående app visas; hemmet visas utan det, och dashboarden
- *   går ned till skärmens kant (pk_home_set_bottom);
+ * - tangentbordet syns bara medan en app (inte en liggande) visas; hemmet visas utan det, och
+ *   dashboarden går ned till skärmens kant (pk_home_set_bottom);
  * - tryck som går till klienten loggas: input → klientens nästa commit → flip;
  * - rutan för en app som kör har en liten markering;
- * - en app med '|landscape' visas liggande över hela skärmen (bilden vriden medurs: plattan hålls
- *   vriden moturs), utan textrad och tangentbord. Windows-knappen (pk_app_meta) visar raden
- *   '< Hem  Esc  Meny  namn  ×' överst i det liggande läget (ui_bar.h) i 4 s; Esc skickar Esc och
- *   Meny Ctrl+F5 till appen (ScummVM). Ett andra tryck medan raden syns = Hem;
+ * - skärmen följer plattan (pk_app_set_device_rot): hemmet, appar, raden, laddaren och
+ *   tangentbordet läggs ut för den vridna skärmen (surface.h), och den visade appen får en ny
+ *   configure i appytans nya storlek. Undantag: en app med '|landscape' visas alltid liggande, i
+ *   plattans liggande läge, eller det senaste liggande (först läge 1, bilden vriden medurs) när
+ *   plattan står; en app med '|stående' på samma sätt alltid stående. Hemmet följer plattan;
+ * - en app med '|landscape' täcker hela skärmen, utan textrad och tangentbord. Windows-knappen
+ *   (pk_app_meta) visar raden '< Hem  Esc  Meny  namn  ×' överst (ui_bar.h) i 4 s; Esc skickar Esc
+ *   och Meny Ctrl+F5 till appen (ScummVM). Ett andra tryck medan raden syns = Hem. Andra appar har
+ *   tangentbordet längs skärmens nederkant, också när skärmen ligger;
  * - Windows-knappen på hemmet gör ingenting. Tangenten går aldrig till appen;
  * - en app med '|mus' får pek som mus (pk_wl_set_mouse): tryck = vänsterklick, långt tryck =
  *   högerklick, drag = vänster nere; ändras flaggan i listan gäller det direkt;
@@ -84,6 +89,7 @@ struct pk_app_entry {
 	char cat[PK_APP_CAT_MAX];   /* som i listan; "" = Övrigt */
 	uint32_t color;
 	bool landscape;           /* '|landscape' i applistan */
+	bool portrait;            /* '|stående' i applistan */
 	bool audio;               /* '|ljud' i applistan */
 	bool mouse;               /* '|mus' i applistan */
 	bool background;          /* '|bakgrund' i applistan: fryses inte när skärmen släcks */
@@ -102,6 +108,13 @@ struct pk_app {
 	struct pk_wl *wl;
 	struct pk_timelog *log; /* NULL = ingen loggning */
 	struct pk_app_entry e[PK_APP_MAX]; /* index = rutans index */
+	int dev_rot;              /* plattans läge (pk_app_set_device_rot), kvartsvarv 0..3 */
+	int last_land, last_port; /* senaste liggande (1, 3) och stående (0, 2) läge */
+	bool hold_view;           /* vridningen väntar: ett byte pågår */
+	/* Skärmen har vridits och hem, tangentbord, rad och laddare lagts ut för m: main lägger ut
+	 * sina ytor (volymlisten, notisen, strömmenyn). NULL = inga. */
+	void (*rot_cb)(void *data, const struct pk_metrics *m);
+	void *rot_data;
 	int cur;       /* visad app, -1 = hemmet */
 	int pending;   /* startad app som visas när den mappar, -1 = ingen */
 	int loading;   /* appen vars laddare visas, -1 = ingen */
@@ -167,9 +180,11 @@ void pk_app_show(struct pk_app *a, int i);
 void pk_app_close(struct pk_app *a, int i);
 /* En pekhändelse från skärmen: raden över appen, klienten, annars gränssnittet. */
 void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev);
-/* Windows-knappen trycktes ned: visa raden (en app, eller en liggande laddare), gå Hem (raden syns
- * redan, eller en stående laddare) eller inget (hemmet). Vad som hände. */
+/* Windows-knappen trycktes ned: visa raden (en app, eller en liggande apps laddare), gå Hem (raden
+ * syns redan, eller en annan laddare) eller inget (hemmet). Vad som hände. */
 enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us);
+/* Plattans läge q (kvartsvarv medurs som bilden vrids, orient.h): skärmen vrids för det som visas. */
+void pk_app_set_device_rot(struct pk_app *a, int q);
 /* Frys (skärmen av) eller tina alla appar som skalet startat i en cgroup, utom '|bakgrund'.
  * En app som startar fryses som de andra; dess laddare står kvar, med ringen stilla tills
  * skärmen tänds. Antalet frysta efteråt. */

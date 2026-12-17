@@ -1,5 +1,6 @@
 #include "ui_note.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "font.h"
@@ -19,6 +20,30 @@ int pk_note_init(struct pk_note *n, struct pk_comp *comp, struct pk_font *font, 
 	return pk_surface_alloc(comp, PK_SURF_NOTE, n->rect.x, n->rect.y, n->rect.w, n->rect.h);
 }
 
+static void draw(struct pk_note *n)
+{
+	struct pk_fb *fb = pk_surface_fb(n->comp, PK_SURF_NOTE);
+	struct pk_rect all = { 0, 0, n->rect.w, n->rect.h };
+	pk_fb_fill(fb, all, NOTE_BG);
+	pk_font_draw_centered(n->font, n->text_px, fb, all, n->text, NOTE_FG);
+	pk_surface_damage(n->comp, PK_SURF_NOTE, all);
+}
+
+int pk_note_set_metrics(struct pk_note *n, const struct pk_metrics *m, int y)
+{
+	bool vis = pk_note_visible(n);
+	n->rect = (struct pk_rect){ 0, y, m->w_px, pk_mm_to_px_y(m, PK_NOTE_H_MM) };
+	if (pk_surface_alloc(n->comp, PK_SURF_NOTE, n->rect.x, n->rect.y, n->rect.w, n->rect.h)) {
+		n->hide_at = 0;
+		return -1;
+	}
+	if (vis) {
+		draw(n);
+		pk_surface_set_visible(n->comp, PK_SURF_NOTE, true);
+	}
+	return 0;
+}
+
 bool pk_note_visible(const struct pk_note *n)
 {
 	return n->comp->surf[PK_SURF_NOTE].visible;
@@ -32,11 +57,8 @@ static void hide(struct pk_note *n)
 
 void pk_note_show(struct pk_note *n, const char *text, uint64_t now_us)
 {
-	struct pk_fb *fb = pk_surface_fb(n->comp, PK_SURF_NOTE);
-	struct pk_rect all = { 0, 0, n->rect.w, n->rect.h };
-	pk_fb_fill(fb, all, NOTE_BG);
-	pk_font_draw_centered(n->font, n->text_px, fb, all, text, NOTE_FG);
-	pk_surface_damage(n->comp, PK_SURF_NOTE, all);
+	snprintf(n->text, sizeof(n->text), "%s", text);
+	draw(n);
 	pk_surface_set_visible(n->comp, PK_SURF_NOTE, true);
 	n->hide_at = now_us + PK_NOTE_SHOW_US;
 }

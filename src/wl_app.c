@@ -130,6 +130,88 @@ static void hide_loader(struct pk_app *a)
 	pk_load_hide(&a->load);
 }
 
+/* Den visade appen, eller den vars laddare visas; -1 = hemmet. */
+static int shown_index(const struct pk_app *a)
+{
+	return a->cur >= 0 ? a->cur : a->loading;
+}
+
+/* Skärmens vridning för e (NULL = hemmet): plattans, utom för en app som kräver liggande
+ * ('|landscape') eller stående ('|stående') när plattan inte är det; då det senaste sådana läget. */
+static int rot_for(const struct pk_app *a, const struct pk_app_entry *e)
+{
+	int d = a->dev_rot;
+	if (e && e->landscape && !(d & 1))
+		return a->last_land;
+	if (e && e->portrait && (d & 1))
+		return a->last_port;
+	return d;
+}
+
+/* Appytan för e: hela skärmen för en liggande app (raden finns via Windows-knappen), annars från
+ * överkanten ned till tangentbordet. */
+static struct pk_rect app_area(const struct pk_app *a, const struct pk_app_entry *e)
+{
+	const struct pk_comp *c = a->ui->comp;
+	return e->landscape ? (struct pk_rect){ 0, 0, c->w, c->h } : pk_ui_app_area(a->ui);
+}
+
+/* Laddaren för e: som appytan för en liggande app, annars under textraden till skärmens kant. */
+static struct pk_rect load_area(const struct pk_app *a, const struct pk_app_entry *e)
+{
+	const struct pk_comp *c = a->ui->comp;
+	int y = a->ui->home.line.y + a->ui->home.line.h;
+	return e && e->landscape ? (struct pk_rect){ 0, 0, c->w, c->h } : (struct pk_rect){ 0, y, c->w, c->h - y };
+}
+
+/*
+ * Skärmen i den vridning som det som visas ska ha (allt läggs ut igen om den ändras), och appytan i
+ * den visade appens storlek: ny yta och configure bara om den ändrats. Hemmet rör inte appytan.
+ */
+static void apply_view(struct pk_app *a)
+{
+	if (a->hold_view)
+		return;
+	int i = shown_index(a);
+	struct pk_app_entry *e = i >= 0 ? &a->e[i] : NULL;
+	struct pk_comp *c = a->ui->comp;
+	int q = rot_for(a, e);
+	if (q != c->rot) {
+		fprintf(stderr, "pekskal: skärmen vriden %d°\n", q * 90);
+		if (pk_ui_rotate(a->ui, q))
+			fprintf(stderr, "pekskal: hemmet och tangentbordet kunde inte läggas ut (slut på minne)\n");
+		const struct pk_metrics *m = &a->ui->home.m;
+		if (pk_bar_set_metrics(&a->bar, m) || pk_load_move(&a->load, m, load_area(a, e)))
+			fprintf(stderr, "pekskal: raden eller laddaren kunde inte läggas ut (slut på minne)\n");
+		if (a->rot_cb)
+			a->rot_cb(a->rot_data, m);
+	}
+	if (!e)
+		return;
+	struct pk_rect r = app_area(a, e);
+	struct pk_surface *app = &c->surf[PK_SURF_APP];
+	if (app->fb.px && app->rect.x == r.x && app->rect.y == r.y && app->rect.w == r.w && app->rect.h == r.h)
+		return;
+	bool vis = app->visible;
+	if (pk_surface_alloc(c, PK_SURF_APP, r.x, r.y, r.w, r.h)) {
+		fprintf(stderr, "pekskal: appytan %dx%d: slut på minne\n", r.w, r.h);
+		return;
+	}
+	pk_wl_configure(a->wl);
+	pk_surface_set_visible(c, PK_SURF_APP, vis);
+}
+
+void pk_app_set_device_rot(struct pk_app *a, int q)
+{
+	q &= 3;
+	a->dev_rot = q;
+	if (q & 1)
+		a->last_land = q;
+	else
+		a->last_port = q;
+	apply_view(a);
+}
+
 void pk_app_show(struct pk_app *a, int i)
 {
 	struct pk_app_entry *e = i >= 0 && i < PK_APP_MAX && a->e[i].used && a->e[i].client ? &a->e[i] : NULL;
@@ -145,11 +227,12 @@ void pk_app_show(struct pk_app *a, int i)
 	if (a->remap_timer)
 		wl_event_source_timer_update(a->remap_timer, 0);
 	pk_bar_hide(&a->bar);
+	apply_view(a);
 	pk_wl_show(a->wl, e ? e->client : NULL);
 	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, e != NULL);
-	/* Tangentbordet bara under en stående app: liggande täcker appytan dess plats, och på hemmet
+	/* Tangentbordet under en app, utom en liggande: där täcker appytan hela skärmen. På hemmet
 	 * skriver det bara i textraden, så där får dashboarden ytan. */
-	pk_surface_set_visible(a->ui->comp, PK_SURF_KBD, e && !a->ui->comp->surf[PK_SURF_APP].rot);
+	pk_surface_set_visible(a->ui->comp, PK_SURF_KBD, e && !e->landscape);
 	pk_home_set_app_shown(&a->ui->home, e ? e->name : NULL);
 	if (e && !e->unknown)
 		touch_recent(a, e);
@@ -199,16 +282,22 @@ static void show_loader(struct pk_app *a, struct pk_app_entry *e)
 	int i = index_of(a, e);
 	if (a->loading == i)
 		return;
+	a->hold_view = true; /* hemmet bara för ett ögonblick: vrid en gång, för laddaren */
 	if (a->cur >= 0)
 		pk_app_show(a, -1);
 	else
 		hide_loader(a);
+	a->hold_view = false;
 	a->pending = i;
+	a->loading = i;
+	apply_view(a);
 	const struct pk_home *h = &a->ui->home;
-	if (pk_load_show(&a->load, e->name, e->color, h->tile[i].icon_big, h->big_w, h->big_h, e->landscape, pk_now_us())) {
+	if (pk_load_show(&a->load, e->name, e->color, h->tile[i].icon_big, h->big_w, h->big_h, load_area(a, e),
+			 pk_now_us())) {
 		fprintf(stderr, "pekskal: ingen laddare för %s (slut på minne)\n", e->name);
+		a->loading = -1;
+		apply_view(a);
 	} else {
-		a->loading = i;
 		pk_home_set_app_shown(&a->ui->home, e->name);
 	}
 	/* Visad från början (fast appytan är dold tills den mappar), så att första bilden kopieras. */
@@ -424,7 +513,6 @@ static void launch(struct pk_app_entry *e, bool show)
 		return;
 	}
 	e->client = c;
-	pk_wl_set_landscape(a->wl, c, e->landscape);
 	pk_wl_set_mouse(a->wl, c, e->mouse);
 	if (e->audio && a->audio_sock)
 		pk_app_release_audio(a->audio_sock);
@@ -592,6 +680,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	snprintf(e->cat, sizeof(e->cat), "%s", d->cat);
 	e->color = color;
 	e->landscape = d->landscape;
+	e->portrait = d->portrait;
 	e->audio = d->audio;
 	e->mouse = d->mouse;
 	e->background = d->background;
@@ -758,17 +847,12 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 			      .audio_sock = PK_APP_AUDIO_SOCK, .recent_ms = PK_RECENT_SAVE_MS };
 	for (int i = 0; i < PK_APP_MAX; i++)
 		a->e[i].a = a;
+	a->last_land = 1; /* som förut: plattan vriden moturs */
 	struct pk_rect r = pk_ui_app_area(ui);
 	if (pk_surface_alloc(ui->comp, PK_SURF_APP, r.x, r.y, r.w, r.h) ||
 	    pk_bar_init(&a->bar, ui->comp, ui->font, &ui->home.m))
 		return -1;
-	/* Liggande: hela skärmen; textraden finns som raden (Windows-knappen). */
-	struct pk_rect all = { 0, 0, ui->comp->w, ui->comp->h };
-	pk_wl_set_landscape_area(wl, all);
-	/* Laddaren stående: under textraden ('< Hem  namn  ×') till skärmens nederkant (tangentbordet
-	 * syns inte då). */
-	int y = ui->home.line.y + ui->home.line.h;
-	pk_load_init(&a->load, ui->comp, ui->font, &ui->home.m, (struct pk_rect){ r.x, y, r.w, ui->comp->h - y }, all);
+	pk_load_init(&a->load, ui->comp, ui->font, &ui->home.m);
 	pk_wl_configure(wl);
 	pk_kbd_set_on_key(&ui->kbd, on_key, a);
 	pk_home_set_on_app(&ui->home, on_app, a);
@@ -782,20 +866,14 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	return 0;
 }
 
-/* Den visade appen, eller den vars laddare visas; -1 = hemmet. */
-static int shown_index(const struct pk_app *a)
-{
-	return a->cur >= 0 ? a->cur : a->loading;
-}
-
 enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us)
 {
 	int i = shown_index(a);
 	if (i < 0)
 		return PK_APP_META_NONE;
-	/* En app täcker textraden; en stående laddare har den kvar, så där gäller Hem direkt. */
-	bool land = a->cur >= 0 ? a->ui->comp->surf[PK_SURF_APP].rot : a->ui->comp->surf[PK_SURF_LOAD].rot;
-	if ((a->cur >= 0 || land) && !pk_bar_visible(&a->bar) && !pk_bar_show(&a->bar, a->e[i].name, land, now_us))
+	/* En app täcker textraden, och en liggande apps laddare hela skärmen; andra laddare har
+	 * textraden kvar, så där gäller Hem direkt. */
+	if ((a->cur >= 0 || a->e[i].landscape) && !pk_bar_visible(&a->bar) && !pk_bar_show(&a->bar, a->e[i].name, now_us))
 		return PK_APP_META_BAR;
 	pk_app_show(a, -1);
 	return PK_APP_META_HOME;

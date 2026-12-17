@@ -10,6 +10,7 @@ int pk_ui_init(struct pk_ui *ui, struct pk_comp *comp, const struct pk_metrics *
 {
 	memset(ui, 0, sizeof(*ui));
 	ui->comp = comp;
+	ui->m0 = *m;
 	ui->font = pk_font_open(font_path);
 	if (!ui->font)
 		return -1;
@@ -29,6 +30,15 @@ void pk_ui_finish(struct pk_ui *ui)
 	pk_home_finish(&ui->home);
 	pk_font_close(ui->font);
 	ui->font = NULL;
+}
+
+int pk_ui_rotate(struct pk_ui *ui, int q)
+{
+	if ((q & 3) == ui->comp->rot)
+		return 0;
+	struct pk_metrics m = pk_mm_turn(&ui->m0, q);
+	pk_comp_set_rot(ui->comp, q);
+	return pk_home_set_metrics(&ui->home, &m) || pk_kbd_set_metrics(&ui->kbd, &m) ? -1 : 0;
 }
 
 static bool route(struct pk_ui *ui, const struct pk_touch_event *ev)

@@ -13,6 +13,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "orient.h"
 #include "pngw.h"
 #include "power.h"
 #include "sleep.h"
@@ -36,7 +37,7 @@ static const struct {
 	{ "power", PK_CTL_POWER, 0 }, { "screen", PK_CTL_SCREEN, 0 }, { "restart-shell", PK_CTL_RESTART_SHELL, 0 },
 	{ "key-meta", PK_CTL_META, 0 }, { "restart-audio", PK_CTL_RESTART_AUDIO, 0 },
 	{ "sleep-state", PK_CTL_SLEEP_STATE, 0 }, { "wifi-state", PK_CTL_WIFI_STATE, 0 },
-	{ "wake", PK_CTL_WAKE, 0 }, { "lab", PK_CTL_LAB, 0 },
+	{ "wake", PK_CTL_WAKE, 0 }, { "lab", PK_CTL_LAB, 0 }, { "rotate", PK_CTL_ROTATE, 0 },
 };
 
 static const struct {
@@ -142,7 +143,7 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 			k = (int)i;
 	if (k < 0) {
 		*err = "okänt kommando (shot, tap, drag, key, key-meta, vol, back, show, apps, state, power, screen, "
-		       "restart-shell, restart-audio, sleep-state, wifi-state, lab, wake)";
+		       "restart-shell, restart-audio, sleep-state, wifi-state, lab, rotate, wake)";
 		return -1;
 	}
 	c->op = cmds[k].op;
@@ -177,6 +178,18 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 		}
 		c->n[0] = !strcmp(rest, "on") ? 1 : !strcmp(rest, "state") ? 2 : 0;
 		return 0;
+	case PK_CTL_ROTATE: {
+		static const char *const how[] = { "0", "90", "180", "270", "auto", "state" };
+		c->n[0] = -2;
+		for (int i = 0; i < 6; i++)
+			if (!strcmp(rest, how[i]))
+				c->n[0] = i < 4 ? i : i == 4 ? -1 : 4;
+		if (c->n[0] == -2) {
+			*err = "rotate auto|0|90|180|270|state";
+			return -1;
+		}
+		return 0;
+	}
 	case PK_CTL_POWER:
 		if (strcmp(rest, "short") && strcmp(rest, "long")) {
 			*err = "power short|long";
@@ -493,8 +506,8 @@ static void gesture(struct pk_ctl *c, int fd, int x1, int y1, int x2, int y2, in
 	const struct pk_comp *comp = c->app->ui->comp;
 	int xs[2] = { x1, x2 }, ys[2] = { y1, y2 };
 	for (int i = 0; i < 2; i++) {
-		if (xs[i] < 0 || ys[i] < 0 || xs[i] >= comp->w || ys[i] >= comp->h) {
-			reply(fd, "fel utanför skärmen (%dx%d)", comp->w, comp->h);
+		if (xs[i] < 0 || ys[i] < 0 || xs[i] >= comp->pw || ys[i] >= comp->ph) {
+			reply(fd, "fel utanför skärmen (%dx%d)", comp->pw, comp->ph);
 			return;
 		}
 	}
@@ -511,13 +524,14 @@ static void gesture(struct pk_ctl *c, int fd, int x1, int y1, int x2, int y2, in
 	arm(c, c->g.t0 + (drag && ms > PK_CTL_STEP_MS ? PK_CTL_STEP_MS : ms) * 1000ULL);
 }
 
-/* tap -app: appens punkt vriden till skärmen (liggande: tap -app X Y = tap 799-Y X). */
+/* tap -app: appens punkt på panelen, efter skärmens vridning (läge 1: tap -app X Y = tap 799-Y X). */
 static void tap(struct pk_ctl *c, int fd, const struct pk_ctl_cmd *cmd)
 {
 	int x = cmd->n[0], y = cmd->n[1];
 	if (cmd->app) {
-		const struct pk_surface *s = &c->app->ui->comp->surf[PK_SURF_APP];
-		int w = s->rot ? s->rect.h : s->rect.w, h = s->rot ? s->rect.w : s->rect.h;
+		const struct pk_comp *comp = c->app->ui->comp;
+		const struct pk_surface *s = &comp->surf[PK_SURF_APP];
+		int w = s->rect.w, h = s->rect.h;
 		if (c->app->cur < 0 || !s->visible) {
 			reply(fd, "fel ingen app visas");
 			return;
@@ -527,6 +541,7 @@ static void tap(struct pk_ctl *c, int fd, const struct pk_ctl_cmd *cmd)
 			return;
 		}
 		pk_surface_to_screen(s, cmd->n[0], cmd->n[1], &x, &y);
+		pk_comp_to_phys(comp, x, y, &x, &y);
 	}
 	gesture(c, fd, x, y, x, y, PK_CTL_TAP_MS, false);
 }
@@ -537,7 +552,7 @@ static void tap(struct pk_ctl *c, int fd, const struct pk_ctl_cmd *cmd)
 static void shot_child(struct pk_ctl *c, int fd, const char *path, bool ppm)
 {
 	const struct pk_comp *comp = c->app->ui->comp;
-	struct pk_fb fb = { malloc((size_t)comp->w * comp->h * 4), comp->w, comp->h, comp->w };
+	struct pk_fb fb = { malloc((size_t)comp->pw * comp->ph * 4), comp->pw, comp->ph, comp->pw };
 	char tmp[PK_CTL_LINE_MAX + 8];
 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
 	int r = -1, out = -1;
@@ -780,6 +795,19 @@ static void lab(struct pk_ctl *c, int fd, int how)
 	reply(fd, "ok labbläge %s%s", z->lab ? "på" : "av", saved ? "" : " (sparas inte)");
 }
 
+/* Rotationen auto (-1), låst (0..3) eller bara läst (4). */
+static void rotate(struct pk_ctl *c, int fd, int how)
+{
+	struct pk_orient *o = c->power ? c->power->orient : NULL;
+	if (!o) {
+		reply(fd, "fel ingen rotation");
+		return;
+	}
+	bool saved = how == 4 || !pk_power_set_rotation(c->power, how, pk_now_us());
+	reply(fd, "ok rotation=%s läge=%d skärm=%d%s", o->lock < 0 ? "auto" : "låst", pk_orient_get(o) * 90,
+	      c->app->ui->comp->rot * 90, saved ? "" : " (sparas inte)");
+}
+
 static void restart_audio(struct pk_ctl *c, int fd)
 {
 	if (!c->power || !c->power->audio)
@@ -820,7 +848,7 @@ static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 		return;
 	}
 	if (cmd.op != PK_CTL_STATE && cmd.op != PK_CTL_APPS && cmd.op != PK_CTL_SCREEN &&
-	    !(cmd.op == PK_CTL_LAB && cmd.n[0] == 2))
+	    !(cmd.op == PK_CTL_LAB && cmd.n[0] == 2) && !(cmd.op == PK_CTL_ROTATE && cmd.n[0] == 4))
 		fprintf(c->log, "pekskal: ctl: %s\n", line);
 	switch (cmd.op) {
 	case PK_CTL_SHOT: shot(c, fd, &cmd); break;
@@ -852,6 +880,7 @@ static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 	}
 	case PK_CTL_WAKE: wake(c, fd, cmd.arg, cmd.n[0]); break;
 	case PK_CTL_LAB: lab(c, fd, cmd.n[0]); break;
+	case PK_CTL_ROTATE: rotate(c, fd, cmd.n[0]); break;
 	case PK_CTL_SCREEN:
 		if (c->power)
 			reply(fd, "ok %s", pk_power_screen_on(c->power) ? "on" : "off");

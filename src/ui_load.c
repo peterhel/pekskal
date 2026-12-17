@@ -28,15 +28,12 @@
 #define MARK_MM 3.5
 #define MARK_H_MM 10.0 /* raden nederst med 'pekskal' */
 
-void pk_load_init(struct pk_load *l, struct pk_comp *comp, struct pk_font *font, const struct pk_metrics *m,
-		  struct pk_rect port, struct pk_rect land)
+void pk_load_init(struct pk_load *l, struct pk_comp *comp, struct pk_font *font, const struct pk_metrics *m)
 {
 	memset(l, 0, sizeof(*l));
 	l->comp = comp;
 	l->font = font;
 	l->m = *m;
-	l->port = port;
-	l->land = land;
 }
 
 static int px(const struct pk_load *l, double mm)
@@ -63,8 +60,12 @@ static void draw_dot(struct pk_load *l, struct pk_fb *fb, int k)
 	fill_round(fb, r, r.w / 2, k == l->phase ? DOT_ON : DOT_OFF);
 }
 
-static void draw(struct pk_load *l, const char *name, uint32_t color, const uint32_t *icon, int iw, int ih)
+static void draw(struct pk_load *l)
 {
+	const char *name = l->name;
+	const uint32_t *icon = l->icon;
+	uint32_t color = l->color;
+	int iw = l->iw, ih = l->ih;
 	struct pk_fb *fb = pk_surface_fb(l->comp, PK_SURF_LOAD);
 	int w = fb->w, h = fb->h;
 	pk_fb_fill(fb, (struct pk_rect){ 0, 0, w, h }, LOAD_BG);
@@ -105,16 +106,37 @@ static void draw(struct pk_load *l, const char *name, uint32_t color, const uint
 }
 
 int pk_load_show(struct pk_load *l, const char *name, uint32_t color, const uint32_t *icon, int iw, int ih,
-		 bool landscape, uint64_t now_us)
+		 struct pk_rect r, uint64_t now_us)
 {
-	struct pk_rect r = landscape ? l->land : l->port;
-	if (pk_surface_alloc_rot(l->comp, PK_SURF_LOAD, r.x, r.y, r.w, r.h, landscape))
+	if (pk_surface_alloc(l->comp, PK_SURF_LOAD, r.x, r.y, r.w, r.h))
 		return -1;
 	l->failed = false;
 	l->phase = 0;
 	l->next_at = now_us + PK_LOAD_STEP_US;
-	draw(l, name, color, icon, iw, ih);
+	snprintf(l->name, sizeof(l->name), "%s", name);
+	l->color = color;
+	l->icon = icon;
+	l->iw = iw;
+	l->ih = ih;
+	draw(l);
 	pk_surface_set_visible(l->comp, PK_SURF_LOAD, true);
+	return 0;
+}
+
+int pk_load_move(struct pk_load *l, const struct pk_metrics *m, struct pk_rect r)
+{
+	l->m = *m;
+	if (!pk_load_visible(l))
+		return 0;
+	bool failed = l->failed;
+	if (pk_surface_alloc(l->comp, PK_SURF_LOAD, r.x, r.y, r.w, r.h)) {
+		pk_load_hide(l);
+		return -1;
+	}
+	draw(l);
+	pk_surface_set_visible(l->comp, PK_SURF_LOAD, true);
+	if (failed)
+		pk_load_fail(l, l->name);
 	return 0;
 }
 

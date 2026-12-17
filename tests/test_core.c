@@ -1,10 +1,12 @@
 /* Värdtester. Rör aldrig /dev/dri eller /dev/input: allt går mot headless och inspelade händelser. */
 #include <errno.h>
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -12,6 +14,7 @@
 #include "logbuf.h"
 #include "loop.h"
 #include "mm.h"
+#include "orient.h"
 #include "pngw.h"
 #include "repaint.h"
 #include "surface.h"
@@ -185,58 +188,125 @@ static void test_blit_rot(void)
 		}
 	}
 	CHECK_EQ(bad, 0);
+	/* Alla fyra kvartsvarv mot referensen: källans (sx, sy) i dst-rektangeln (bredd rw, höjd rh). */
+	for (int q = 0; q < 4; q++) {
+		static uint32_t tp[SW * SW];
+		struct pk_fb t = { tp, SW, SW, SW };
+		int rw = q & 1 ? sr.h : sr.w, rh = q & 1 ? sr.w : sr.h;
+		pk_fb_fill(&t, (struct pk_rect){ 0, 0, SW, SW }, 0xffffffff);
+		pk_fb_blit_turn(&t, 2, 1, &src, sr, q);
+		bad = 0;
+		for (int sy = sr.y; sy < sr.y + sr.h; sy++) {
+			for (int sx = sr.x; sx < sr.x + sr.w; sx++) {
+				int u = sx - sr.x, v = sy - sr.y;
+				int x = q == 0 ? u : q == 1 ? rw - 1 - v : q == 2 ? rw - 1 - u : v;
+				int y = q == 0 ? v : q == 1 ? u : q == 2 ? rh - 1 - v : rh - 1 - u;
+				bad += *pk_fb_at(&t, 2 + x, 1 + y) != (uint32_t)(sy << 12 | sx);
+			}
+		}
+		int outside = 0;
+		for (int y = 0; y < SW; y++)
+			for (int x = 0; x < SW; x++)
+				outside += (x < 2 || x >= 2 + rw || y < 1 || y >= 1 + rh) && tp[y * SW + x] != 0xffffffff;
+		CHECK_EQ(bad, 0);
+		CHECK_EQ(outside, 0);
+	}
 }
 
-/* Liggande yta: bilden vrids medurs till skärmen, skada och pekpunkt följer med. */
-static void test_surface_rot(void)
+/*
+ * Vriden skärm i alla fyra lägen: ytor och skador i skärmens koordinater, bilden vriden till
+ * panelen, punkter och rektanglar fram och tillbaka.
+ */
+static void test_comp_rot(void)
 {
 	enum { W = 40, H = 60 };
-	struct pk_comp c;
-	pk_comp_init(&c, W, H);
-	CHECK_EQ(pk_surface_alloc_rot(&c, PK_SURF_APP, 4, 6, 16, 24, true), 0);
-	struct pk_fb *fb = pk_surface_fb(&c, PK_SURF_APP);
-	CHECK(fb->w == 24 && fb->h == 16 && c.surf[PK_SURF_APP].rot);
-	for (int y = 0; y < fb->h; y++)
-		for (int x = 0; x < fb->w; x++)
-			*pk_fb_at(fb, x, y) = (uint32_t)(y << 12 | x);
-	pk_surface_set_visible(&c, PK_SURF_APP, true);
 	static uint32_t sp[W * H];
 	struct pk_fb scr = { sp, W, H, W };
-	pk_comp_paint(&c, &scr);
-	int bad = 0;
-	for (int ly = 0; ly < 24; ly++)
-		for (int lx = 0; lx < 16; lx++)
-			bad += *pk_fb_at(&scr, 4 + lx, 6 + ly) != (uint32_t)((16 - 1 - lx) << 12 | ly);
-	CHECK_EQ(bad, 0);
-	/* Ytans övre vänstra hörn syns uppe till höger, nedre högra nere till vänster. */
-	CHECK_EQ(*pk_fb_at(&scr, 4 + 15, 6), 0);
-	CHECK_EQ(*pk_fb_at(&scr, 4, 6 + 23), 15 << 12 | 23);
-
-	int sx, sy;
-	pk_surface_from_screen(&c.surf[PK_SURF_APP], 4 + 15, 6, &sx, &sy);
-	CHECK(sx == 0 && sy == 0);
-	pk_surface_from_screen(&c.surf[PK_SURF_APP], 4 + 2, 6 + 10, &sx, &sy);
-	CHECK(sx == 10 && sy == 13);
-	int x, y;
-	pk_surface_to_screen(&c.surf[PK_SURF_APP], 10, 13, &x, &y);
-	CHECK(x == 4 + 2 && y == 6 + 10);
-	pk_surface_to_screen(&c.surf[PK_SURF_APP], 0, 0, &x, &y);
-	CHECK(x == 4 + 15 && y == 6);
-
-	/* Skada (x 5..7, y 1..2) i ytan blir (16 - 1 - 2 .. 16 - 1 - 1, 5..7) i rektangeln. */
-	c.prev.n = 0;
-	*pk_fb_at(fb, 5, 1) = 0xabcdef;
-	pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 5, 1, 3, 2 });
-	CHECK_EQ(c.cur.n, 1);
-	struct pk_rect d = c.cur.r[0];
-	CHECK(d.x == 4 + 13 && d.y == 6 + 5 && d.w == 2 && d.h == 3);
-	pk_comp_paint(&c, &scr);
-	CHECK_EQ(*pk_fb_at(&scr, 4 + 14, 6 + 5), 0xabcdef);
-	/* Utanför ytan klipps skadan i ytans (vridna) mått. */
-	pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 20, 10, 100, 100 });
-	d = c.cur.r[0];
-	CHECK(d.x == 4 && d.y == 6 + 20 && d.w == 6 && d.h == 4);
-	pk_comp_finish(&c);
+	for (int q = 0; q < 4; q++) {
+		struct pk_comp c;
+		pk_comp_init(&c, W, H);
+		c.cur.n = 0;
+		pk_comp_set_rot(&c, q);
+		CHECK_EQ(c.rot, q);
+		CHECK(c.pw == W && c.ph == H);
+		CHECK(c.w == (q & 1 ? H : W) && c.h == (q & 1 ? W : H));
+		CHECK(q == 0 || (c.cur.n == 1 && c.cur.r[0].w == c.w && c.cur.r[0].h == c.h)); /* allt skadat */
+		CHECK_EQ(pk_surface_alloc(&c, PK_SURF_BG, 0, 0, c.w, c.h), 0);
+		CHECK_EQ(pk_surface_alloc(&c, PK_SURF_APP, 4, 6, 16, 24), 0);
+		struct pk_fb *bg = pk_surface_fb(&c, PK_SURF_BG), *app = pk_surface_fb(&c, PK_SURF_APP);
+		for (int y = 0; y < c.h; y++)
+			for (int x = 0; x < c.w; x++)
+				*pk_fb_at(bg, x, y) = (uint32_t)(y << 12 | x);
+		for (int y = 0; y < 24; y++)
+			for (int x = 0; x < 16; x++)
+				*pk_fb_at(app, x, y) = 0x800000 | (uint32_t)(y << 8 | x);
+		pk_surface_set_visible(&c, PK_SURF_BG, true);
+		pk_surface_set_visible(&c, PK_SURF_APP, true);
+		memset(sp, 0, sizeof(sp));
+		pk_comp_paint(&c, &scr);
+		/* Varje skärmpunkt på sin plats på panelen, och tillbaka. */
+		int bad = 0, back = 0;
+		for (int y = 0; y < c.h; y++) {
+			for (int x = 0; x < c.w; x++) {
+				int px, py, bx, by;
+				pk_comp_to_phys(&c, x, y, &px, &py);
+				bool in_app = x >= 4 && x < 20 && y >= 6 && y < 30;
+				uint32_t want = in_app ? 0x800000 | (uint32_t)((y - 6) << 8 | (x - 4)) : (uint32_t)(y << 12 | x);
+				bad += px < 0 || py < 0 || px >= W || py >= H || *pk_fb_at(&scr, px, py) != want;
+				pk_comp_from_phys(&c, px, py, &bx, &by);
+				back += bx != x || by != y;
+			}
+		}
+		CHECK_EQ(bad, 0);
+		CHECK_EQ(back, 0);
+		/* Läge 1 som förut: skärmens (x, y) i panelens (W - 1 - y, x); skärmens överkant till höger. */
+		int px, py;
+		pk_comp_to_phys(&c, 3, 5, &px, &py);
+		if (q == 1)
+			CHECK(px == W - 1 - 5 && py == 3);
+		if (q == 2)
+			CHECK(px == W - 1 - 3 && py == H - 1 - 5);
+		if (q == 3)
+			CHECK(px == 5 && py == H - 1 - 3);
+		/* Rektangeln: hörnen i de vridna hörnen, samma yta. */
+		struct pk_rect r = { 4, 6, 16, 24 }, pr = pk_comp_rect_to_phys(&c, r);
+		int cx[2] = { r.x, r.x + r.w - 1 }, cy[2] = { r.y, r.y + r.h - 1 }, out = 0;
+		for (int k = 0; k < 4; k++) {
+			pk_comp_to_phys(&c, cx[k & 1], cy[k >> 1], &px, &py);
+			out += !pk_rect_contains(pr, (struct pk_rect){ px, py, 1, 1 });
+		}
+		CHECK_EQ(out, 0);
+		CHECK_EQ(pr.w * pr.h, r.w * r.h);
+		/* En skada i ytan är i skärmens koordinater, och bara den målas. */
+		c.prev.n = 0;
+		*pk_fb_at(app, 5, 1) = 0xabcdef;
+		pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 5, 1, 3, 2 });
+		CHECK(c.cur.n == 1 && c.cur.r[0].x == 9 && c.cur.r[0].y == 7 && c.cur.r[0].w == 3 && c.cur.r[0].h == 2);
+		*pk_fb_at(bg, 0, 0) = 0x123456; /* inte skadad: målas inte */
+		pk_comp_paint(&c, &scr);
+		pk_comp_to_phys(&c, 9, 7, &px, &py);
+		CHECK_EQ(*pk_fb_at(&scr, px, py), 0xabcdef);
+		pk_comp_to_phys(&c, 0, 0, &px, &py);
+		CHECK(*pk_fb_at(&scr, px, py) != 0x123456);
+		/* Hela skärmen komponerad (skärmdumpen) är panelens bild. */
+		static uint32_t cp[W * H];
+		struct pk_fb all = { cp, W, H, W };
+		pk_comp_compose(&c, &all);
+		pk_comp_to_phys(&c, 0, 0, &px, &py);
+		CHECK_EQ(*pk_fb_at(&all, px, py), 0x123456);
+		pk_comp_to_phys(&c, c.w - 1, c.h - 1, &px, &py);
+		CHECK_EQ(*pk_fb_at(&all, px, py), (uint32_t)((c.h - 1) << 12 | (c.w - 1)));
+		/* Tillbaka till stående: allt skadat igen, i båda buffertarna. */
+		pk_comp_set_rot(&c, 0);
+		CHECK(c.w == W && c.h == H && (q == 0 || (c.cur.n == 1 && c.prev.n == 0)));
+		/* Ytans punkt är bara förskjuten. */
+		int sx, sy;
+		pk_surface_from_screen(&c.surf[PK_SURF_APP], 6, 16, &sx, &sy);
+		CHECK(sx == 2 && sy == 10);
+		pk_surface_to_screen(&c.surf[PK_SURF_APP], 2, 10, &sx, &sy);
+		CHECK(sx == 6 && sy == 16);
+		pk_comp_finish(&c);
+	}
 }
 
 static void test_composition(void)
@@ -1122,6 +1192,195 @@ static void test_png(void)
 	CHECK_EQ(pk_png_write(1, &fb), -1);
 }
 
+static void test_orient_parse(void)
+{
+	double m[9];
+	CHECK_EQ(pk_orient_parse_matrix("0, 1, 0; -1, 0, 0; 0, 0, 1", m), 0);
+	CHECK(m[0] == 0 && m[1] == 1 && m[3] == -1 && m[8] == 1);
+	CHECK_EQ(pk_orient_parse_matrix("1, 0, 0; 0, 1, 0; 0, 0, -1\n", m), 0);
+	CHECK(m[8] == -1);
+	CHECK_EQ(pk_orient_parse_matrix("1, 2, 3", m), -1);
+	CHECK_EQ(pk_orient_parse_matrix("1, 0, 0; 0, 1, 0; 0, 0, 1; 7", m), -1);
+	/* Rättat värde: x' = y, y' = -x. */
+	struct pk_orient o;
+	pk_orient_init(&o, NULL, NULL, NULL);
+	CHECK_EQ(pk_orient_parse_matrix("0, 1, 0; -1, 0, 0; 0, 0, 1", o.mount), 0);
+	double v[3];
+	pk_orient_mount(&o, (double[3]){ 2, 5, 7 }, v);
+	CHECK(v[0] == 5 && v[1] == -2 && v[2] == 7);
+
+	char f[32];
+	CHECK_EQ(pk_orient_pick_freq("1.562000 3.125000 6.250000 12.500000\n", 4, f, sizeof(f)), 0);
+	CHECK(!strcmp(f, "6.250000"));
+	CHECK_EQ(pk_orient_pick_freq("12.5 6.25 25", 4, f, sizeof(f)), 0);
+	CHECK(!strcmp(f, "6.25"));
+	CHECK_EQ(pk_orient_pick_freq("0.5 1", 4, f, sizeof(f)), 0); /* inget räcker: den högsta */
+	CHECK(!strcmp(f, "1"));
+	CHECK_EQ(pk_orient_pick_freq("4", 4, f, sizeof(f)), 0);
+	CHECK(!strcmp(f, "4"));
+	CHECK_EQ(pk_orient_pick_freq(" \n", 4, f, sizeof(f)), -1);
+}
+
+/* Vinkeln deg i skärmens plan (0 = stående, 90 = liggande läge 1), lutad tilt grader från plant. */
+static bool at(struct pk_orient *o, double deg, double tilt, uint64_t ms)
+{
+	double r = deg * M_PI / 180, t = tilt * M_PI / 180;
+	return pk_orient_decide(o, 9.8 * sin(t) * sin(r), 9.8 * sin(t) * cos(r), 9.8 * cos(t), ms * 1000);
+}
+
+static void test_orient_decide(void)
+{
+	struct pk_orient o;
+	pk_orient_init(&o, NULL, NULL, NULL);
+	CHECK_EQ(pk_orient_get(&o), 0);
+	CHECK(!at(&o, 0, 90, 0));
+	/* Liggande: först när läget hållit i 500 ms. */
+	CHECK(!at(&o, 90, 90, 1000));
+	CHECK(!at(&o, 90, 90, 1250));
+	CHECK(at(&o, 90, 90, 1500));
+	CHECK_EQ(pk_orient_get(&o), 1);
+	CHECK(!at(&o, 90, 90, 2000));
+	/* Hysteres: tillbaka mot stående räcker inte 15° från stående (75° från liggande). */
+	CHECK(!at(&o, 15, 90, 3000));
+	CHECK(!at(&o, 15, 90, 9000));
+	CHECK_EQ(pk_orient_get(&o), 1);
+	CHECK(!at(&o, 9, 90, 10000));
+	CHECK(at(&o, 9, 90, 10500)); /* 81° från liggande */
+	CHECK_EQ(pk_orient_get(&o), 0);
+	/* 75° från stående är fortfarande stående, 81° blir liggande; åt andra hållet läge 3. */
+	CHECK(!at(&o, -75, 90, 11000));
+	CHECK(!at(&o, -75, 90, 12000));
+	CHECK(!at(&o, -81, 90, 13000));
+	CHECK(at(&o, -81, 90, 13500));
+	CHECK_EQ(pk_orient_get(&o), 3);
+	/* Ett avbrott börjar om väntan. */
+	CHECK(!at(&o, 180, 90, 14000));
+	CHECK(!at(&o, 270, 90, 14300));
+	CHECK(!at(&o, 180, 90, 14400));
+	CHECK(!at(&o, 180, 90, 14800));
+	CHECK(at(&o, 180, 90, 14900));
+	CHECK_EQ(pk_orient_get(&o), 2);
+	/* Nästan plant: inget räknas, inte heller som början på en väntan. */
+	CHECK(!at(&o, 0, 20, 15000));
+	CHECK(!at(&o, 0, 20, 16000));
+	CHECK(!at(&o, 0, 60, 16100));
+	CHECK(!at(&o, 0, 60, 16500));
+	CHECK(at(&o, 0, 60, 16600));
+	CHECK_EQ(pk_orient_get(&o), 0);
+	/* Låst: läget står, sensorn räknar vidare under; upplåst börjar den från det låsta. */
+	CHECK_EQ(pk_orient_set_lock(&o, 1), 0);
+	CHECK_EQ(pk_orient_get(&o), 1);
+	CHECK(!at(&o, 180, 90, 17000));
+	CHECK(!at(&o, 180, 90, 18000));
+	CHECK_EQ(pk_orient_get(&o), 1);
+	CHECK_EQ(pk_orient_set_lock(&o, -1), 0);
+	CHECK_EQ(pk_orient_get(&o), 1);
+	CHECK_EQ(pk_orient_set_lock(&o, 4), -1);
+}
+
+static void put(const char *dir, const char *name, const char *text)
+{
+	char path[256];
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	FILE *f = fopen(path, "w");
+	if (f) {
+		fputs(text, f);
+		fclose(f);
+	}
+}
+
+static void get(const char *dir, const char *name, char *out, size_t size)
+{
+	char path[256];
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	FILE *f = fopen(path, "r");
+	out[0] = 0;
+	if (f && fgets(out, (int)size, f))
+		out[strcspn(out, "\n")] = 0;
+	if (f)
+		fclose(f);
+}
+
+/* Sensorn i en falsk sysfs: mount_matrix, frekvensen, läsning bara när den är aktiv, låset sparat. */
+static void test_orient_sysfs(void)
+{
+	char root[128], dev[160], other[160], lock[160], buf[64];
+	const char *t = getenv("TMPDIR");
+	snprintf(root, sizeof(root), "%s/pk-iio-XXXXXX", t && strlen(t) < 60 ? t : "/tmp");
+	if (!mkdtemp(root)) {
+		CHECK(!"mkdtemp");
+		return;
+	}
+	snprintf(other, sizeof(other), "%s/iio:device0", root); /* ingen accelerometer */
+	snprintf(dev, sizeof(dev), "%s/iio:device1", root);
+	snprintf(lock, sizeof(lock), "%s/lib/rotation", root);
+	mkdir(other, 0755);
+	mkdir(dev, 0755);
+	put(other, "in_temp_raw", "20\n");
+	/* Sensorn sitter vriden: x' = -y, y' = x. */
+	put(dev, "in_accel_mount_matrix", "0, -1, 0; 1, 0, 0; 0, 0, 1\n");
+	put(dev, "in_accel_sampling_frequency", "12.500000\n");
+	put(dev, "in_accel_sampling_frequency_available", "1.562000 3.125000 6.250000 12.500000 25.000000\n");
+	put(dev, "in_accel_x_raw", "0\n");
+	put(dev, "in_accel_y_raw", "-1000\n"); /* x' = 1000: liggande, läge 1 */
+	put(dev, "in_accel_z_raw", "50\n");
+
+	struct pk_orient o;
+	pk_orient_init(&o, root, lock, NULL);
+	CHECK(!strcmp(o.dir, dev));
+	CHECK(o.mount[1] == -1 && o.mount[3] == 1);
+	CHECK_EQ(o.lock, -1);
+	/* Skärmen av: ingen läsning, frekvensen orörd. */
+	pk_orient_set_active(&o, false, 1000);
+	CHECK_EQ(pk_orient_deadline(&o), 0);
+	CHECK(!pk_orient_tick(&o, 2000000));
+	get(dev, "in_accel_sampling_frequency", buf, sizeof(buf));
+	CHECK(!strcmp(buf, "12.500000"));
+	/* På: lägsta frekvens som räcker för 4 Hz, läsning direkt och sedan var 250 ms. */
+	pk_orient_set_active(&o, true, 3000000);
+	get(dev, "in_accel_sampling_frequency", buf, sizeof(buf));
+	CHECK(!strcmp(buf, "6.250000"));
+	CHECK_EQ(pk_orient_deadline(&o), 3000000);
+	CHECK(!pk_orient_tick(&o, 3000000));
+	CHECK_EQ(pk_orient_deadline(&o), 3000000 + PK_ORIENT_POLL_US);
+	CHECK(!pk_orient_tick(&o, 3100000)); /* inte dags */
+	CHECK(!pk_orient_tick(&o, 3250000));
+	CHECK(pk_orient_tick(&o, 3500000));
+	CHECK_EQ(pk_orient_get(&o), 1);
+	/* Låst: ingen läsning, och låset sparas. */
+	CHECK_EQ(pk_orient_set_lock(&o, 2), 0);
+	CHECK_EQ(pk_orient_deadline(&o), 0);
+	pk_orient_set_active(&o, true, 4000000);
+	CHECK_EQ(pk_orient_deadline(&o), 0);
+	get(root, "lib/rotation", buf, sizeof(buf));
+	CHECK(!strcmp(buf, "180"));
+	/* Frekvensen tillbaka vid avslut. */
+	pk_orient_finish(&o);
+	get(dev, "in_accel_sampling_frequency", buf, sizeof(buf));
+	CHECK(!strcmp(buf, "12.500000"));
+	/* Låset läses vid start; auto sparas som 'auto'. */
+	pk_orient_init(&o, root, lock, NULL);
+	CHECK_EQ(o.lock, 2);
+	CHECK_EQ(pk_orient_get(&o), 2);
+	CHECK_EQ(pk_orient_set_lock(&o, -1), 0);
+	get(root, "lib/rotation", buf, sizeof(buf));
+	CHECK(!strcmp(buf, "auto"));
+	pk_orient_set_active(&o, true, 5000000);
+	CHECK_EQ(pk_orient_deadline(&o), 5000000);
+	/* En sensor som inte går att läsa: inget läge, ingen krasch. */
+	put(dev, "in_accel_x_raw", "");
+	CHECK(!pk_orient_tick(&o, 5000000));
+	CHECK_EQ(pk_orient_get(&o), 2);
+	/* Utan sensor blir den aldrig aktiv. */
+	pk_orient_init(&o, other, NULL, NULL);
+	CHECK(!o.dir[0]);
+	pk_orient_set_active(&o, true, 1);
+	CHECK_EQ(pk_orient_deadline(&o), 0);
+	char cmd[256];
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
 int main(void)
 {
 	test_abs_scaling();
@@ -1129,7 +1388,7 @@ int main(void)
 	test_rects();
 	test_composition();
 	test_blit_rot();
-	test_surface_rot();
+	test_comp_rot();
 	test_surface_lock();
 	test_evdev();
 	test_touch_key();
@@ -1141,6 +1400,9 @@ int main(void)
 	test_loop();
 	test_repaint();
 	test_png();
+	test_orient_parse();
+	test_orient_decide();
+	test_orient_sysfs();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;
