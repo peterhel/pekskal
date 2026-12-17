@@ -85,3 +85,23 @@ Appen ansluter, skickar `listen APPID` och får det som väntat.
 Väckningssocketen är skalets (`/run/pekskal-wake.sock`, `pekskal --wake-sock`), ägd av
 appanvändaren, 0600, och tar bara `wake`: pkpush kör som phablet och når inte skalets
 kontrollsocket i `/run/pekskal` (root, 0700).
+
+## Väcka plattan ur s2idle
+
+En nätanslutning väcker inte plattan av sig själv: i s2idle tar ingen emot paketen förrän något
+annat väcker CPU:n. Två vägar:
+
+1. **WoWLAN**: wifikortet väcker på ett paket. Kräver stöd i drivrutinen (`iw phy PHY info` visar
+   `WoWLAN support`) och att kortets avbrott är en wakeup-källa. För ntfy räcker inte
+   `magic-packet` eller `disconnect`; det som behövs är väckning på ett paket på TCP-förbindelsen
+   (`tcp`, nästan bara iwlwifi) eller på vilket paket som helst (`any`). Bay Trail-plattor av den
+   här sorten har oftast RTL8723BS på SDIO (`r8723bs`, staging), som inte har WoWLAN i nl80211.
+2. **Korta suspend-cykler**: RTC-larm om N minuter, s2idle; vid larmet: skärmen förblir av, wifi
+   kopplar upp igen, pkpush märker resume och hämtar det som kommit (`since=`) och skalet väcker
+   apparna; sedan s2idle igen. Fördröjningen blir högst N minuter.
+
+`tools/wake-probe.sh` körs på plattan och svarar på vilken som går: drivrutin, WoWLAN-stöd,
+wakeup-källor, RTC-larmet (`sh tools/wake-probe.sh`), slår på WoWLAN (`--wowlan`), eller mäter
+cykler (`--rtc SEK N`: tiden i viloläge, batteriets spänning/laddning före och efter, och hur
+länge wifi tar på sig att få en adress igen). Suspend-cykeln hör till skalets viloläge (det som
+bestämmer när plattan sover); pkpush:s del är att koppla upp direkt efter resume.
