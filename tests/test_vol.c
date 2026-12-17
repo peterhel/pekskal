@@ -89,10 +89,14 @@ static void test_pct_db(void)
 	int cdb;
 	CHECK(pk_mixer_db(&e, 180, &cdb) && cdb == 0);
 	CHECK(pk_mixer_db(&e, 0, &cdb) && cdb == -9000);
-	/* 90 dB är mer än 24: kubiskt, så att 50 % blir omkring -18 dB och inte -45. */
+	/* Fönstret är -60..0 dB, mer än 24: kubiskt, så att 50 % blir omkring -15,5 dB och inte -30. */
 	long r50 = pk_mixer_from_pct(&e, 50);
 	CHECK(pk_mixer_db(&e, r50, &cdb));
-	CHECK(cdb > -1900 && cdb < -1700);
+	CHECK(cdb > -1650 && cdb < -1450);
+	/* 1 % är omkring -60 dB, inte -90; det under är 1 % tillbaka. */
+	CHECK(pk_mixer_db(&e, pk_mixer_from_pct(&e, 1), &cdb));
+	CHECK(cdb > -6000 && cdb < -5500);
+	CHECK_EQ(pk_mixer_to_pct(&e, 1), 1);
 	CHECK(abs(pk_mixer_to_pct(&e, r50) - 50) <= 1); /* steg om 0,5 dB */
 	CHECK_EQ(pk_mixer_from_pct(&e, 0), 0);
 	CHECK_EQ(pk_mixer_from_pct(&e, 100), 180);
@@ -132,6 +136,48 @@ static void test_pct_db(void)
 	CHECK_EQ(b.db, PK_DB_NONE);
 }
 
+/* SST:s förstärkning: -144..+36 dB i steg om 0,1 dB. 100 % är 0 dB, aldrig mer. */
+static const unsigned sst_tlv[] = { SNDRV_CTL_TLVT_DB_SCALE, 8, (unsigned)-14400, 10 };
+
+static void test_pct_top(void)
+{
+	struct pk_mixer_elem e = { .numid = 1, .min = -1440, .max = 360 };
+	pk_mixer_parse_tlv(&e, sst_tlv, sizeof(sst_tlv));
+	CHECK_EQ(e.db, PK_DB_SCALE);
+	CHECK_EQ(pk_mixer_top(&e), 0);
+	CHECK_EQ(pk_mixer_from_pct(&e, 100), 0);
+	CHECK_EQ(pk_mixer_from_pct(&e, 250), 0);
+	CHECK_EQ(pk_mixer_from_pct(&e, 0), -1440);
+	CHECK_EQ(pk_mixer_to_pct(&e, -1440), 0);
+	CHECK_EQ(pk_mixer_to_pct(&e, 0), 100);
+	CHECK_EQ(pk_mixer_to_pct(&e, 360), 100); /* någon annan har förstärkt: fullt */
+	CHECK_EQ(pk_mixer_to_pct(&e, -1000), 1); /* -100 dB: under fönstret, men inte tyst */
+	int cdb;
+	CHECK(pk_mixer_db(&e, pk_mixer_from_pct(&e, 1), &cdb));
+	CHECK(cdb > -6000 && cdb < -5500);
+	CHECK(pk_mixer_db(&e, pk_mixer_from_pct(&e, 50), &cdb));
+	CHECK(cdb > -1650 && cdb < -1450);
+	long prev = -1441;
+	for (int p = 0; p <= 100; p++) {
+		long r = pk_mixer_from_pct(&e, p);
+		CHECK(r > prev);
+		CHECK(r <= 0);
+		prev = r;
+		CHECK_EQ(pk_mixer_to_pct(&e, r), p);
+	}
+	/* MINMAX över 0 dB: toppen är det sista värdet som inte är över 0 dB. */
+	struct pk_mixer_elem m = { .numid = 1, .min = 0, .max = 30, .db = PK_DB_MINMAX, .db_min = -2400, .db_max = 600 };
+	CHECK_EQ(pk_mixer_top(&m), 24);
+	CHECK_EQ(pk_mixer_from_pct(&m, 100), 24);
+	CHECK_EQ(pk_mixer_to_pct(&m, 12), 50);
+	/* Allt över 0 dB eller allt under -60 dB: hela omfånget, inget tak. */
+	struct pk_mixer_elem up = { .numid = 1, .min = 0, .max = 10, .db = PK_DB_SCALE, .db_min = 100, .db_step = 100 };
+	CHECK_EQ(pk_mixer_top(&up), 10);
+	struct pk_mixer_elem low = { .numid = 1, .min = 0, .max = 10, .db = PK_DB_SCALE, .db_min = -9000, .db_step = 100 };
+	CHECK_EQ(pk_mixer_top(&low), 10);
+	CHECK_EQ(pk_mixer_to_pct(&low, 5), 50);
+}
+
 /* ---- Falskt kort ---- */
 
 struct fake_elem {
@@ -145,7 +191,7 @@ struct fake_elem {
 };
 
 struct fake_card {
-	struct fake_elem e[8];
+	struct fake_elem e[12];
 	int n;
 	int ev;      /* skalets andra ände: händelser skrivs hit */
 	int writes;  /* ELEM_WRITE */
@@ -153,6 +199,21 @@ struct fake_card {
 };
 
 static const unsigned sof_tlv[] = { SNDRV_CTL_TLVT_DB_SCALE, 8, (unsigned)-9000, 50 | SNDRV_CTL_TLVD_DB_SCALE_MUTE };
+
+/* Som plattan under SST utan softvol: kortets Master är DSP:ns förstärkning, switcharna kodekens. */
+static void fake_init_sst(struct fake_card *f, bool tlv)
+{
+	memset(f, 0, sizeof(*f));
+	f->e[f->n++] = (struct fake_elem){ "codec_in0 Gain 0 Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, -1440, 360, NULL, 0, { 0 } };
+	f->e[f->n++] = (struct fake_elem){ "HP Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	f->e[f->n++] = (struct fake_elem){ PK_MIXER_SST_GAIN, SNDRV_CTL_ELEM_TYPE_INTEGER, 2, -1440, 360,
+					   tlv ? sst_tlv : NULL, tlv ? sizeof(sst_tlv) : 0, { -200, -200 } };
+	f->e[f->n++] = (struct fake_elem){ "Speaker Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	f->e[f->n++] = (struct fake_elem){ "Speaker Playback Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 1, 0, 1, NULL, 0, { 1 } };
+	f->e[f->n++] = (struct fake_elem){ "Speaker Channel Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 2, 0, 1, NULL, 0, { 1, 1 } };
+	f->e[f->n++] = (struct fake_elem){ "HP Playback Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 1, 0, 1, NULL, 0, { 0 } };
+	f->e[f->n++] = (struct fake_elem){ "HP Channel Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 2, 0, 1, NULL, 0, { 0, 0 } };
+}
 
 static void fake_init(struct fake_card *f)
 {
@@ -267,22 +328,23 @@ static int fake_ioctl(void *ctx, unsigned long req, void *arg)
 }
 
 /* Mixern på det falska kortet; skalets ände av socketpairen blir mx->fd. */
-static int fake_attach_log(struct fake_card *f, struct pk_mixer *mx, bool verbose, FILE *log)
+static int fake_attach_master(struct fake_card *f, struct pk_mixer *mx, const char *master, bool verbose, FILE *log)
 {
 	int sv[2];
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv))
 		return -1;
 	f->ev = sv[1];
-	return pk_mixer_attach(mx, sv[0], fake_ioctl, f, verbose, log);
+	return pk_mixer_attach(mx, sv[0], fake_ioctl, f, master, verbose, log);
+}
+
+static int fake_attach_log(struct fake_card *f, struct pk_mixer *mx, bool verbose, FILE *log)
+{
+	return fake_attach_master(f, mx, NULL, verbose, log);
 }
 
 static int fake_attach(struct fake_card *f, struct pk_mixer *mx)
 {
-	int sv[2];
-	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv))
-		return -1;
-	f->ev = sv[1];
-	return pk_mixer_attach(mx, sv[0], fake_ioctl, f, true, stderr);
+	return fake_attach_master(f, mx, NULL, true, stderr);
 }
 
 static void fake_finish(struct fake_card *f, struct pk_mixer *mx)
@@ -341,6 +403,153 @@ static void test_mixer(void)
 	CHECK_EQ(pk_mixer_set_switch(&mx, PK_MIX_SPK, false), 0);
 	CHECK_EQ(f.writes, w);
 	fake_finish(&f, &mx);
+}
+
+/* Som när en klient öppnat default första gången: softvol lägger till sin Master. */
+static void fake_add(struct fake_card *f, struct fake_elem e)
+{
+	f->e[f->n++] = e;
+	if (!f->subscribed)
+		return;
+	struct snd_ctl_event ev = { .type = SNDRV_CTL_EVENT_ELEM };
+	ev.data.elem.mask = SNDRV_CTL_EVENT_MASK_ADD;
+	ev.data.elem.id.numid = f->n;
+	CHECK_EQ(write(f->ev, &ev, sizeof(ev)), (long long)sizeof(ev));
+}
+
+static const unsigned softvol_tlv[] = { SNDRV_CTL_TLVT_DB_MINMAX, 8, (unsigned)-5100, 0 };
+
+/* Listan: '… Master Playback Volume', Speaker, HP, SST:s förstärkning; --master vinner. */
+static void test_mixer_master_list(void)
+{
+	struct fake_card f;
+	struct pk_mixer mx;
+	FILE *log = fopen("/dev/null", "w");
+	/* SST utan softvol: förstärkningen, inte inspelningens med samma slut, inte kodekens. */
+	fake_init_sst(&f, true);
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 3);
+	CHECK_EQ(mx.rank, 4);
+	CHECK_EQ(mx.master.db, PK_DB_SCALE);
+	CHECK_EQ(mx.master.db_min, -14400);
+	CHECK_EQ(mx.raw, -200);
+	CHECK_EQ(mx.sw[PK_MIX_HP_CH].numid, 8);
+	/* 100 % skriver 0 dB (värdet 0), inte +36 dB. */
+	CHECK_EQ(pk_mixer_set_master(&mx, pk_mixer_from_pct(&mx.master, 100)), 0);
+	CHECK_EQ(f.e[2].val[0], 0);
+	CHECK_EQ(f.e[2].val[1], 0);
+	CHECK_EQ(pk_mixer_set_master(&mx, pk_mixer_from_pct(&mx.master, 0)), 0);
+	CHECK_EQ(f.e[2].val[0], -1440);
+	CHECK(!pk_mixer_dispatch(&mx)); /* egna skrivningar */
+
+	/* softvol läggs till: den blir Master, med sin dB-skala, och dispatch säger att den bytts. */
+	fake_add(&f, (struct fake_elem){ "Master Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 255, softvol_tlv,
+					 sizeof(softvol_tlv), { 200, 200 } });
+	CHECK(pk_mixer_dispatch(&mx));
+	CHECK_EQ(mx.master.numid, 9);
+	CHECK_EQ(mx.rank, 1);
+	CHECK_EQ(mx.master.db, PK_DB_MINMAX);
+	CHECK_EQ(mx.master.max, 255);
+	CHECK_EQ(mx.raw, 200);
+	CHECK_EQ(pk_mixer_from_pct(&mx.master, 100), 255);
+	/* Den följs nu, inte förstärkningen. */
+	fake_set(&f, "Master Playback Volume", 100);
+	CHECK(pk_mixer_dispatch(&mx));
+	CHECK_EQ(mx.raw, 100);
+	fake_set(&f, PK_MIXER_SST_GAIN, -500);
+	CHECK(!pk_mixer_dispatch(&mx));
+	/* Ett sämre element som läggs till byter inget. */
+	fake_add(&f, (struct fake_elem){ "Speaker Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } });
+	CHECK(!pk_mixer_dispatch(&mx));
+	CHECK_EQ(mx.master.numid, 9);
+	fake_finish(&f, &mx);
+
+	/* Utan TLV: samma dB-skala antas. */
+	fake_init_sst(&f, false);
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 3);
+	CHECK_EQ(mx.master.db, PK_DB_SCALE);
+	CHECK_EQ(mx.master.db_step, 10);
+	CHECK_EQ(pk_mixer_from_pct(&mx.master, 100), 0);
+	fake_finish(&f, &mx);
+	/* Kodekens volymer före förstärkningen: Speaker, sedan HP. */
+	fake_init_sst(&f, true);
+	f.e[0] = (struct fake_elem){ "HP Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 1);
+	CHECK_EQ(mx.rank, 3);
+	fake_finish(&f, &mx);
+	fake_init_sst(&f, true);
+	f.e[0] = (struct fake_elem){ "HP Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	f.e[f.n++] = (struct fake_elem){ "Speaker Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 9);
+	CHECK_EQ(mx.rank, 2);
+	fake_finish(&f, &mx);
+	/* --master vinner, och byts inte mot softvol; finns den inte gäller listan. */
+	fake_init_sst(&f, true);
+	CHECK_EQ(fake_attach_master(&f, &mx, PK_MIXER_SST_GAIN, false, log), 0);
+	CHECK_EQ(mx.master.numid, 3);
+	CHECK_EQ(mx.rank, 0);
+	fake_add(&f, (struct fake_elem){ "Master Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 255, softvol_tlv,
+					 sizeof(softvol_tlv), { 200, 200 } });
+	CHECK(!pk_mixer_dispatch(&mx));
+	CHECK_EQ(mx.master.numid, 3);
+	fake_finish(&f, &mx);
+	fake_init_sst(&f, true);
+	CHECK_EQ(fake_attach_master(&f, &mx, "Finns inte", false, log), 0);
+	CHECK_EQ(mx.master.numid, 3);
+	fake_finish(&f, &mx);
+	/* Ingen alls: fel. */
+	fake_init_sst(&f, true);
+	f.e[2].name = "codec_out1 Gain 0 Volume";
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), -1);
+	fake_finish(&f, &mx);
+	/* SOF med en förstärkning också: Master Playback Volume först, var den än står. */
+	fake_init(&f);
+	f.e[0] = (struct fake_elem){ PK_MIXER_SST_GAIN, SNDRV_CTL_ELEM_TYPE_INTEGER, 2, -1440, 360, sst_tlv, sizeof(sst_tlv), { 0 } };
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 2);
+	fake_finish(&f, &mx);
+	fclose(log);
+}
+
+/* Switcharna finns bara i UCM på SST: att de saknas loggas bara med --verbose. */
+static void test_mixer_missing_switch_log(void)
+{
+	for (int verbose = 0; verbose < 2; verbose++) {
+		char *buf = NULL;
+		size_t len = 0;
+		FILE *log = open_memstream(&buf, &len);
+		struct fake_card f;
+		struct pk_mixer mx;
+		fake_init(&f);
+		f.n = 2;
+		CHECK_EQ(fake_attach_master(&f, &mx, NULL, verbose, log), 0);
+		fclose(log);
+		CHECK((strstr(buf, "saknar 'Speaker Playback Switch'") != NULL) == (verbose != 0));
+		free(buf);
+		fake_finish(&f, &mx);
+	}
+}
+
+/* Kortet: 'rt5640' exakt före 'bytcrrt5640' (SST:s namn innan udev-regeln döpt om det). */
+static void test_mixer_pick(void)
+{
+	bool exact;
+	const char *renamed[] = { "HDMI", NULL, "bytcrrt5640", "rt5640" };
+	CHECK_EQ(pk_mixer_pick(renamed, 4, "rt5640", &exact), 3);
+	CHECK(exact);
+	const char *sst[] = { "bytcrrt5640", "HDMI" };
+	CHECK_EQ(pk_mixer_pick(sst, 2, "rt5640", &exact), 0);
+	CHECK(!exact);
+	CHECK_EQ(pk_mixer_pick(sst, 2, "bytcrrt5640", &exact), 0);
+	CHECK(exact);
+	const char *other[] = { "rt5640x", "PCH" };
+	CHECK_EQ(pk_mixer_pick(other, 2, "rt5640", &exact), 0);
+	CHECK(!exact);
+	CHECK_EQ(pk_mixer_pick(other, 2, "rt5651", &exact), -1);
+	CHECK_EQ(pk_mixer_pick(other, 0, "rt5640", &exact), -1);
 }
 
 /* Linjär reserv: en rad med --verbose (och bara då) om varför dB-skalan saknas. */
@@ -1055,6 +1264,14 @@ static pid_t f_spawn(void *d, char *const argv[])
 	call(w);
 	return F.next_pid ? F.next_pid++ : -1;
 }
+static pid_t f_write(void *d, const char *path, const char *text)
+{
+	(void)d;
+	char w[256];
+	snprintf(w, sizeof(w), "write %s %s", path, text);
+	call(w);
+	return F.next_pid ? F.next_pid++ : -1;
+}
 static bool f_card_ready(void *d) { (void)d; return F.ready; }
 /* Som main: hänget startar om ljudet om F.restart pekar på vakten. */
 static void f_hung(void *d, uint64_t now, bool first)
@@ -1068,7 +1285,7 @@ static void f_hung(void *d, uint64_t now, bool first)
 
 static const struct pk_audio_ops fake_ops = { .mixer_close = f_mixer_close, .mixer_open = f_mixer_open,
 					     .release = f_release, .holders = f_holders, .signal = f_signal,
-					     .alive = f_alive, .spawn = f_spawn, .card_ready = f_card_ready,
+					     .alive = f_alive, .spawn = f_spawn, .write = f_write, .card_ready = f_card_ready,
 					     .hung = f_hung };
 
 static void test_audio_parse(void)
@@ -1207,6 +1424,58 @@ static void test_audio_detect(void)
 	pk_audio_finish(&a);
 	fclose(log);
 	char cmd[128];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
+/* --verbose: en öppnad pcm:s hw_params loggas en gång (inte innan de är satta), igen efter stängd. */
+static void test_audio_params_log(void)
+{
+	char root[] = "params_XXXXXX", path[128], params[128];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(path, sizeof(path), "%s/pcm0p", root);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/pcm0p/sub0", root);
+	mkdir(path, 0700);
+	snprintf(params, sizeof(params), "%s/pcm0p/sub0/hw_params", root);
+	snprintf(path, sizeof(path), "%s/pcm0p/sub0/status", root);
+	for (int verbose = 0; verbose < 2; verbose++) {
+		char *buf = NULL;
+		size_t len = 0;
+		FILE *log = open_memstream(&buf, &len);
+		memset(&F, 0, sizeof(F));
+		struct pk_audio a;
+		pk_audio_init(&a, &fake_ops, NULL, log);
+		a.verbose = verbose;
+		uint64_t t = 1000 * MS;
+		write_file(path, "closed\n");
+		write_file(params, "closed\n");
+		pk_audio_set_card(&a, root, t);
+		pk_audio_tick(&a, t);
+		status(path, "SETUP", 0); /* öppen, inga parametrar än */
+		t += PK_AUDIO_IDLE_MS * MS;
+		pk_audio_tick(&a, t);
+		write_file(params, "access: MMAP_INTERLEAVED\nformat: S16_LE\nsubformat: STD\nchannels: 2\n"
+				   "rate: 48000 (48000/1)\nperiod_size: 960\nbuffer_size: 7680\n");
+		for (int i = 1; i <= 3; i++) {
+			status(path, "RUNNING", 1024 * i);
+			pk_audio_tick(&a, t + i * 1000 * MS);
+		}
+		write_file(path, "closed\n");
+		pk_audio_tick(&a, t + 4000 * MS);
+		status(path, "RUNNING", 1); /* öppnas igen: nästa läsning i vila */
+		pk_audio_tick(&a, t + 4000 * MS + PK_AUDIO_IDLE_MS * MS);
+		fflush(log);
+		int lines = 0;
+		for (const char *c = buf; (c = strstr(c, "period_size: 960,buffer_size: 7680")); c++)
+			lines++;
+		CHECK_EQ(lines, verbose ? 2 : 0);
+		if (verbose)
+			CHECK(strstr(buf, "pcm0p/sub0: access: MMAP_INTERLEAVED,format: S16_LE,") != NULL);
+		fclose(log);
+		free(buf);
+	}
+	char cmd[64];
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
 	CHECK_EQ(system(cmd), 0);
 }
@@ -1406,6 +1675,28 @@ static void test_audio_module(void)
 	snprintf(p, sizeof(p), "%s/class/sound/card0", root);
 	CHECK_EQ(pk_audio_find_module(p, mod, 5), -1); /* får inte plats */
 
+	/* SST: enheten, drivrutinens katalog (realpath) och maskindrivrutinen ur sysfs. */
+	char dev[PK_AUDIO_DEV_MAX] = "", dsp[PK_AUDIO_PATH_MAX] = "", mach[PK_AUDIO_MODULE_MAX] = "", want[256];
+	CHECK_EQ(pk_audio_find_sst(p, dev, sizeof(dev), dsp, sizeof(dsp), mach, sizeof(mach)), 0);
+	CHECK(!strcmp(dev, "80860F28:00"));
+	char *real = realpath(root, NULL);
+	snprintf(want, sizeof(want), "%s/drivers/intel_sst_acpi", real);
+	free(real);
+	CHECK(!strcmp(dsp, want));
+	CHECK(!strcmp(mach, "snd_soc_sst_bytcr_rt5640"));
+	CHECK_EQ(pk_audio_find_sst(p, dev, 5, dsp, sizeof(dsp), mach, sizeof(mach)), -1); /* får inte plats */
+	/* SOF, ingen förälder med drivrutin, ingen enhet: inte SST. */
+	for (int c = 1; c <= 5; c++) {
+		snprintf(p, sizeof(p), "%s/class/sound/card%d", root, c);
+		CHECK_EQ(pk_audio_find_sst(p, dev, sizeof(dev), dsp, sizeof(dsp), mach, sizeof(mach)), -1);
+	}
+	/* Maskindrivrutinen syns inte (inbyggd): SST ändå, utan modul. */
+	snprintf(p, sizeof(p), "%s/devices/80860F28:00/bytcr_rt5640/driver", root);
+	CHECK_EQ(unlink(p), 0);
+	snprintf(p, sizeof(p), "%s/class/sound/card0", root);
+	CHECK_EQ(pk_audio_find_sst(p, dev, sizeof(dev), dsp, sizeof(dsp), mach, sizeof(mach)), 0);
+	CHECK(!strcmp(mach, ""));
+
 	/* Omstarten laddar om den modul som står i a.module. */
 	memset(&F, 0, sizeof(F));
 	struct pk_audio a;
@@ -1421,6 +1712,48 @@ static void test_audio_module(void)
 	CHECK(pk_audio_child(&a, 102, 0, 1400 * MS));
 	CHECK(!strcmp(F.calls, "mixer-close,release,modprobe -r snd_intel_sst_acpi,modprobe snd_intel_sst_acpi,"
 			       "alsactl restore,mixer-open"));
+
+	/* SST: maskindrivrutinen ur, ljudprocessorn unbind och bind, maskindrivrutinen in. */
+	memset(&F, 0, sizeof(F));
+	pk_audio_init(&a, &fake_ops, NULL, NULL);
+	snprintf(a.module, sizeof(a.module), "snd_soc_sst_bytcr_rt5640");
+	snprintf(a.dsp_dev, sizeof(a.dsp_dev), "80860F28:00");
+	snprintf(a.dsp_drv, sizeof(a.dsp_drv), "/sys/bus/platform/drivers/intel_sst_acpi");
+	F.next_pid = 100;
+	F.ready = true;
+	CHECK_EQ(pk_audio_restart(&a, 1000 * MS), 0);
+	pk_audio_tick(&a, 1100 * MS);
+	CHECK_EQ(a.step, PK_AUDIO_RMMOD);
+	CHECK(pk_audio_child(&a, 100, 0, 1200 * MS));
+	CHECK_EQ(a.step, PK_AUDIO_UNBIND);
+	CHECK(pk_audio_child(&a, 101, 0, 1300 * MS));
+	CHECK_EQ(a.step, PK_AUDIO_BIND);
+	CHECK(pk_audio_child(&a, 102, 0, 1400 * MS));
+	CHECK(pk_audio_child(&a, 103, 0, 1500 * MS));
+	CHECK(pk_audio_child(&a, 104, 0, 1600 * MS));
+	CHECK(!pk_audio_busy(&a));
+	CHECK_EQ(a.failed, 0);
+	CHECK(!strcmp(F.calls, "mixer-close,release,modprobe -r snd_soc_sst_bytcr_rt5640,"
+			       "write /sys/bus/platform/drivers/intel_sst_acpi/unbind 80860F28:00,"
+			       "write /sys/bus/platform/drivers/intel_sst_acpi/bind 80860F28:00,"
+			       "modprobe snd_soc_sst_bytcr_rt5640,alsactl restore,mixer-open"));
+	/* Unbind går fel och bind hänger: räknas, nästa steg ändå. Utan maskindrivrutin: bara unbind/bind. */
+	memset(&F, 0, sizeof(F));
+	a.module[0] = 0;
+	F.next_pid = 200;
+	F.ready = true;
+	CHECK_EQ(pk_audio_restart(&a, 10000 * MS), 0);
+	pk_audio_tick(&a, 10100 * MS);
+	CHECK_EQ(a.step, PK_AUDIO_UNBIND);
+	CHECK(pk_audio_child(&a, 200, 1 << 8, 10200 * MS));
+	CHECK_EQ(a.step, PK_AUDIO_BIND);
+	pk_audio_tick(&a, 10200 * MS + PK_AUDIO_EXEC_MS * MS);
+	CHECK_EQ(a.step, PK_AUDIO_RESTORE);
+	CHECK(pk_audio_child(&a, a.child, 0, 30000 * MS));
+	CHECK(!pk_audio_busy(&a));
+	CHECK_EQ(a.failed, 2);
+	CHECK(!strcmp(F.calls, "mixer-close,release,write /sys/bus/platform/drivers/intel_sst_acpi/unbind 80860F28:00,"
+			       "write /sys/bus/platform/drivers/intel_sst_acpi/bind 80860F28:00,alsactl restore,mixer-open"));
 
 	char cmd[64];
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
@@ -1649,12 +1982,45 @@ static void test_audio_spawn(void)
 	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 127);
 }
 
+/* Riktig skrivning i ett barn: texten i filen, status 1 om den inte går att öppna. */
+static void test_audio_write(void)
+{
+	char path[] = "write_XXXXXX";
+	int fd = mkstemp(path);
+	CHECK(fd >= 0);
+	close(fd);
+	int st;
+	pid_t pid = pk_audio_write(path, "80860F28:00", NULL);
+	CHECK(pid > 0);
+	CHECK_EQ(waitpid(pid, &st, 0), pid);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	char buf[32] = "";
+	FILE *f = fopen(path, "r");
+	CHECK(f && fgets(buf, sizeof(buf), f));
+	if (f)
+		fclose(f);
+	CHECK(!strcmp(buf, "80860F28:00"));
+	remove(path);
+	int saved = dup(STDERR_FILENO), null = open("/dev/null", O_WRONLY);
+	dup2(null, STDERR_FILENO);
+	pid = pk_audio_write("finns_inte/unbind", "x", NULL);
+	CHECK_EQ(waitpid(pid, &st, 0), pid);
+	dup2(saved, STDERR_FILENO);
+	close(saved);
+	close(null);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1);
+}
+
 int main(void)
 {
 	test_metakey();
 	test_pct_linear();
 	test_pct_db();
+	test_pct_top();
 	test_mixer();
+	test_mixer_master_list();
+	test_mixer_pick();
+	test_mixer_missing_switch_log();
 	test_mixer_linear_log();
 	test_volkeys();
 	test_volbar();
@@ -1662,11 +2028,13 @@ int main(void)
 	test_volume();
 	test_audio_parse();
 	test_audio_detect();
+	test_audio_params_log();
 	test_audio_restart();
 	test_audio_backoff();
 	test_audio_holders();
 	test_audio_module();
 	test_audio_spawn();
+	test_audio_write();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;

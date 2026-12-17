@@ -14,8 +14,8 @@
 
 #define MS 1000ULL
 
-static const char *const step_names[] = { "vila", "release", "SIGTERM", "SIGKILL", "modprobe -r", "modprobe",
-					  "kortet", "alsactl restore" };
+static const char *const step_names[] = { "vila", "release", "SIGTERM", "SIGKILL", "modprobe -r", "unbind",
+					  "bind", "modprobe", "kortet", "alsactl restore" };
 
 void pk_audio_init(struct pk_audio *a, const struct pk_audio_ops *ops, void *data, FILE *log)
 {
@@ -161,6 +161,32 @@ static void failure(struct pk_audio *a, uint64_t now_us)
 			a->fails, ms / 1000);
 }
 
+/* verbose: pcm:ens hw_params (filen bredvid status) på en rad. false om de inte är satta än. */
+static bool log_params(struct pk_audio *a, const char *status)
+{
+	char path[PK_AUDIO_PATH_MAX + 16], buf[512];
+	const char *slash = strrchr(status, '/');
+	int dir = slash ? (int)(slash - status) : 0;
+	snprintf(path, sizeof(path), "%.*s/hw_params", dir, status);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	ssize_t n = fd < 0 ? -1 : read(fd, buf, sizeof(buf) - 1);
+	if (fd >= 0)
+		close(fd);
+	if (n <= 0)
+		return false;
+	buf[n] = 0;
+	if (!strncmp(buf, "closed", 6))
+		return false;
+	while (n > 0 && buf[n - 1] == '\n')
+		buf[--n] = 0;
+	for (char *c = buf; *c; c++)
+		if (*c == '\n')
+			*c = ',';
+	if (a->log)
+		fprintf(a->log, "pekskal: ljudet: %.*s: %s\n", dir, status, buf);
+	return true;
+}
+
 /* Läs alla status-filer. Den som stått RUNNING med samma hw_ptr för länge, annars -1. */
 static int read_all(struct pk_audio *a, uint64_t now_us)
 {
@@ -174,7 +200,10 @@ static int read_all(struct pk_audio *a, uint64_t now_us)
 			snprintf(p->path, sizeof(p->path), "%s", g.gl_pathv[i]);
 			p->state = read_status(p->path, &p->hw);
 			p->since = now_us;
+			p->params = false;
 			for (int j = 0; j < a->npcm; j++) {
+				if (!strcmp(a->pcm[j].path, p->path) && p->state != PK_PCM_CLOSED)
+					p->params = a->pcm[j].params;
 				if (strcmp(a->pcm[j].path, p->path) || a->pcm[j].state != PK_PCM_RUNNING ||
 				    p->state != PK_PCM_RUNNING)
 					continue;
@@ -184,6 +213,8 @@ static int read_all(struct pk_audio *a, uint64_t now_us)
 					playing(a);
 			}
 			any |= p->state != PK_PCM_CLOSED;
+			if (a->verbose && p->state != PK_PCM_CLOSED && !p->params)
+				p->params = log_params(a, p->path);
 			if (p->state == PK_PCM_RUNNING && now_us - p->since > PK_AUDIO_HANG_MS * MS && hung < 0)
 				hung = n - 1;
 		}
@@ -220,22 +251,40 @@ static uint64_t soon(uint64_t a, uint64_t b)
 	return a < b ? a : b;
 }
 
-/* Barnet för steget s; går det inte att starta tas nästa steg direkt. */
-static void spawn(struct pk_audio *a, enum pk_audio_step s, char *const argv[], uint64_t now_us)
+/* Barnet pid för steget s är startat; gick det inte (pid ≤ 0) tas nästa steg direkt. */
+static void started(struct pk_audio *a, enum pk_audio_step s, pid_t pid, const char *what, uint64_t now_us)
+{
+	a->child = pid > 0 ? pid : 0;
+	if (a->child)
+		return;
+	a->failed++;
+	if (a->log)
+		fprintf(a->log, "pekskal: ljudet: %s gick inte att starta\n", what);
+	step(a, s + 1, now_us);
+}
+
+static void begin(struct pk_audio *a, enum pk_audio_step s, uint64_t now_us)
 {
 	a->step = s;
 	a->step_end = now_us + PK_AUDIO_EXEC_MS * MS;
 	a->wake = a->step_end;
 	if (a->log)
 		fprintf(a->log, "pekskal: ljudet: %s\n", step_names[s]);
-	a->child = a->ops->spawn(a->data, argv);
-	if (a->child > 0)
-		return;
-	a->child = 0;
-	a->failed++;
-	if (a->log)
-		fprintf(a->log, "pekskal: ljudet: %s gick inte att starta\n", argv[0]);
-	step(a, s + 1, now_us);
+}
+
+static void spawn(struct pk_audio *a, enum pk_audio_step s, char *const argv[], uint64_t now_us)
+{
+	begin(a, s, now_us);
+	started(a, s, a->ops->spawn(a->data, argv), argv[0], now_us);
+}
+
+/* SST: ljudprocessorns enhet till drivrutinens file (unbind eller bind). */
+static void sysfs_write(struct pk_audio *a, enum pk_audio_step s, const char *file, uint64_t now_us)
+{
+	char path[PK_AUDIO_PATH_MAX + 16];
+	snprintf(path, sizeof(path), "%s/%s", a->dsp_drv, file);
+	begin(a, s, now_us);
+	started(a, s, a->ops->write(a->data, path, a->dsp_dev), path, now_us);
 }
 
 /* Verktyget på sin vanliga plats, annars bara namnet (söks i PATH). */
@@ -268,8 +317,21 @@ static void step(struct pk_audio *a, enum pk_audio_step s, uint64_t now_us)
 		a->step_end = now_us + (s == PK_AUDIO_TERM ? PK_AUDIO_TERM_MS : PK_AUDIO_KILL_MS) * MS;
 		return;
 	}
-	case PK_AUDIO_RMMOD: spawn(a, s, rmmod, now_us); return;
-	case PK_AUDIO_MODPROBE: spawn(a, s, modprobe, now_us); return;
+	/* SOF: modulen. SST: maskindrivrutinen (om den syns) runt unbind och bind av ljudprocessorn. */
+	case PK_AUDIO_RMMOD:
+	case PK_AUDIO_MODPROBE:
+		if (!a->module[0])
+			step(a, s + 1, now_us);
+		else
+			spawn(a, s, s == PK_AUDIO_RMMOD ? rmmod : modprobe, now_us);
+		return;
+	case PK_AUDIO_UNBIND:
+	case PK_AUDIO_BIND:
+		if (!a->dsp_dev[0] || !a->dsp_drv[0])
+			step(a, PK_AUDIO_MODPROBE, now_us);
+		else
+			sysfs_write(a, s, s == PK_AUDIO_UNBIND ? "unbind" : "bind", now_us);
+		return;
 	case PK_AUDIO_CARD:
 		a->step_end = now_us + PK_AUDIO_CARD_MS * MS;
 		a->wake = now_us + PK_AUDIO_CARD_STEP_MS * MS;
@@ -431,8 +493,9 @@ void pk_audio_tick(struct pk_audio *a, uint64_t now_us)
 	}
 }
 
-/* Modulnamnet för enheten dev (en sökväg i sysfs): dev/driver/module pekar på /sys/module/NAMN. */
-static int dev_module(const char *dev, char *out, size_t size)
+/* Modulnamnet för enheten dev (en sökväg i sysfs) om det börjar med pre: dev/driver/module pekar på
+ * /sys/module/NAMN. */
+static int module_with(const char *dev, const char *pre, char *out, size_t size)
 {
 	char path[PK_AUDIO_PATH_MAX * 2], *real;
 	snprintf(path, sizeof(path), "%s/driver/module", dev);
@@ -440,12 +503,44 @@ static int dev_module(const char *dev, char *out, size_t size)
 		return -1;
 	const char *name = strrchr(real, '/');
 	name = name ? name + 1 : real;
-	/* Bara ljudprocessorns drivrutiner: inget annat ska laddas ur som root. */
-	bool dsp = !strncmp(name, "snd_sof_", 8) || !strncmp(name, "snd_intel_sst", 13);
-	int r = dsp && strlen(name) < size ? 0 : -1;
+	int r = !strncmp(name, pre, strlen(pre)) && strlen(name) < size ? 0 : -1;
 	if (!r)
 		snprintf(out, size, "%s", name);
 	free(real);
+	return r;
+}
+
+/* Bara ljudprocessorns drivrutiner: inget annat ska laddas ur som root. */
+static int dev_module(const char *dev, char *out, size_t size)
+{
+	return module_with(dev, "snd_sof_", out, size) && module_with(dev, "snd_intel_sst", out, size) ? -1 : 0;
+}
+
+int pk_audio_find_sst(const char *sys, char *dev, size_t dev_size, char *drv, size_t drv_size, char *machine,
+		      size_t machine_size)
+{
+	char path[PK_AUDIO_PATH_MAX * 2], mod[PK_AUDIO_MODULE_MAX], *card, *driver = NULL;
+	snprintf(path, sizeof(path), "%s/device", sys);
+	if (!(card = realpath(path, NULL)))
+		return -1;
+	int r = -1;
+	char *slash = strrchr(card, '/');
+	if (slash && slash != card) {
+		*slash = 0; /* föräldern: ljudprocessorn */
+		const char *name = strrchr(card, '/') + 1;
+		snprintf(path, sizeof(path), "%s/driver", card);
+		if (!module_with(card, "snd_intel_sst", mod, sizeof(mod)) && (driver = realpath(path, NULL)) &&
+		    strlen(name) < dev_size && strlen(driver) < drv_size) {
+			snprintf(dev, dev_size, "%s", name);
+			snprintf(drv, drv_size, "%s", driver);
+			r = 0;
+		}
+		*slash = '/';
+	}
+	if (!r && module_with(card, "snd_soc_", machine, machine_size))
+		machine[0] = 0;
+	free(driver);
+	free(card);
 	return r;
 }
 
@@ -543,6 +638,27 @@ int pk_audio_holders(const char *proc, pid_t self, int card, uid_t player_uid, c
 	}
 	closedir(d);
 	return n;
+}
+
+pid_t pk_audio_write(const char *path, const char *text, FILE *log)
+{
+	pid_t pid = fork();
+	if (pid < 0) {
+		if (log)
+			fprintf(log, "pekskal: %s: fork: %s\n", path, strerror(errno));
+		return -1;
+	}
+	if (pid == 0) {
+		/* Barnet: unbind kan ta tid (eller hänga) i kärnan, skalet väntar inte på det. */
+		int fd = open(path, O_WRONLY | O_CLOEXEC);
+		size_t n = strlen(text);
+		if (fd < 0 || write(fd, text, n) != (ssize_t)n) {
+			dprintf(STDERR_FILENO, "%s: %s\n", path, strerror(errno));
+			_exit(1);
+		}
+		_exit(close(fd) ? 1 : 0);
+	}
+	return pid;
 }
 
 pid_t pk_audio_spawn(char *const argv[], FILE *log)

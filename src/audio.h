@@ -22,10 +22,12 @@
  *      startat och pkspelare, aldrig skalet själv) får SIGTERM, efter PK_AUDIO_TERM_MS SIGKILL.
  *      /proc skannas en gång när omstarten börjar och en gång per signal; däremellan följs bara de
  *      kända pid:arna (alive);
- *   3. modprobe -r MODUL, sedan modprobe MODUL (barnprocesser, spawn; slutet kommer via
+ *   3. SOF: modprobe -r MODUL, sedan modprobe MODUL (barnprocesser, spawn; slutet kommer via
  *      pk_audio_child från mains SIGCHLD). MODUL är ljudprocessorns drivrutin: --audio-module,
- *      annars härledd ur sysfs (pk_audio_find_module: SOF eller det äldre SST), annars
- *      PK_AUDIO_MODULE;
+ *      annars härledd ur sysfs (pk_audio_find_module), annars PK_AUDIO_MODULE.
+ *      SST (snd_intel_sst_acpi går inte att ladda ur: läckt modulreferens; pk_audio_find_sst):
+ *      modprobe -r maskindrivrutinen, ljudprocessorns enhet (80860F28:00) skrivs till sin
+ *      drivrutins unbind och sedan bind (barnprocesser, write), modprobe maskindrivrutinen;
  *   4. vänta på kortet (card_ready), högst PK_AUDIO_CARD_MS;
  *   5. alsactl restore, sedan mixer_open. Går mixern inte att öppna (kortet kom inte tillbaka)
  *      försöker vakten igen var PK_AUDIO_MIXER_RETRY_MS, och direkt när en pcm öppnas.
@@ -42,6 +44,7 @@
 
 #define PK_AUDIO_MODULE "snd_sof_acpi_intel_byt" /* om inget annat går att få fram */
 #define PK_AUDIO_MODULE_MAX 64
+#define PK_AUDIO_DEV_MAX 64
 #define PK_AUDIO_MODPROBE_PATH "/usr/sbin/modprobe" /* finns de inte där: namnet i PATH */
 #define PK_AUDIO_ALSACTL_PATH "/usr/sbin/alsactl"
 #define PK_AUDIO_SND_DIR "/dev/snd"
@@ -71,6 +74,8 @@ enum pk_audio_step {
 	PK_AUDIO_TERM,
 	PK_AUDIO_KILL,
 	PK_AUDIO_RMMOD,
+	PK_AUDIO_UNBIND,
+	PK_AUDIO_BIND,
 	PK_AUDIO_MODPROBE,
 	PK_AUDIO_CARD,
 	PK_AUDIO_RESTORE,
@@ -95,6 +100,8 @@ struct pk_audio_ops {
 	bool (*alive)(void *data, pid_t pid);
 	/* Starta argv (argv[0] söks i PATH) utan att vänta: pid, -1 vid fel. */
 	pid_t (*spawn)(void *data, char *const argv[]);
+	/* Skriv text till path (sysfs) i en barnprocess, utan att vänta: pid, -1 vid fel. */
+	pid_t (*write)(void *data, const char *path, const char *text);
 	bool (*card_ready)(void *data);
 	/* Hänget upptäckt, och en automatisk omstart får göras (inte medan en omstart pågår, inte
 	 * under backoff). first: det första försöket i rad (notisen visas bara då). */
@@ -106,14 +113,18 @@ struct pk_audio_pcm {
 	enum pk_audio_pcm_state state;
 	unsigned long hw;
 	uint64_t since; /* RUNNING med samma hw_ptr sedan dess */
+	bool params;    /* hw_params loggade (verbose) sedan den öppnades */
 };
 
 struct pk_audio {
 	const struct pk_audio_ops *ops;
 	void *data;
 	FILE *log;
+	bool verbose; /* logga varje öppnad pcm:s hw_params (format, rate, period, buffert) en gång */
 	char glob[PK_AUDIO_PATH_MAX]; /* status-filerna; "" = ingen vakt (inget kort) */
-	char module[PK_AUDIO_MODULE_MAX]; /* drivrutinen som laddas om; PK_AUDIO_MODULE från början */
+	char module[PK_AUDIO_MODULE_MAX]; /* laddas om med modprobe; PK_AUDIO_MODULE från början, "" = ingen */
+	char dsp_dev[PK_AUDIO_DEV_MAX];   /* SST: ljudprocessorns enhet till unbind/bind, "" = SOF (modprobe) */
+	char dsp_drv[PK_AUDIO_PATH_MAX];  /* dess drivrutin i sysfs (/sys/bus/platform/drivers/…) */
 	int ifd;      /* inotify på /dev/snd, -1 = ingen: läs var PK_AUDIO_IDLE_MS */
 	bool watching; /* katalogen bevakas; försvann den (IN_IGNORED) läggs bevakningen tillbaka vid
 			* varje läsning, och under tiden läses det som utan inotify */
@@ -157,6 +168,14 @@ void pk_audio_inotify(struct pk_audio *a, uint64_t now_us);
  * om ingen sådan modul syns (inbyggd drivrutin, annan drivrutin, inget kort).
  */
 int pk_audio_find_module(const char *sys, char *out, size_t size);
+/*
+ * SST: kortets förälder (ljudprocessorn) har en drivrutin i en modul som börjar med snd_intel_sst.
+ * Då 0 med enhetens namn i dev (80860F28:00), drivrutinens katalog i drv (realpath av
+ * förälderns driver, t.ex. /sys/bus/platform/drivers/intel_sst_acpi) och maskindrivrutinens
+ * modul i machine (kortets enhets egen, bara snd_soc_*; "" om den inte syns). Annars -1.
+ */
+int pk_audio_find_sst(const char *sys, char *dev, size_t dev_size, char *drv, size_t drv_size, char *machine,
+		      size_t machine_size);
 
 /* Tolka en status-fil: 'closed', annars state: och hw_ptr (*hw, 0 om raden saknas). */
 enum pk_audio_pcm_state pk_audio_parse_status(const char *text, unsigned long *hw);
@@ -180,5 +199,7 @@ int pk_audio_holders(const char *proc, pid_t self, int card, uid_t player_uid, c
 		     struct pk_audio_holder *out, int max, FILE *log);
 /* fork + exec utan shell, stdout och stderr som skalets fd 2. pid, -1 vid fel. */
 pid_t pk_audio_spawn(char *const argv[], FILE *log);
+/* fork, och barnet skriver text till path: status 0, 1 vid fel (orsaken på fd 2). pid, -1 vid fel. */
+pid_t pk_audio_write(const char *path, const char *text, FILE *log);
 
 #endif

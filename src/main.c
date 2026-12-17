@@ -79,7 +79,8 @@ struct shell {
 	struct pk_appwatch aw; /* applistornas filer; fd -1 = läses bara vid start */
 	const char *apps, *app_cmd, *app_user; /* --apps, --app, --app-user: som vid start */
 	struct pk_audio audio; /* ljudvakten: hängd DSP, Starta om ljudet */
-	const char *card_id, *keys, *jack; /* --card-id, --keys, --jack: mixern öppnas igen efter omstart */
+	const char *card_id, *master, *keys, *jack; /* --card-id, --master, --keys, --jack: mixern öppnas igen
+						     * efter omstart */
 	const char *audio_module; /* --audio-module, NULL = härleds ur sysfs */
 };
 
@@ -387,7 +388,7 @@ static void enable_dmabuf(struct shell *s)
  * till ljudkortets drivrutin och kan ha försvunnit med den). */
 static void open_volume(struct shell *s, bool verbose)
 {
-	if (pk_mixer_open(&s->vol.mx, s->card_id, verbose, stderr))
+	if (pk_mixer_open(&s->vol.mx, s->card_id, s->master, verbose, stderr))
 		return;
 	pk_volume_start(&s->vol);
 	if (s->keys_fd < 0)
@@ -414,17 +415,26 @@ static void open_volume(struct shell *s, bool verbose)
 
 /* ---- Ljudvakten: omstartens steg mot skalets mixer, appar och barn ---- */
 
-/* Vakten på mixerns kort, och modulen som laddas om: --audio-module, annars kortets i sysfs. */
+/* Vakten på mixerns kort, och hur ljudet startas om: --audio-module (modprobe), annars efter kortets
+ * drivrutin i sysfs: SST unbind/bind, SOF modprobe. */
 static void set_audio_card(struct shell *s)
 {
 	char dir[48], mod[PK_AUDIO_MODULE_MAX];
+	struct pk_audio *a = &s->audio;
 	snprintf(dir, sizeof(dir), "/proc/asound/card%d", s->vol.mx.card);
-	pk_audio_set_card(&s->audio, dir, pk_now_us());
+	pk_audio_set_card(a, dir, pk_now_us());
+	a->dsp_dev[0] = a->dsp_drv[0] = 0;
 	const char *how = "--audio-module";
+	snprintf(dir, sizeof(dir), "/sys/class/sound/card%d", s->vol.mx.card);
 	if (s->audio_module) {
 		snprintf(mod, sizeof(mod), "%s", s->audio_module);
+	} else if (!pk_audio_find_sst(dir, a->dsp_dev, sizeof(a->dsp_dev), a->dsp_drv, sizeof(a->dsp_drv), mod,
+				      sizeof(mod))) {
+		snprintf(a->module, sizeof(a->module), "%s", mod);
+		fprintf(stderr, "pekskal: ljudvakten på kort %d, SST: unbind/bind av %s i %s, maskindrivrutin %s\n",
+			s->vol.mx.card, a->dsp_dev, a->dsp_drv, mod[0] ? mod : "(syns inte, laddas inte om)");
+		return;
 	} else {
-		snprintf(dir, sizeof(dir), "/sys/class/sound/card%d", s->vol.mx.card);
 		how = "kortets drivrutin";
 		if (pk_audio_find_module(dir, mod, sizeof(mod))) {
 			snprintf(mod, sizeof(mod), "%s", PK_AUDIO_MODULE);
@@ -504,6 +514,12 @@ static pid_t audio_spawn(void *data, char *const argv[])
 	return pk_audio_spawn(argv, stderr);
 }
 
+static pid_t audio_write(void *data, const char *path, const char *text)
+{
+	(void)data;
+	return pk_audio_write(path, text, stderr);
+}
+
 static bool audio_card_ready(void *data)
 {
 	struct shell *s = data;
@@ -525,6 +541,7 @@ static const struct pk_audio_ops audio_ops = {
 	.signal = audio_signal,
 	.alive = audio_alive,
 	.spawn = audio_spawn,
+	.write = audio_write,
 	.card_ready = audio_card_ready,
 	.hung = audio_hung,
 };
@@ -602,7 +619,7 @@ static void usage(void)
 			"                [--repaint-ms MS (6, 0 = måla direkt)]\n"
 			"                [--apps FIL] [--app KOMMANDO (\"\" = ingen)] [--app-user ANVÄNDARE (phablet)]\n"
 			"                [--swap-xy] [--invert-x] [--invert-y]\n"
-			"                [--card-id ID (rt5640)] [--keys DEV] [--jack DEV] [--verbose]\n"
+			"                [--card-id ID (rt5640)] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose]\n"
 			"                [--nice N (-10)] [--ctl SÖKVÄG (/run/pekskal/ctl, \"\" = av)]\n"
 			"                [--power DEV (\"\" = rör inte strömknappen)]\n"
 			"                [--audio-module NAMN (ljudprocessorns, ur sysfs; annars " PK_AUDIO_MODULE ")]\n");
@@ -679,7 +696,7 @@ int main(int argc, char **argv)
 	const char *app_cmd = NULL, *apps = NULL, *app_user = PK_APP_DEFAULT_USER;
 	int flag_w_mm = 0, flag_h_mm = 0;
 	unsigned touch_flags = 0;
-	const char *card_id = PK_MIXER_CARD_ID, *keys = NULL, *jack = NULL, *power = NULL, *audio_module = NULL;
+	const char *card_id = PK_MIXER_CARD_ID, *master = NULL, *keys = NULL, *jack = NULL, *power = NULL, *audio_module = NULL;
 	bool verbose = false;
 	int nice = PK_PRIO_DEFAULT_NICE;
 	const char *ctl = PK_CTL_DEFAULT;
@@ -698,6 +715,7 @@ int main(int argc, char **argv)
 		{ "invert-x", no_argument, NULL, 'x' },
 		{ "invert-y", no_argument, NULL, 'y' },
 		{ "card-id", required_argument, NULL, 'C' },
+		{ "master", required_argument, NULL, 'V' },
 		{ "keys", required_argument, NULL, 'k' },
 		{ "jack", required_argument, NULL, 'j' },
 		{ "verbose", no_argument, NULL, 'v' },
@@ -719,6 +737,7 @@ int main(int argc, char **argv)
 		case 'A': apps = optarg; break;
 		case 'u': app_user = optarg; break;
 		case 'C': card_id = optarg; break;
+		case 'V': master = optarg; break;
 		case 'k': keys = optarg; break;
 		case 'j': jack = optarg; break;
 		case 'v': verbose = true; break;
@@ -862,10 +881,12 @@ int main(int argc, char **argv)
 	if (s.vfd < 0)
 		fprintf(stderr, "pekskal: timerfd för knapparna: %s\n", strerror(errno));
 	s.card_id = card_id;
+	s.master = master;
 	s.keys = keys;
 	s.jack = jack;
 	open_volume(&s, verbose);
 	pk_audio_init(&s.audio, &audio_ops, &s, stderr);
+	s.audio.verbose = verbose;
 	s.audio_module = audio_module;
 	if (audio_module)
 		snprintf(s.audio.module, sizeof(s.audio.module), "%s", audio_module);

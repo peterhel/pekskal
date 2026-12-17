@@ -31,7 +31,7 @@ Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root
 
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
               [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
-              [--card-id rt5640] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
+              [--card-id rt5640] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
               [--ctl /run/pekskal/ctl] [--power DEV]
 
 Hemmet visar en ruta per app (så många som ryms mellan textraden och tangentbordet). Listan
@@ -110,13 +110,19 @@ skalet mappar bufferten och kopierar det skadade till appens bild, som för wl_s
 `DMA_BUF_IOCTL_SYNC`. `--verbose` loggar kopieringstiden (snitt och längsta) per 100 bilder.
 
 Volym: skalet läser mixern direkt (`/dev/snd/controlC<N>` för kortet `--card-id`, utan
-libasound) och styr `… Master Playback Volume`, gemensam för högtalare och hörlurar, i procent i
-dB-skala. Volymknapparna (första `/dev/input/event*` med `KEY_VOLUMEUP`, eller `--keys DEV`)
+libasound) och styr en Master, gemensam för högtalare och hörlurar: `--master ELEMENT`, annars det
+första som finns av `… Master Playback Volume` (SOF:s, eller softvol i `/etc/asound.conf`),
+kodekens `Speaker Playback Volume` och `HP Playback Volume`, och sist SST:s `codec_out0 Gain 0
+Volume`. softvol:s kontroll finns först efter `alsactl restore` eller när en klient öppnat
+`default`; läggs en bättre Master till medan skalet kör byter skalet till den. Volymen är i procent i dB-skala
+över −60..0 dB: 0 % är tyst (elementets min) och 100 % är 0 dB, aldrig förstärkning över det
+(SST:s förstärkning går till +36 dB och distorderar). Volymknapparna (första `/dev/input/event*` med `KEY_VOLUMEUP`, eller `--keys DEV`)
 stegar 6 %, upprepar efter 400 ms och sedan var 120 ms; båda samtidigt eller ned till 0 = tyst.
 Vid ändring syns en volymlist under textraden i 1,5 s, där tryck och drag ändrar volymen; på
 hemmet visar högtalarfältet till höger i textraden nivån och visar listen vid tryck. Hörlurar in
 (`SW_HEADPHONE_INSERT`, eller `--jack DEV`): högtalaren av och hörlurarna på, ut: tvärtom.
-Nivån sparas inte av skalet. `--verbose` loggar kortens och mixerns elementnamn.
+Nivån sparas inte av skalet. `--verbose` loggar kortens och mixerns elementnamn, och switchar som
+saknas (på SST finns de bara i UCM).
 
 Strömknappen (första `/dev/input/event*` med `KEY_POWER` som inte är pekskärmen eller
 volymknapparna, eller `--power DEV`; `--power ""` = rör den inte) tas ifrån logind med
@@ -139,7 +145,8 @@ Plattans ljudprocessor (SOF-DSP:n) kan hänga sig mitt i uppspelning:
 pcm:en står som `RUNNING` i `/proc/asound/cardN/pcm0p/sub0/status`, men `hw_ptr` rör sig inte, en
 ton loopar och volymen verkar inte. Skalet läser status-filerna var sekund medan någon pcm för
 uppspelning är öppen (att en öppnas syns med inotify på `/dev/snd`; i vila läses inget). Står en
-`RUNNING` med samma `hw_ptr` i mer än 2 s loggas det, menyn visas som notis ('Ljudet hängde sig /
+`RUNNING` med samma `hw_ptr` i mer än 2 s loggas det (med `--verbose` loggas också varje öppnad
+pcm:s `hw_params` en gång: format, rate, kanaler, period och buffert), menyn visas som notis ('Ljudet hängde sig /
 Startar om ljudet …', bara om skärmen är på) och ljudet startas om. Starta om ljudet i menyn och
 `pkctl restart-audio` gör samma sak för hand:
 
@@ -148,15 +155,21 @@ Startar om ljudet …', bara om skärmen är på) och ljudet startas om. Starta 
    med sin processgrupp, och pkspelare; aldrig skalet själv, andra loggas) får SIGTERM efter
    0,5 s och SIGKILL efter ytterligare 1 s. `/proc` skannas en gång per steg, däremellan följs
    bara de kända pid:arna;
-3. `modprobe -r MODUL`, `modprobe MODUL`. MODUL är ljudprocessorns drivrutin: `--audio-module
-   NAMN`, annars härledd ur sysfs (kortets enhet `/sys/class/sound/cardN/device` är
-   maskindrivrutinens, och dess förälder är ljudprocessorn: förälderns `driver/module`, t.ex.
-   `snd_sof_acpi_intel_byt` eller det äldre SST-lagrets `snd_intel_sst_acpi`), annars
-   `snd_sof_acpi_intel_byt`. Vilken det blev loggas vid start;
+3. drivrutinen startas om, efter vad kortet har i sysfs (kortets enhet
+   `/sys/class/sound/cardN/device` är maskindrivrutinens, och dess förälder är ljudprocessorn):
+   - SST (förälderns `driver/module` är `snd_intel_sst*`, som inte går att ladda ur):
+     `modprobe -r` maskindrivrutinen (kortets enhets egen modul, t.ex.
+     `snd_soc_sst_bytcr_rt5640`), ljudprocessorns enhet (`80860F28:00`) skrivs till `unbind` och
+     sedan `bind` i förälderns `driver` (t.ex. `/sys/bus/platform/drivers/intel_sst_acpi`), och
+     `modprobe` maskindrivrutinen;
+   - annars `modprobe -r MODUL`, `modprobe MODUL`: `--audio-module NAMN` (vinner alltid),
+     annars förälderns modul (t.ex. `snd_sof_acpi_intel_byt`), annars `snd_sof_acpi_intel_byt`.
+
+   Vilket det blev loggas vid start;
 4. skalet väntar på kortet (högst 10 s), kör `alsactl restore` och öppnar mixern, volymknapparna
    och hörlursuttaget igen.
 
-Allt går i loopen: modprobe och alsactl är barnprocesser (fork + exec, ingen shell) vars slut kommer
+Allt går i loopen: modprobe, alsactl och skrivningarna till sysfs är barnprocesser (fork, ingen shell) vars slut kommer
 via SIGCHLD; ett barn som inte svarat på 15 s lämnas och nästa steg tas ändå. Går ett steg fel
 loggas det och resten körs, så mixern öppnas alltid igen; går den ändå inte att öppna försöker
 skalet igen var 30 s och när en pcm öppnas. Menyn stängs när det är klart; under tiden går
