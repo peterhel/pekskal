@@ -189,7 +189,9 @@ int main(int argc, char **argv)
 
 	/* Hem, och tryck på rutan igen: samma process visas, inget stängs. */
 	for (int i = 0; i < 3; i++) {
-		tap_at(area.x + 10, S.ui.home.line.y + 5);
+		/* Hem: Windows-knappen visar raden, andra trycket går Hem (textraden är dold i appar). */
+		pk_app_meta(&S.app, pk_now_us());
+		pk_app_meta(&S.app, pk_now_us());
 		CHECK(S.app.cur == -1);
 		run(i ? 30 : 300);
 		tap_tile(0);
