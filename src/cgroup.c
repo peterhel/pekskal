@@ -28,7 +28,7 @@ int pk_cg_own(const char *proc_file, const char *mount, char *out, size_t size)
 
 static int write_str(const char *path, const char *text)
 {
-	int fd = open(path, O_WRONLY | O_CLOEXEC);
+	int fd = open(path, O_WRONLY | O_TRUNC | O_CLOEXEC); /* som echo >: cgroupfs bryr sig inte */
 	if (fd < 0)
 		return -1;
 	size_t len = strlen(text);

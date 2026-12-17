@@ -21,6 +21,7 @@
 #include "display_priv.h"
 #include "power.h"
 #include "powerkey.h"
+#include "sleep.h"
 #include "surface.h"
 #include "ui_shell.h"
 #include "wl_app.h"
@@ -737,7 +738,7 @@ static void fake_cg_files(const char *dir)
 {
 	char path[512];
 	snprintf(path, sizeof(path), "%s/cgroup.freeze", dir);
-	put(path, "0"); /* som kärnans: en skrivning ersätter värdet */
+	put(path, "0");
 	snprintf(path, sizeof(path), "%s/cgroup.procs", dir);
 	put(path, "");
 }
@@ -902,6 +903,264 @@ static void test_app_freeze(void)
 	CHECK_EQ(system(path), 0);
 }
 
+/* Falska ops för sömnen: frys, spelar och suspend. */
+static struct {
+	int freezes, thaws, suspends, suspend_ret;
+	bool playing;
+} Z;
+
+static void z_freeze(void *data, bool frozen)
+{
+	(void)data;
+	if (frozen)
+		Z.freezes++;
+	else
+		Z.thaws++;
+}
+
+static bool z_playing(void *data)
+{
+	(void)data;
+	return Z.playing;
+}
+
+static int z_suspend(void *data)
+{
+	(void)data;
+	Z.suspends++;
+	return Z.suspend_ret;
+}
+
+static const struct pk_sleep_ops z_ops = { z_freeze, z_playing, z_suspend };
+
+static void policy(const char *cpufreq, int n, const char *gov, const char *avail)
+{
+	char path[512];
+	snprintf(path, sizeof(path), "%s/policy%d", cpufreq, n);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/policy%d/scaling_governor", cpufreq, n);
+	put(path, gov);
+	snprintf(path, sizeof(path), "%s/policy%d/scaling_available_governors", cpufreq, n);
+	put(path, avail);
+}
+
+static const char *gov_of(const char *cpufreq, int n)
+{
+	char path[512];
+	snprintf(path, sizeof(path), "%s/policy%d/scaling_governor", cpufreq, n);
+	return got(path);
+}
+
+/* Governorn mot en falsk sysfs: powersave med skärmen av, tillbaka när den tänds och vid avslut;
+ * de gamla i state, som nästa skal läser om det här dog med skärmen av. Pekskärmens inhibited. */
+static void test_sleep_governor(void)
+{
+	char root[] = "gov_XXXXXX", cpufreq[64], state[64], inh[64];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(cpufreq, sizeof(cpufreq), "%s/cpufreq", root);
+	mkdir(cpufreq, 0755);
+	const char *all = "conservative ondemand userspace powersave performance schedutil\n";
+	policy(cpufreq, 0, "schedutil", all);
+	policy(cpufreq, 4, "powersave", all);                    /* redan: rörs inte */
+	policy(cpufreq, 2, "ondemand", "ondemand performance\n"); /* har ingen powersave */
+	snprintf(state, sizeof(state), "%s/governor", root);
+	snprintf(inh, sizeof(inh), "%s/inhibited", root);
+	put(inh, "0");
+
+	memset(&Z, 0, sizeof(Z));
+	struct pk_sleep sl;
+	FILE *log = fopen("/dev/null", "w");
+	pk_sleep_init(&sl, &z_ops, NULL, log);
+	snprintf(sl.cpufreq, sizeof(sl.cpufreq), "%s", cpufreq);
+	snprintf(sl.state, sizeof(sl.state), "%s", state);
+	snprintf(sl.inhibit, sizeof(sl.inhibit), "%s", inh);
+	CHECK_EQ(pk_sleep_recover(&sl), 0); /* ingen fil */
+	uint64_t t = 1000 * MS;
+	char buf[256];
+
+	pk_sleep_screen(&sl, false, t);
+	CHECK_EQ(Z.freezes, 1);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "powersave"));
+	CHECK(!strcmp(gov_of(cpufreq, 4), "powersave"));
+	CHECK(!strcmp(gov_of(cpufreq, 2), "ondemand"));
+	CHECK(!strcmp(got(state), "policy0 schedutil\n"));
+	CHECK(!strcmp(got(inh), "1"));
+	pk_sleep_describe(&sl, t, buf, sizeof(buf));
+	CHECK(!strcmp(buf, "governor=policy0:powersave(var schedutil) suspend=om 120 s suspends=0 pek=avstängd"));
+	pk_sleep_screen(&sl, false, t); /* igen: inget */
+	CHECK_EQ(Z.freezes, 1);
+
+	pk_sleep_screen(&sl, true, t + 1000 * MS);
+	CHECK_EQ(Z.thaws, 1);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "schedutil"));
+	CHECK(access(state, F_OK) != 0);
+	CHECK(!strcmp(got(inh), "0"));
+	pk_sleep_describe(&sl, t, buf, sizeof(buf));
+	CHECK(!strcmp(buf, "governor=orörd suspend=- suspends=0 pek=på"));
+
+	/* Skalet dör med skärmen av: nästa skal skriver tillbaka ur state. */
+	pk_sleep_screen(&sl, false, t + 2000 * MS);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "powersave"));
+	struct pk_sleep next;
+	pk_sleep_init(&next, &z_ops, NULL, log);
+	snprintf(next.cpufreq, sizeof(next.cpufreq), "%s", cpufreq);
+	snprintf(next.state, sizeof(next.state), "%s", state);
+	CHECK_EQ(pk_sleep_recover(&next), 1);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "schedutil"));
+	CHECK(access(state, F_OK) != 0);
+
+	/* Avslut med skärmen av: governorn och pekskärmen tillbaka. */
+	policy(cpufreq, 0, "schedutil", all);
+	sl.npol = 0;
+	sl.off = false;
+	pk_sleep_screen(&sl, false, t + 3000 * MS);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "powersave"));
+	pk_sleep_finish(&sl);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "schedutil"));
+	CHECK(!strcmp(got(inh), "0"));
+	CHECK(access(state, F_OK) != 0);
+
+	/* conservative om ljudet hackar; inget cpufreq: governor rörs inte. */
+	pk_sleep_init(&sl, &z_ops, NULL, log);
+	snprintf(sl.cpufreq, sizeof(sl.cpufreq), "%s", cpufreq);
+	snprintf(sl.gov, sizeof(sl.gov), "conservative");
+	pk_sleep_screen(&sl, false, t);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "conservative"));
+	CHECK(!strcmp(gov_of(cpufreq, 4), "conservative"));
+	pk_sleep_screen(&sl, true, t);
+	CHECK(!strcmp(gov_of(cpufreq, 4), "powersave"));
+	pk_sleep_init(&sl, &z_ops, NULL, log);
+	pk_sleep_screen(&sl, false, t);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "schedutil"));
+
+	/* Strömknappens wakeup. */
+	char wk[64];
+	snprintf(wk, sizeof(wk), "%s/wakeup", root);
+	put(wk, "disabled\n");
+	CHECK_EQ(pk_sleep_wakeup(wk, log), 0);
+	CHECK(!strcmp(got(wk), "enabled"));
+	CHECK_EQ(pk_sleep_wakeup(wk, log), 0);
+	unlink(wk);
+	CHECK_EQ(pk_sleep_wakeup(wk, log), -1);
+	CHECK_EQ(pk_sleep_suspend_default(wk, log), -1); /* finns inte */
+	put(wk, "");
+	CHECK_EQ(pk_sleep_suspend_default(wk, log), 0);
+	CHECK(!strcmp(got(wk), "freeze"));
+
+	fclose(log);
+	snprintf(buf, sizeof(buf), "rm -rf %s", root);
+	CHECK_EQ(system(buf), 0);
+}
+
+/* Suspend-beslutet med falsk klocka och falskt pcm-läge: 2 min utan att något spelat med skärmen
+ * av; spelar något blir det ingen; gick suspend inte räknas tiden om. */
+static void test_sleep_suspend(void)
+{
+	memset(&Z, 0, sizeof(Z));
+	struct pk_sleep sl;
+	FILE *log = fopen("/dev/null", "w");
+	pk_sleep_init(&sl, &z_ops, NULL, log);
+	uint64_t t = 1000 * MS, sus = PK_SLEEP_SUSPEND_MS * MS;
+	char buf[256];
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+	pk_sleep_audio(&sl, false, t); /* skärmen på: räknas inte */
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+
+	pk_sleep_screen(&sl, false, t);
+	CHECK_EQ(pk_sleep_deadline(&sl), t + sus);
+	CHECK(!pk_sleep_tick(&sl, t + sus - 1));
+	CHECK_EQ(Z.suspends, 0);
+
+	/* Musik på efter en minut: ingen nedräkning. Slutar efter 90 s: 2 min därifrån. */
+	pk_sleep_audio(&sl, true, t + 60000 * MS);
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+	pk_sleep_describe(&sl, t + 60000 * MS, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=spelar") != NULL);
+	pk_sleep_audio(&sl, false, t + 90000 * MS);
+	pk_sleep_audio(&sl, false, t + 95000 * MS); /* fortfarande tyst: räknas från första */
+	CHECK_EQ(pk_sleep_deadline(&sl), t + 90000 * MS + sus);
+	pk_sleep_describe(&sl, t + 100000 * MS, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=om 110 s") != NULL);
+
+	/* Vid tiden spelar det ändå (läsningen är färskare än pk_sleep_audio): ingen suspend. */
+	t += 90000 * MS + sus;
+	Z.playing = true;
+	CHECK(!pk_sleep_tick(&sl, t));
+	CHECK_EQ(Z.suspends, 0);
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+	Z.playing = false;
+	pk_sleep_audio(&sl, false, t + 1000 * MS);
+	t += 1000 * MS;
+
+	/* Suspend går inte: nytt försök om 2 min. */
+	Z.suspend_ret = -1;
+	CHECK(!pk_sleep_tick(&sl, t + sus));
+	CHECK_EQ(Z.suspends, 1);
+	CHECK_EQ(pk_sleep_deadline(&sl), t + 2 * sus);
+	Z.suspend_ret = 0;
+	CHECK(pk_sleep_tick(&sl, t + 2 * sus));
+	CHECK_EQ(Z.suspends, 2);
+	CHECK_EQ(sl.suspends, 1);
+	CHECK_EQ(pk_sleep_deadline(&sl), 0); /* skärmen tänds av power */
+
+	/* Spelar när skärmen släcks: ingen nedräkning förrän det slutar. Aldrig: suspend_ms 0. */
+	pk_sleep_screen(&sl, true, t);
+	Z.playing = true;
+	pk_sleep_screen(&sl, false, t);
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+	pk_sleep_screen(&sl, true, t);
+	Z.playing = false;
+	sl.suspend_ms = 0;
+	pk_sleep_screen(&sl, false, t);
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+	pk_sleep_describe(&sl, t, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=aldrig") != NULL);
+	fclose(log);
+}
+
+/* Strömknappen med sömnen: kort tryck fryser, suspend via pk_power_tick tänder skärmen, och
+ * trycket som väckte plattan släcker den inte igen. */
+static void test_power_sleep(void)
+{
+	if (rig_open())
+		return;
+	memset(&Z, 0, sizeof(Z));
+	struct pk_sleep sl;
+	pk_sleep_init(&sl, &z_ops, NULL, logf);
+	S.power.sleep = &sl;
+	uint64_t t = 1000 * MS, sus = PK_SLEEP_SUSPEND_MS * MS;
+	frame(t);
+	pk_power_action(&S.power, PK_POWER_SHORT, t);
+	CHECK(!pk_power_screen_on(&S.power));
+	CHECK_EQ(Z.freezes, 1);
+	CHECK_EQ(pk_power_deadline(&S.power), t + sus);
+	frame(t + 10 * MS);
+	CHECK(!pk_display_on(S.disp));
+
+	pk_power_tick(&S.power, t + sus);
+	CHECK_EQ(Z.suspends, 1);
+	CHECK(pk_power_screen_on(&S.power));
+	CHECK_EQ(Z.thaws, 1);
+	CHECK(pk_display_on(S.disp));
+	/* Väckningens tryck läses efter väckningen: skärmen står kvar på. */
+	key(1, t + sus + 100 * MS);
+	key(0, t + sus + 200 * MS);
+	CHECK(pk_power_screen_on(&S.power));
+	/* Nästa tryck släcker. */
+	key(1, t + sus + 900 * MS);
+	key(0, t + sus + 1000 * MS);
+	CHECK(!pk_power_screen_on(&S.power));
+	CHECK_EQ(Z.freezes, 2);
+
+	/* Vaknat men inget tryck kommer: ett tryck långt senare släcker som vanligt. */
+	pk_power_tick(&S.power, t + 3 * sus);
+	CHECK(pk_power_screen_on(&S.power));
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 3 * sus + PK_SLEEP_WAKE_IGNORE_MS * MS);
+	CHECK(!pk_power_screen_on(&S.power));
+	S.power.sleep = NULL;
+	rig_close();
+}
+
 int main(void)
 {
 	signal(SIGPIPE, SIG_IGN);
@@ -915,6 +1174,9 @@ int main(void)
 	test_exec_grab();
 	test_cgroup();
 	test_app_freeze();
+	test_sleep_governor();
+	test_sleep_suspend();
+	test_power_sleep();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;

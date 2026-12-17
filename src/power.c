@@ -11,6 +11,7 @@
 
 #include "audio.h"
 #include "font.h"
+#include "sleep.h"
 #include "timelog.h"
 #include "ui_shell.h"
 #include "volume.h"
@@ -92,7 +93,7 @@ bool pk_power_screen_on(const struct pk_power *p)
 	return !p->off;
 }
 
-static void screen(struct pk_power *p, bool on)
+static void screen(struct pk_power *p, bool on, uint64_t now_us)
 {
 	if (p->off == !on)
 		return;
@@ -101,6 +102,8 @@ static void screen(struct pk_power *p, bool on)
 		fprintf(p->log, "pekskal: skärmen %s\n", on ? "på" : "av");
 	if (p->wl)
 		pk_wl_set_asleep(p->wl, !on);
+	if (p->sleep)
+		pk_sleep_screen(p->sleep, on, now_us); /* apparna, governor, pekskärmen, suspend */
 	if (!on)
 		return; /* DPMS i pk_power_prepare, när ingen flip är på väg */
 	if (!pk_display_on(p->disp))
@@ -119,13 +122,21 @@ static void show_menu(struct pk_power *p, bool show)
 
 void pk_power_action(struct pk_power *p, enum pk_power_action a, uint64_t now_us)
 {
-	(void)now_us;
+	if (a == PK_POWER_SHORT && p->woke && !p->off && now_us - p->woke < PK_SLEEP_WAKE_IGNORE_MS * 1000ULL) {
+		/* Trycket som väckte plattan läses först nu: skärmen är redan på. */
+		p->woke = 0;
+		if (p->log)
+			fprintf(p->log, "pekskal: trycket som väckte plattan\n");
+		return;
+	}
+	if (a != PK_POWER_NONE)
+		p->woke = 0;
 	if (a != PK_POWER_NONE && p->chosen == PK_POWER_AUDIO) {
 		/* Ljudet startas om: skärmen går att släcka och tända, menyn visar vad som händer. */
 		if (a == PK_POWER_SHORT) {
-			screen(p, p->off);
+			screen(p, p->off, now_us);
 		} else {
-			screen(p, true);
+			screen(p, true, now_us);
 			if (!p->menu)
 				show_menu(p, true);
 		}
@@ -137,10 +148,10 @@ void pk_power_action(struct pk_power *p, enum pk_power_action a, uint64_t now_us
 		if (p->menu)
 			show_menu(p, false);
 		else
-			screen(p, p->off);
+			screen(p, p->off, now_us);
 		return;
 	}
-	screen(p, true);
+	screen(p, true, now_us);
 	if (!p->menu)
 		show_menu(p, true);
 }
@@ -212,7 +223,7 @@ int pk_power_restart_shell(struct pk_power *p, uint64_t now_us)
 {
 	if (p->chosen >= 0)
 		return -1;
-	screen(p, true);
+	screen(p, true, now_us);
 	if (!p->menu)
 		show_menu(p, true);
 	choose(p, PK_POWER_SHELL, now_us);
@@ -224,7 +235,7 @@ int pk_power_restart_audio(struct pk_power *p, uint64_t now_us, enum pk_power_au
 	if (p->chosen >= 0 || !p->audio || pk_audio_busy(p->audio))
 		return -1;
 	if (how == PK_POWER_AUDIO_MANUAL)
-		screen(p, true);
+		screen(p, true, now_us);
 	bool shown = how != PK_POWER_AUDIO_QUIET && !p->off && !p->menu;
 	if (shown)
 		show_menu(p, true);
@@ -330,7 +341,7 @@ bool pk_power_prepare(struct pk_power *p, uint64_t now_us)
 		/* Gick den inte att släcka är den på: då ska den också visa det som händer. */
 		if (p->log)
 			fprintf(p->log, "pekskal: skärmen gick inte att släcka\n");
-		screen(p, true);
+		screen(p, true, now_us);
 		return true;
 	}
 	return false;
@@ -339,13 +350,19 @@ bool pk_power_prepare(struct pk_power *p, uint64_t now_us)
 uint64_t pk_power_deadline(const struct pk_power *p)
 {
 	uint64_t k = pk_powerkey_deadline(&p->key), c = p->chosen >= 0 && !p->ran ? p->close_end : 0;
-	return !k ? c : !c || k < c ? k : c;
+	uint64_t d = !k ? c : !c || k < c ? k : c, z = p->sleep ? pk_sleep_deadline(p->sleep) : 0;
+	return !d ? z : !z || d < z ? d : z;
 }
 
 void pk_power_tick(struct pk_power *p, uint64_t now_us)
 {
 	pk_power_action(p, pk_powerkey_tick(&p->key, now_us), now_us);
 	run(p, now_us);
+	if (p->sleep && pk_sleep_tick(p->sleep, now_us)) {
+		/* Vaknat: skärmen på som vid ett kort tryck. */
+		screen(p, true, now_us);
+		p->woke = now_us;
+	}
 }
 
 int pk_power_exec_default(void *data, char *const argv[])
