@@ -2454,13 +2454,19 @@ static void test_battery_stuck(void)
 	pk_battery_tick(&b, t);
 	CHECK_EQ(h->bat_pct, 75); /* 3,980 V = 75 */
 
-	/* Laddaren (status) och capacity som rör sig: uppskattningen slutar. */
+	/* Laddaren (status) räcker inte för att sluta: capacity står still. */
 	supply(root, "BAT0", "status", "Charging\n");
 	t += 30000 * MS;
 	pk_battery_tick(&b, t);
-	CHECK_EQ(h->bat_pct, 60);
-	CHECK(!h->bat_est && h->bat_charging); /* utan laddare i sysfs: status */
-	CHECK(strstr(logged(log), "capacity visas igen (60 %, Charging)") != NULL);
+	CHECK_EQ(h->bat_pct, 75);
+	CHECK(h->bat_est && h->bat_charging); /* utan laddare i sysfs: status */
+	/* capacity som rör sig: uppskattningen slutar. */
+	supply(root, "BAT0", "capacity", "61\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 61);
+	CHECK(!h->bat_est && h->bat_charging);
+	CHECK(strstr(logged(log), "capacity visas igen (61 %, Charging)") != NULL);
 	fclose(log);
 	rig_close(&r);
 }
@@ -2526,6 +2532,59 @@ static void test_battery_far(void)
 	rig_close(&r);
 }
 
+/* Plattan med laddaren i: capacity 7, charge_now 0, status Charging. Uppskattningen även nu, med
+ * blixten; capacity som står still under laddning räknas, men inte under Full. */
+static void test_battery_charging(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	char root[] = "bat_XXXXXX";
+	CHECK(mkdtemp(root) != NULL);
+	supply(root, "axp288_fuel_gauge", "type", "Battery\n");
+	supply(root, "axp288_fuel_gauge", "capacity", "7\n");
+	supply(root, "axp288_fuel_gauge", "status", "Charging\n");
+	supply(root, "axp288_fuel_gauge", "charge_now", "0\n");
+	supply(root, "axp288_fuel_gauge", "voltage_ocv", "4065000\n");
+	supply(root, "axp288_charger", "type", "USB\n");
+	supply(root, "axp288_charger", "online", "1\n");
+	FILE *log = fopen("batteri.log", "w+");
+	CHECK(log != NULL);
+	struct pk_home *h = &r.ui.home;
+	struct pk_battery b;
+	uint64_t t0 = 1000 * MS, t;
+	CHECK_EQ(pk_battery_init(&b, &r.ui, root, log, t0), 0);
+	CHECK_EQ(h->bat_pct, 85);
+	CHECK(h->bat_est && h->bat_charging && !h->bat_low);
+	CHECK(strstr(logged(log), "capacity 7 % med charge_now 0; voltage_ocv 4.065 V ger ~85 %") != NULL);
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri-laddar-uppskattat.ppm"), 0);
+
+	/* Nära capacity och charge_now > 0, Charging: efter 30 min stilla. */
+	supply(root, "axp288_fuel_gauge", "capacity", "60\n");
+	supply(root, "axp288_fuel_gauge", "charge_now", "1200000\n");
+	pk_battery_init(&b, &r.ui, root, log, t0);
+	for (t = t0; t <= t0 + 30 * 60000 * MS; t += 30000 * MS)
+		pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 60);
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 85);
+	CHECK(h->bat_est && h->bat_charging);
+	CHECK(strstr(logged(log), "har stått på 60 % i 30 min med status Charging; voltage_ocv") != NULL);
+
+	/* Full står still med rätta: ingen uppskattning hur länge det än står. */
+	supply(root, "axp288_fuel_gauge", "capacity", "100\n");
+	supply(root, "axp288_fuel_gauge", "status", "Full\n");
+	supply(root, "axp288_fuel_gauge", "voltage_ocv", "4180000\n");
+	pk_battery_init(&b, &r.ui, root, log, t0);
+	for (t = t0; t <= t0 + 60 * 60000 * MS; t += 30000 * MS)
+		pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 100);
+	CHECK(!h->bat_est && h->bat_charging);
+	fclose(log);
+	rig_close(&r);
+}
+
 /* Inget batteri (en stationär dator, eller ingen katalog alls): inget fält, ingen läsning. */
 static void test_battery_none(void)
 {
@@ -2567,6 +2626,7 @@ int main(void)
 	test_battery();
 	test_battery_stuck();
 	test_battery_far();
+	test_battery_charging();
 	test_battery_none();
 	test_volume();
 	test_audio_parse();
