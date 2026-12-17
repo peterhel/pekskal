@@ -2,6 +2,7 @@
  * Skalet: hem med textrad och tangentbord. Ett tryck på en tangent ritar bokstaven i samma varv
  * i loopen, så den syns i nästa flip. Varje tryck loggas med input-, ritnings- och flip-tid.
  */
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
@@ -36,6 +37,7 @@
 #include "prio.h"
 #include "repaint.h"
 #include "sleep.h"
+#include "wifi.h"
 #include "surface.h"
 #include "timelog.h"
 #include "touch.h"
@@ -90,6 +92,10 @@ struct shell {
 	const char *audio_module; /* --audio-module, NULL = härleds ur sysfs */
 	struct pk_cgroup cg;      /* apparnas cgroups: fryses med skärmen av */
 	struct pk_sleep sleep;    /* skärmen av = allt sover utom ljudet */
+	struct pk_wifi wifi;      /* wifi-vakten; wifi_fd -1 = av */
+	int wifi_fd;              /* ICMP-socketen för ekot till gatewayen */
+	const char *wifi_iface;
+	uint16_t wifi_seq;
 };
 
 #define LOOP_STATS 100
@@ -175,11 +181,16 @@ static void on_vol_timer(void *data, int fd, short revents)
 	if (read(fd, &n, sizeof(n)) == sizeof(n)) {
 		s->vol_armed = 0;
 		pk_volume_tick(&s->vol, pk_now_us());
+		int suspends = s->sleep.suspends;
 		pk_power_tick(&s->power, pk_now_us());
+		if (s->wifi_fd >= 0 && s->sleep.suspends != suspends)
+			pk_wifi_resumed(&s->wifi, pk_now_us()); /* rtl8723bs kommer inte alltid tillbaka */
 		pk_app_tick(&s->app, pk_now_us());
 		pk_audio_tick(&s->audio, pk_now_us());
 		pk_sleep_audio(&s->sleep, pk_audio_playing(&s->audio), pk_now_us());
 		pk_battery_tick(&s->bat, pk_now_us());
+		if (s->wifi_fd >= 0)
+			pk_wifi_tick(&s->wifi, pk_now_us());
 	}
 }
 
@@ -188,13 +199,15 @@ static uint64_t earliest(uint64_t a, uint64_t b)
 	return !a ? b : !b || a < b ? a : b;
 }
 
-/* Volymens, strömknappens, radens, ljudvaktens och batteriets nästa tid på vfd; inget som väntar =
+/* Volymens, strömknappens, radens, ljudvaktens, batteriets och wifi-vaktens nästa tid på vfd; inget som väntar =
  * ingen timer, så skalet sover. */
 static void arm_vol_timer(struct shell *s)
 {
 	uint64_t d = earliest(earliest(pk_volume_deadline(&s->vol), pk_power_deadline(&s->power)),
 			      earliest(pk_app_deadline(&s->app), pk_audio_deadline(&s->audio)));
 	d = earliest(d, pk_battery_deadline(&s->bat));
+	if (s->wifi_fd >= 0)
+		d = earliest(d, pk_wifi_deadline(&s->wifi));
 	if (s->vfd < 0 || d == s->vol_armed)
 		return;
 	struct itimerspec it = { .it_value = { d / 1000000, d % 1000000 * 1000 } };
@@ -563,7 +576,8 @@ static const struct pk_audio_ops audio_ops = {
 static void on_reap(void *data, pid_t pid, int status)
 {
 	struct shell *s = data;
-	pk_audio_child(&s->audio, pid, status, pk_now_us());
+	if (!pk_wifi_child(&s->wifi, pid, status))
+		pk_audio_child(&s->audio, pid, status, pk_now_us());
 }
 
 static void on_audio_inotify(void *data, int fd, short revents)
@@ -583,6 +597,7 @@ static void sleep_freeze(void *data, bool frozen)
 	struct shell *s = data;
 	pk_app_freeze(&s->app, frozen);
 	pk_battery_set_asleep(&s->bat, frozen, pk_now_us());
+	s->wifi.off = frozen;
 }
 
 static bool sleep_playing(void *data)
@@ -655,6 +670,56 @@ static void setup_sleep(struct shell *s, const char *governor, int suspend_s, bo
 	s->power.sleep = z;
 }
 
+/* ---- Wifi-vakten: eko till gatewayen, steg i ett barn ---- */
+
+static int wifi_probe(void *data)
+{
+	struct shell *s = data;
+	struct in_addr gw;
+	if (pk_wifi_gateway(PK_WIFI_ROUTE, s->wifi_iface, &gw))
+		return -1;
+	if (pk_wifi_ping_send(s->wifi_fd, gw, ++s->wifi_seq)) {
+		if (!s->wifi.waiting) /* en gång per tapp */
+			fprintf(stderr, "pekskal: wifi: eko till %s: %s\n", inet_ntoa(gw), strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
+static pid_t wifi_run(void *data, const char *cmd)
+{
+	(void)data;
+	char *argv[] = { "/bin/sh", "-c", (char *)cmd, NULL };
+	return pk_audio_spawn(argv, stderr);
+}
+
+static const struct pk_wifi_ops wifi_ops = { .probe = wifi_probe, .run = wifi_run };
+
+static void on_wifi(void *data, int fd, short revents)
+{
+	(void)revents;
+	struct shell *s = data;
+	if (pk_wifi_ping_read(fd) > 0)
+		pk_wifi_answer(&s->wifi, pk_now_us());
+}
+
+/* Wifi-vakten för iface; finns inte gränssnittet eller ingen ICMP-socket: ingen vakt. */
+static void setup_wifi(struct shell *s, const char *iface)
+{
+	char path[64];
+	s->wifi_iface = iface;
+	pk_wifi_init(&s->wifi, &wifi_ops, s, stderr, pk_now_us());
+	if (!*iface)
+		return;
+	if (strlen(iface) >= 16 || snprintf(path, sizeof(path), "/sys/class/net/%s", iface) < 0 || access(path, F_OK)) {
+		fprintf(stderr, "pekskal: inget %s: ingen wifi-vakt\n", iface);
+		return;
+	}
+	s->wifi_fd = pk_wifi_ping_open(stderr);
+	if (s->wifi_fd >= 0)
+		fprintf(stderr, "pekskal: wifi-vakt på %s: eko till gatewayen var %d s\n", iface, PK_WIFI_POLL_MS / 1000);
+}
+
 static void on_signal(void *data, int fd, short revents)
 {
 	(void)revents;
@@ -721,7 +786,8 @@ static void usage(void)
 			"                [--audio-module NAMN (ljudprocessorns, ur sysfs; annars " PK_AUDIO_MODULE ")]\n"
 			"                [--cgroup KATALOG (skalets egen, \"\" = frys inga appar)]\n"
 			"                [--sleep-governor NAMN (" PK_SLEEP_GOVERNOR ", \"\" = rör inte)]\n"
-			"                [--suspend-s S (120, 0 = aldrig)] [--no-inhibit]\n");
+			"                [--suspend-s S (120, 0 = aldrig)] [--no-inhibit]\n"
+			"                [--wifi IFACE (" PK_WIFI_IFACE ", \"\" = ingen wifi-vakt)]\n");
 }
 
 /* Appanvändarens lista: som root i dess hem, annars i vårt eget. false om sökvägen inte finns. */
@@ -799,6 +865,7 @@ int main(int argc, char **argv)
 	const char *cgroup = NULL, *governor = PK_SLEEP_GOVERNOR;
 	int suspend_s = PK_SLEEP_SUSPEND_MS / 1000;
 	bool inhibit = true;
+	const char *wifi = PK_WIFI_IFACE;
 	bool verbose = false;
 	int nice = PK_PRIO_DEFAULT_NICE;
 	const char *ctl = PK_CTL_DEFAULT, *wake_sock = PK_CTL_WAKE_DEFAULT;
@@ -830,6 +897,7 @@ int main(int argc, char **argv)
 		{ "sleep-governor", required_argument, NULL, 'g' },
 		{ "suspend-s", required_argument, NULL, 'z' },
 		{ "no-inhibit", no_argument, NULL, 'I' },
+		{ "wifi", required_argument, NULL, 'F' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
@@ -853,6 +921,7 @@ int main(int argc, char **argv)
 		case 'P': power = optarg; break;
 		case 'G': cgroup = optarg; break;
 		case 'I': inhibit = false; break;
+		case 'F': wifi = optarg; break;
 		case 'g':
 			if (strlen(optarg) >= PK_SLEEP_GOV_MAX || strspn(optarg, "abcdefghijklmnopqrstuvwxyz_") != strlen(optarg)) {
 				usage();
@@ -905,7 +974,7 @@ int main(int argc, char **argv)
 	static struct shell s;
 	s.touch.fd = -1;
 	s.tfd = -1;
-	s.vfd = s.keys_fd = s.jack_fd = s.power_fd = s.meta_fd = -1;
+	s.vfd = s.keys_fd = s.jack_fd = s.power_fd = s.meta_fd = s.wifi_fd = -1;
 	s.vol.mx.fd = -1;
 	s.aw.fd = -1;
 	s.verbose = verbose;
@@ -1038,6 +1107,7 @@ int main(int argc, char **argv)
 	s.touch.key_cb = on_touch_key;
 	s.touch.key_data = &s;
 	setup_sleep(&s, governor, suspend_s, inhibit);
+	setup_wifi(&s, wifi);
 	int meta_skip[] = { s.touch.fd, s.keys_fd, s.jack_fd, s.power_fd };
 	s.meta_fd = pk_metakey_open(NULL, meta_skip, 4, stderr);
 	static struct pk_applist apps_list;
@@ -1069,6 +1139,8 @@ int main(int argc, char **argv)
 		pk_loop_add(&s.loop, s.jack_fd, on_vol_input, &s);
 	if (s.power_fd >= 0)
 		pk_loop_add(&s.loop, s.power_fd, on_power_input, &s);
+	if (s.wifi_fd >= 0)
+		pk_loop_add(&s.loop, s.wifi_fd, on_wifi, &s);
 	if (s.meta_fd >= 0)
 		pk_loop_add(&s.loop, s.meta_fd, on_meta_input, &s);
 	if (pk_audio_watch(&s.audio, PK_AUDIO_SND_DIR) >= 0)
@@ -1105,6 +1177,8 @@ out:
 		close(s.meta_fd);
 	if (s.vfd >= 0)
 		close(s.vfd);
+	if (s.wifi_fd >= 0)
+		close(s.wifi_fd);
 	pk_sleep_finish(&s.sleep); /* governorn tillbaka, pekskärmen på */
 	pk_app_finish(&s.app);
 	pk_cg_finish(&s.cg); /* apparna tinas: de får sin HUP när servern går */
