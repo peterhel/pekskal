@@ -213,56 +213,100 @@ static void test_blit_rot(void)
 	}
 }
 
-/* Liggande yta: bilden vrids medurs till skärmen, skada och pekpunkt följer med. */
-static void test_surface_rot(void)
+/*
+ * Vriden skärm i alla fyra lägen: ytor och skador i skärmens koordinater, bilden vriden till
+ * panelen, punkter och rektanglar fram och tillbaka.
+ */
+static void test_comp_rot(void)
 {
 	enum { W = 40, H = 60 };
-	struct pk_comp c;
-	pk_comp_init(&c, W, H);
-	CHECK_EQ(pk_surface_alloc_rot(&c, PK_SURF_APP, 4, 6, 16, 24, true), 0);
-	struct pk_fb *fb = pk_surface_fb(&c, PK_SURF_APP);
-	CHECK(fb->w == 24 && fb->h == 16 && c.surf[PK_SURF_APP].rot);
-	for (int y = 0; y < fb->h; y++)
-		for (int x = 0; x < fb->w; x++)
-			*pk_fb_at(fb, x, y) = (uint32_t)(y << 12 | x);
-	pk_surface_set_visible(&c, PK_SURF_APP, true);
 	static uint32_t sp[W * H];
 	struct pk_fb scr = { sp, W, H, W };
-	pk_comp_paint(&c, &scr);
-	int bad = 0;
-	for (int ly = 0; ly < 24; ly++)
-		for (int lx = 0; lx < 16; lx++)
-			bad += *pk_fb_at(&scr, 4 + lx, 6 + ly) != (uint32_t)((16 - 1 - lx) << 12 | ly);
-	CHECK_EQ(bad, 0);
-	/* Ytans övre vänstra hörn syns uppe till höger, nedre högra nere till vänster. */
-	CHECK_EQ(*pk_fb_at(&scr, 4 + 15, 6), 0);
-	CHECK_EQ(*pk_fb_at(&scr, 4, 6 + 23), 15 << 12 | 23);
-
-	int sx, sy;
-	pk_surface_from_screen(&c.surf[PK_SURF_APP], 4 + 15, 6, &sx, &sy);
-	CHECK(sx == 0 && sy == 0);
-	pk_surface_from_screen(&c.surf[PK_SURF_APP], 4 + 2, 6 + 10, &sx, &sy);
-	CHECK(sx == 10 && sy == 13);
-	int x, y;
-	pk_surface_to_screen(&c.surf[PK_SURF_APP], 10, 13, &x, &y);
-	CHECK(x == 4 + 2 && y == 6 + 10);
-	pk_surface_to_screen(&c.surf[PK_SURF_APP], 0, 0, &x, &y);
-	CHECK(x == 4 + 15 && y == 6);
-
-	/* Skada (x 5..7, y 1..2) i ytan blir (16 - 1 - 2 .. 16 - 1 - 1, 5..7) i rektangeln. */
-	c.prev.n = 0;
-	*pk_fb_at(fb, 5, 1) = 0xabcdef;
-	pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 5, 1, 3, 2 });
-	CHECK_EQ(c.cur.n, 1);
-	struct pk_rect d = c.cur.r[0];
-	CHECK(d.x == 4 + 13 && d.y == 6 + 5 && d.w == 2 && d.h == 3);
-	pk_comp_paint(&c, &scr);
-	CHECK_EQ(*pk_fb_at(&scr, 4 + 14, 6 + 5), 0xabcdef);
-	/* Utanför ytan klipps skadan i ytans (vridna) mått. */
-	pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 20, 10, 100, 100 });
-	d = c.cur.r[0];
-	CHECK(d.x == 4 && d.y == 6 + 20 && d.w == 6 && d.h == 4);
-	pk_comp_finish(&c);
+	for (int q = 0; q < 4; q++) {
+		struct pk_comp c;
+		pk_comp_init(&c, W, H);
+		c.cur.n = 0;
+		pk_comp_set_rot(&c, q);
+		CHECK_EQ(c.rot, q);
+		CHECK(c.pw == W && c.ph == H);
+		CHECK(c.w == (q & 1 ? H : W) && c.h == (q & 1 ? W : H));
+		CHECK(q == 0 || (c.cur.n == 1 && c.cur.r[0].w == c.w && c.cur.r[0].h == c.h)); /* allt skadat */
+		CHECK_EQ(pk_surface_alloc(&c, PK_SURF_BG, 0, 0, c.w, c.h), 0);
+		CHECK_EQ(pk_surface_alloc(&c, PK_SURF_APP, 4, 6, 16, 24), 0);
+		struct pk_fb *bg = pk_surface_fb(&c, PK_SURF_BG), *app = pk_surface_fb(&c, PK_SURF_APP);
+		for (int y = 0; y < c.h; y++)
+			for (int x = 0; x < c.w; x++)
+				*pk_fb_at(bg, x, y) = (uint32_t)(y << 12 | x);
+		for (int y = 0; y < 24; y++)
+			for (int x = 0; x < 16; x++)
+				*pk_fb_at(app, x, y) = 0x800000 | (uint32_t)(y << 8 | x);
+		pk_surface_set_visible(&c, PK_SURF_BG, true);
+		pk_surface_set_visible(&c, PK_SURF_APP, true);
+		memset(sp, 0, sizeof(sp));
+		pk_comp_paint(&c, &scr);
+		/* Varje skärmpunkt på sin plats på panelen, och tillbaka. */
+		int bad = 0, back = 0;
+		for (int y = 0; y < c.h; y++) {
+			for (int x = 0; x < c.w; x++) {
+				int px, py, bx, by;
+				pk_comp_to_phys(&c, x, y, &px, &py);
+				bool in_app = x >= 4 && x < 20 && y >= 6 && y < 30;
+				uint32_t want = in_app ? 0x800000 | (uint32_t)((y - 6) << 8 | (x - 4)) : (uint32_t)(y << 12 | x);
+				bad += px < 0 || py < 0 || px >= W || py >= H || *pk_fb_at(&scr, px, py) != want;
+				pk_comp_from_phys(&c, px, py, &bx, &by);
+				back += bx != x || by != y;
+			}
+		}
+		CHECK_EQ(bad, 0);
+		CHECK_EQ(back, 0);
+		/* Läge 1 som förut: skärmens (x, y) i panelens (W - 1 - y, x); skärmens överkant till höger. */
+		int px, py;
+		pk_comp_to_phys(&c, 3, 5, &px, &py);
+		if (q == 1)
+			CHECK(px == W - 1 - 5 && py == 3);
+		if (q == 2)
+			CHECK(px == W - 1 - 3 && py == H - 1 - 5);
+		if (q == 3)
+			CHECK(px == 5 && py == H - 1 - 3);
+		/* Rektangeln: hörnen i de vridna hörnen, samma yta. */
+		struct pk_rect r = { 4, 6, 16, 24 }, pr = pk_comp_rect_to_phys(&c, r);
+		int cx[2] = { r.x, r.x + r.w - 1 }, cy[2] = { r.y, r.y + r.h - 1 }, out = 0;
+		for (int k = 0; k < 4; k++) {
+			pk_comp_to_phys(&c, cx[k & 1], cy[k >> 1], &px, &py);
+			out += !pk_rect_contains(pr, (struct pk_rect){ px, py, 1, 1 });
+		}
+		CHECK_EQ(out, 0);
+		CHECK_EQ(pr.w * pr.h, r.w * r.h);
+		/* En skada i ytan är i skärmens koordinater, och bara den målas. */
+		c.prev.n = 0;
+		*pk_fb_at(app, 5, 1) = 0xabcdef;
+		pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 5, 1, 3, 2 });
+		CHECK(c.cur.n == 1 && c.cur.r[0].x == 9 && c.cur.r[0].y == 7 && c.cur.r[0].w == 3 && c.cur.r[0].h == 2);
+		*pk_fb_at(bg, 0, 0) = 0x123456; /* inte skadad: målas inte */
+		pk_comp_paint(&c, &scr);
+		pk_comp_to_phys(&c, 9, 7, &px, &py);
+		CHECK_EQ(*pk_fb_at(&scr, px, py), 0xabcdef);
+		pk_comp_to_phys(&c, 0, 0, &px, &py);
+		CHECK(*pk_fb_at(&scr, px, py) != 0x123456);
+		/* Hela skärmen komponerad (skärmdumpen) är panelens bild. */
+		static uint32_t cp[W * H];
+		struct pk_fb all = { cp, W, H, W };
+		pk_comp_compose(&c, &all);
+		pk_comp_to_phys(&c, 0, 0, &px, &py);
+		CHECK_EQ(*pk_fb_at(&all, px, py), 0x123456);
+		pk_comp_to_phys(&c, c.w - 1, c.h - 1, &px, &py);
+		CHECK_EQ(*pk_fb_at(&all, px, py), (uint32_t)((c.h - 1) << 12 | (c.w - 1)));
+		/* Tillbaka till stående: allt skadat igen, i båda buffertarna. */
+		pk_comp_set_rot(&c, 0);
+		CHECK(c.w == W && c.h == H && (q == 0 || (c.cur.n == 1 && c.prev.n == 0)));
+		/* Ytans punkt är bara förskjuten. */
+		int sx, sy;
+		pk_surface_from_screen(&c.surf[PK_SURF_APP], 6, 16, &sx, &sy);
+		CHECK(sx == 2 && sy == 10);
+		pk_surface_to_screen(&c.surf[PK_SURF_APP], 2, 10, &sx, &sy);
+		CHECK(sx == 6 && sy == 16);
+		pk_comp_finish(&c);
+	}
 }
 
 static void test_composition(void)
@@ -1344,7 +1388,7 @@ int main(void)
 	test_rects();
 	test_composition();
 	test_blit_rot();
-	test_surface_rot();
+	test_comp_rot();
 	test_surface_lock();
 	test_evdev();
 	test_touch_key();

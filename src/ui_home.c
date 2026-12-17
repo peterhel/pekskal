@@ -461,6 +461,22 @@ static void set_view(struct pk_home *h, int bottom)
 	h->view = (struct pk_rect){ 0, top, h->m.w_px, bottom > top ? bottom - top : 0 };
 }
 
+/* Textradens zoner ur måtten. */
+static void line_rects(struct pk_home *h)
+{
+	const struct pk_metrics *m = &h->m;
+	h->line = pk_mm_rect(m, 0, 0, m->w_mm, LINE_H_MM);
+	h->close = pk_mm_rect(m, m->w_mm - PK_HOME_CLOSE_MM, 0, PK_HOME_CLOSE_MM, LINE_H_MM);
+	h->vol = pk_mm_rect(m, m->w_mm - PK_HOME_VOL_MM, 0, PK_HOME_VOL_MM, LINE_H_MM);
+	h->bat = pk_mm_rect(m, m->w_mm - PK_HOME_VOL_MM - PK_HOME_BAT_MM, 0, PK_HOME_BAT_MM, LINE_H_MM);
+	h->lab_r = (struct pk_rect){ 0, 0, 0, 0 };
+}
+
+static int kbd_top(const struct pk_metrics *m)
+{
+	return pk_mm_rect(m, 0, m->h_mm - PK_KBD_H_MM, m->w_mm, PK_KBD_H_MM).y;
+}
+
 int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 		 const struct pk_metrics *m)
 {
@@ -479,13 +495,10 @@ int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 	h->big_h = pk_mm_to_px_y(m, PK_HOME_BIG_MM);
 	h->drag_px = pk_mm_to_px_y(m, PK_HOME_DRAG_MM);
 	h->finger = h->pressed = -1;
-	h->line = pk_mm_rect(m, 0, 0, m->w_mm, LINE_H_MM);
-	h->close = pk_mm_rect(m, m->w_mm - PK_HOME_CLOSE_MM, 0, PK_HOME_CLOSE_MM, LINE_H_MM);
-	h->vol = pk_mm_rect(m, m->w_mm - PK_HOME_VOL_MM, 0, PK_HOME_VOL_MM, LINE_H_MM);
 	h->vol_pct = -1;
-	h->bat = pk_mm_rect(m, m->w_mm - PK_HOME_VOL_MM - PK_HOME_BAT_MM, 0, PK_HOME_BAT_MM, LINE_H_MM);
 	h->bat_pct = -1;
-	set_view(h, pk_mm_rect(m, 0, m->h_mm - PK_KBD_H_MM, m->w_mm, PK_KBD_H_MM).y);
+	line_rects(h);
+	set_view(h, kbd_top(m));
 	/* Minst en rad rutor ska rymmas ovanför tangentbordet, annars är panelen för liten. */
 	bool fits = columns(h, PK_HOME_TILE_MM) >= 1 &&
 		    h->view.h >= mm_y(h, PK_HOME_MARGIN_MM + PK_HOME_TILE_MM + PK_HOME_LABEL_MM);
@@ -497,6 +510,26 @@ int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 	pk_surface_set_visible(comp, PK_SURF_BG, true);
 	draw_line(h);
 	layout(h);
+	return 0;
+}
+
+int pk_home_set_metrics(struct pk_home *h, const struct pk_metrics *m)
+{
+	/* Vyn till skärmens kant om den gick dit, annars till tangentbordet. */
+	bool to_edge = h->view.y + h->view.h >= h->m.h_px;
+	bool vis = h->comp->surf[PK_SURF_BG].visible;
+	h->m = *m;
+	h->finger = h->pressed = -1;
+	h->dragging = false;
+	line_rects(h);
+	set_view(h, to_edge ? m->h_px : kbd_top(m));
+	if (pk_surface_alloc(h->comp, PK_SURF_BG, 0, 0, m->w_px, m->h_px))
+		return -1;
+	struct pk_fb *fb = pk_surface_fb(h->comp, PK_SURF_BG);
+	pk_fb_fill(fb, (struct pk_rect){ 0, 0, fb->w, fb->h }, HOME_BG);
+	pk_surface_set_visible(h->comp, PK_SURF_BG, vis);
+	draw_line(h);
+	relayout(h, true);
 	return 0;
 }
 

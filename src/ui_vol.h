@@ -37,6 +37,8 @@ struct pk_volbar {
 /* Skapa ytan (osynlig) med överkanten på y px. -1 vid fel. */
 int pk_volbar_init(struct pk_volbar *b, struct pk_comp *comp, struct pk_font *font,
 		   const struct pk_metrics *m, int y);
+/* Skärmen vriden: listen i skärmens nya bredd på höjden y; syns den ritas den igen. -1 utan minne. */
+int pk_volbar_set_metrics(struct pk_volbar *b, const struct pk_metrics *m, int y);
 bool pk_volbar_visible(const struct pk_volbar *b);
 /* Rita nivån och visa listen till now_us + PK_VOLBAR_SHOW_US. */
 void pk_volbar_show(struct pk_volbar *b, int pct, bool muted, uint64_t now_us);

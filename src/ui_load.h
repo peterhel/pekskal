@@ -1,8 +1,7 @@
 /*
- * Laddaren medan en app startar, i PK_SURF_LOAD: i appens läge, stående från appytans överkant
- * till skärmens nederkant (textraden ovanför är '< Hem  namn  ×'), eller liggande över hela
- * skärmen, vriden som appen. Mot hemmets bakgrund, uppifrån och ned: appens ikon (eller
- * bokstaven i rutans färg), namnet, en ring av PK_LOAD_DOTS punkter runt pk-loggan där en
+ * Laddaren medan en app startar, i PK_SURF_LOAD, i den rektangel appen ger (wl_app.h: under
+ * textraden '< Hem  namn  ×', eller över hela skärmen för en liggande app). Mot hemmets
+ * bakgrund, uppifrån och ned: appens ikon (eller bokstaven i rutans färg), namnet, en ring av PK_LOAD_DOTS punkter runt pk-loggan där en
  * ljus punkt går runt, och nederst ett diskret 'pekskal'.
  *
  * Ringen tar ett steg var PK_LOAD_STEP_US: bara de två punkter som ändras ritas och skadas.
@@ -29,8 +28,13 @@ struct pk_load {
 	struct pk_comp *comp;
 	struct pk_font *font;
 	struct pk_metrics m;
-	struct pk_rect port, land; /* skärmrektanglarna, stående och liggande */
 	bool failed;
+	/* Det som visas, för att rita om det när skärmen vrids: namnet, färgen och ikonen (ägs av
+	 * hemmets ruta). */
+	char name[64];
+	uint32_t color;
+	const uint32_t *icon;
+	int iw, ih;
 	int phase; /* den ljusa punkten */
 	uint64_t next_at;
 	/* Ytans koordinater: punkterna, och raden med namnet och ringen (felet ritas där). */
@@ -38,15 +42,18 @@ struct pk_load {
 	bool owned[PK_TOUCH_SLOTS]; /* fingret gick ned på laddaren */
 };
 
-/* port: stående yta (skärm), land: liggande. Ingen buffert ännu. */
-void pk_load_init(struct pk_load *l, struct pk_comp *comp, struct pk_font *font, const struct pk_metrics *m,
-		  struct pk_rect port, struct pk_rect land);
+/* Ingen buffert ännu. */
+void pk_load_init(struct pk_load *l, struct pk_comp *comp, struct pk_font *font, const struct pk_metrics *m);
 /*
- * Rita och visa laddaren för appen name: ikonen icon (iw x ih, NULL = bokstaven på color),
- * liggande om landscape. Ringen tar sitt första steg vid now_us + PK_LOAD_STEP_US. -1 utan minne.
+ * Rita och visa laddaren för appen name i skärmrektangeln r: ikonen icon (iw x ih, NULL =
+ * bokstaven på color; ska leva medan laddaren syns). Ringen tar sitt första steg vid
+ * now_us + PK_LOAD_STEP_US. -1 utan minne.
  */
 int pk_load_show(struct pk_load *l, const char *name, uint32_t color, const uint32_t *icon, int iw, int ih,
-		 bool landscape, uint64_t now_us);
+		 struct pk_rect r, uint64_t now_us);
+/* Skärmen vriden: syns laddaren ritas den igen i r med de nya måtten, i samma tillstånd (ringens
+ * punkt, felet). -1 utan minne (då är den gömd). */
+int pk_load_move(struct pk_load *l, const struct pk_metrics *m, struct pk_rect r);
 /* 'Kunde inte starta name' i stället för namnet och ringen; ringen står still. */
 void pk_load_fail(struct pk_load *l, const char *name);
 /* Göm laddaren och släpp bufferten. */

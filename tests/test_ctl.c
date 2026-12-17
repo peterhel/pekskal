@@ -213,10 +213,12 @@ static void on_wl(void *data, int fd, short revents)
 	pk_wl_dispatch(S.wl);
 }
 
-/* Som main: samma väg som pekskärmen. */
-static void on_touch(void *data, const struct pk_touch_event *ev)
+/* Som main: samma väg som pekskärmen, panelens punkt vriden till skärmens. */
+static void on_touch(void *data, const struct pk_touch_event *pev)
 {
 	(void)data;
+	struct pk_touch_event e = *pev, *ev = &e;
+	pk_comp_from_phys(&S.comp, pev->x, pev->y, &e.x, &e.y);
 	if (pk_power_touch(&S.power, ev, pk_now_us()))
 		return;
 	if (S.nev < (int)(sizeof(S.ev) / sizeof(S.ev[0])))
@@ -573,7 +575,7 @@ static void test_shell(void)
 	CHECK_EQ(st.key[6].mods, 0);
 	/* key-meta: en stående app → raden överst, igen → Hem; på hemmet inget. */
 	CHECK_STR(cmd(fd, "key-meta", c), "ok rad");
-	CHECK(S.comp.surf[PK_SURF_BAR].visible && !S.comp.surf[PK_SURF_BAR].rot);
+	CHECK(S.comp.surf[PK_SURF_BAR].visible && S.comp.rot == 0);
 	CHECK_EQ(S.app.cur, 0);
 	CHECK_STR(cmd(fd, "key-meta", c), "ok hem");
 	CHECK_EQ(S.app.cur, -1);

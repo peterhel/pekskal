@@ -130,6 +130,9 @@ bool pk_power_touch(struct pk_power *p, const struct pk_touch_event *ev, uint64_
  * false = skärmen är av: måla och flippa inte.
  */
 bool pk_power_prepare(struct pk_power *p, uint64_t now_us);
+/* Skärmen vriden: menyn mitt på skärmen med de nya måtten; är den öppen ritas den igen. -1 utan
+ * minne. */
+int pk_power_set_metrics(struct pk_power *p, const struct pk_metrics *m);
 bool pk_power_screen_on(const struct pk_power *p);
 /* När pk_power_tick ska köras härnäst, 0 = aldrig. */
 uint64_t pk_power_deadline(const struct pk_power *p);

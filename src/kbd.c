@@ -101,13 +101,12 @@ static void draw_all(struct pk_kbd *k)
 		draw_key(k, i);
 }
 
-int pk_kbd_init(struct pk_kbd *k, struct pk_comp *comp, struct pk_font *font,
-		const struct pk_metrics *m)
+/* Tangenterna och ytan längst ned för måtten m; ytan syns om vis. */
+static int layout(struct pk_kbd *k, const struct pk_metrics *m, bool vis)
 {
-	memset(k, 0, sizeof(*k));
-	k->comp = comp;
-	k->font = font;
 	k->m = *m;
+	k->nkeys = 0;
+	pk_zones_clear(&k->zones);
 	for (int s = 0; s < PK_TOUCH_SLOTS; s++)
 		k->pressed[s] = -1;
 	double top = m->h_mm - PK_KBD_H_MM, unit = (double)m->w_mm / PK_KBD_COLS;
@@ -136,11 +135,25 @@ int pk_kbd_init(struct pk_kbd *k, struct pk_comp *comp, struct pk_font *font,
 			col += d->units;
 		}
 	}
-	if (pk_surface_alloc(comp, PK_SURF_KBD, k->rect.x, k->rect.y, k->rect.w, k->rect.h))
+	if (pk_surface_alloc(k->comp, PK_SURF_KBD, k->rect.x, k->rect.y, k->rect.w, k->rect.h))
 		return -1;
-	pk_surface_set_visible(comp, PK_SURF_KBD, true);
+	pk_surface_set_visible(k->comp, PK_SURF_KBD, vis);
 	draw_all(k);
 	return 0;
+}
+
+int pk_kbd_init(struct pk_kbd *k, struct pk_comp *comp, struct pk_font *font,
+		const struct pk_metrics *m)
+{
+	memset(k, 0, sizeof(*k));
+	k->comp = comp;
+	k->font = font;
+	return layout(k, m, true);
+}
+
+int pk_kbd_set_metrics(struct pk_kbd *k, const struct pk_metrics *m)
+{
+	return layout(k, m, k->comp->surf[PK_SURF_KBD].visible);
 }
 
 void pk_kbd_set_on_key(struct pk_kbd *k, pk_kbd_on_key cb, void *data)

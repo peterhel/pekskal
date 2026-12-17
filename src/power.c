@@ -59,6 +59,29 @@ static void draw(struct pk_power *p)
 	pk_surface_damage(p->comp, PK_SURF_MENU, all);
 }
 
+/*
+ * Knapparna under varandra, menyn så hög som de behöver och mitt på skärmen. Ryms de inte (skärmen
+ * ligger) blir knapparna lägre, så att menyn får en kant ovanför och under.
+ */
+static int layout(struct pk_power *p)
+{
+	const struct pk_metrics *m = &p->m;
+	double w = m->w_mm - 2 * PK_POWER_PAD_MM < PK_POWER_MENU_W_MM ? m->w_mm - 2 * PK_POWER_PAD_MM : PK_POWER_MENU_W_MM;
+	double bh = PK_POWER_BTN_H_MM, gaps = (PK_POWER_BUTTONS - 1) * GAP_MM;
+	double room = m->h_mm - 4 * PK_POWER_PAD_MM - gaps;
+	if (bh * PK_POWER_BUTTONS > room)
+		bh = room / PK_POWER_BUTTONS;
+	double h = 2 * PK_POWER_PAD_MM + PK_POWER_BUTTONS * bh + gaps;
+	p->rect = pk_mm_rect(m, (m->w_mm - w) / 2, (m->h_mm - h) / 2, w, h);
+	for (int i = 0; i < PK_POWER_BUTTONS; i++) {
+		struct pk_rect b = pk_mm_rect(m, (m->w_mm - w) / 2 + PK_POWER_PAD_MM,
+					      (m->h_mm - h) / 2 + PK_POWER_PAD_MM + i * (bh + GAP_MM),
+					      w - 2 * PK_POWER_PAD_MM, bh);
+		p->btn[i] = (struct pk_rect){ b.x - p->rect.x, b.y - p->rect.y, b.w, b.h };
+	}
+	return pk_surface_alloc(p->comp, PK_SURF_MENU, p->rect.x, p->rect.y, p->rect.w, p->rect.h);
+}
+
 int pk_power_init(struct pk_power *p, struct pk_ui *ui, struct pk_display *disp, struct pk_wl *wl,
 		  struct pk_app *app, FILE *log)
 {
@@ -75,19 +98,21 @@ int pk_power_init(struct pk_power *p, struct pk_ui *ui, struct pk_display *disp,
 	p->exec = pk_power_exec_default;
 	p->exec_data = log;
 	pk_powerkey_init(&p->key);
-	/* Knapparna under varandra, menyn så hög som de behöver och mitt på skärmen. */
-	const struct pk_metrics *m = &p->m;
-	double w = m->w_mm - 2 * PK_POWER_PAD_MM < PK_POWER_MENU_W_MM ? m->w_mm - 2 * PK_POWER_PAD_MM : PK_POWER_MENU_W_MM;
-	double h = 2 * PK_POWER_PAD_MM + PK_POWER_BUTTONS * PK_POWER_BTN_H_MM + (PK_POWER_BUTTONS - 1) * GAP_MM;
-	p->rect = pk_mm_rect(m, (m->w_mm - w) / 2, (m->h_mm - h) / 2, w, h);
-	for (int i = 0; i < PK_POWER_BUTTONS; i++) {
-		struct pk_rect b = pk_mm_rect(m, (m->w_mm - w) / 2 + PK_POWER_PAD_MM,
-					      (m->h_mm - h) / 2 + PK_POWER_PAD_MM + i * (PK_POWER_BTN_H_MM + GAP_MM),
-					      w - 2 * PK_POWER_PAD_MM, PK_POWER_BTN_H_MM);
-		p->btn[i] = (struct pk_rect){ b.x - p->rect.x, b.y - p->rect.y, b.w, b.h };
+	p->text_px = pk_mm_to_px_y(&p->m, TEXT_MM);
+	return layout(p);
+}
+
+int pk_power_set_metrics(struct pk_power *p, const struct pk_metrics *m)
+{
+	p->m = *m;
+	p->pressed = -1;
+	if (layout(p))
+		return -1;
+	if (p->menu) {
+		pk_surface_set_visible(p->comp, PK_SURF_MENU, true);
+		draw(p);
 	}
-	p->text_px = pk_mm_to_px_y(m, TEXT_MM);
-	return pk_surface_alloc(p->comp, PK_SURF_MENU, p->rect.x, p->rect.y, p->rect.w, p->rect.h);
+	return 0;
 }
 
 bool pk_power_screen_on(const struct pk_power *p)

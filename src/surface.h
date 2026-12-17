@@ -3,6 +3,11 @@
  * tangentbord, raden över en liggande app, notisen, volymlist, strömmenyn.
  * Varje yta har en egen CPU-buffert och en rektangel på skärmen. Ingen alfa: den översta
  * synliga ytan vinner. Bara skadade områden kopieras till backbufferten.
+ *
+ * Skärmen kan vara vriden (pk_comp_set_rot): ytor, skador och pek är då i den vridna skärmens
+ * koordinater (w x h, liggande 1280x800 på plattan), och bilden vrids till panelen (pw x ph) först
+ * vid kopian till backbufferten. Bara den kopian, skärmdumpen och pekskärmens punkter
+ * (pk_comp_from_phys) ser panelens koordinater.
  */
 #ifndef PK_SURFACE_H
 #define PK_SURFACE_H
@@ -23,16 +28,18 @@ struct pk_damage {
 
 struct pk_surface {
 	struct pk_fb fb;     /* ytans pixlar; fb.px == NULL betyder ingen buffert */
-	struct pk_rect rect; /* var på skärmen, samma storlek som fb (vriden: fb är rect.h x rect.w) */
+	struct pk_rect rect; /* var på skärmen, samma storlek som fb */
 	bool visible;
-	/* Liggande: ytans bild vrids 90° medurs till skärmen, så att ytans överkant ligger längs
-	 * rektangelns högra kant (plattan vriden moturs). Ytans (x, y) syns i rektangelns
-	 * (rect.w - 1 - y, x). */
-	bool rot;
 };
 
 struct pk_comp {
-	int w, h; /* skärmens storlek */
+	int w, h;   /* skärmens storlek, vriden */
+	int pw, ph; /* panelens */
+	/* Kvartsvarv medurs som bilden vrids till panelen: 0 stående, 1 skärmens överkant längs
+	 * panelens högra kant (plattan hålls vriden moturs), 2 upp och ned, 3 överkanten längs
+	 * panelens vänstra kant. Skärmens (x, y) syns på panelen i 1: (pw - 1 - y, x),
+	 * 2: (pw - 1 - x, ph - 1 - y), 3: (y, ph - 1 - x). */
+	int rot;
 	uint32_t clear; /* färg där ingen synlig yta finns */
 	struct pk_surface surf[PK_SURF_COUNT];
 	struct pk_damage cur;  /* skadat sedan senaste paint */
@@ -43,16 +50,23 @@ struct pk_comp {
 
 void pk_damage_add(struct pk_damage *d, struct pk_rect r);
 
+/* w x h är panelens storlek; ingen vridning. */
 void pk_comp_init(struct pk_comp *c, int w, int h);
+/* Vrid skärmen q kvartsvarv (0..3): w och h byts för udda q, och allt skadas. Ytorna står kvar som
+ * de är; deras ägare lägger ut dem igen för den nya storleken. */
+void pk_comp_set_rot(struct pk_comp *c, int q);
+/* Skärmens punkt (x, y) på panelen, och tillbaka. */
+void pk_comp_to_phys(const struct pk_comp *c, int x, int y, int *px, int *py);
+void pk_comp_from_phys(const struct pk_comp *c, int px, int py, int *x, int *y);
+/* Skärmens rektangel r på panelen. */
+struct pk_rect pk_comp_rect_to_phys(const struct pk_comp *c, struct pk_rect r);
 void pk_comp_finish(struct pk_comp *c);
 
 /* Släpp ytans buffert (den syns inte längre). */
 void pk_surface_free(struct pk_comp *c, enum pk_surface_id id);
 /* Skapa (eller ersätt) ytans buffert, w x h på skärmposition (x, y). Osynlig från början. -1 vid fel. */
 int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h);
-/* Samma, liggande om rot: (x, y, w, h) är rektangeln på skärmen och bufferten blir h x w. */
-int pk_surface_alloc_rot(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h, bool rot);
-/* Skärmpunkten (x, y) i ytans koordinater (vriden tillbaka om ytan är liggande). */
+/* Skärmpunkten (x, y) i ytans koordinater. */
 void pk_surface_from_screen(const struct pk_surface *s, int x, int y, int *sx, int *sy);
 /* Tvärtom: punkten (sx, sy) i ytans koordinater på skärmen. */
 void pk_surface_to_screen(const struct pk_surface *s, int sx, int sy, int *x, int *y);
@@ -66,11 +80,11 @@ void pk_comp_damage_all(struct pk_comp *c);
 
 bool pk_comp_has_damage(const struct pk_comp *c);
 /*
- * Komponera skadade områden in i dst. dst ska vara den buffert som ska visas härnäst; den har
+ * Komponera skadade områden in i dst (panelens storlek, vridet). dst ska vara den buffert som ska visas härnäst; den har
  * missat förra bildens ändringar (dubbelbuffring), så de målas också. Tömmer skadelistan.
  */
 void pk_comp_paint(struct pk_comp *c, struct pk_fb *dst);
-/* Hela skärmen som den ser ut med ytorna nu, i dst (w x h), utan att röra skadelistan. */
+/* Hela skärmen som den ser ut med ytorna nu, i dst (panelens pw x ph), utan att röra skadelistan. */
 void pk_comp_compose(const struct pk_comp *c, struct pk_fb *dst);
 
 #endif

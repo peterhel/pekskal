@@ -493,8 +493,8 @@ static void gesture(struct pk_ctl *c, int fd, int x1, int y1, int x2, int y2, in
 	const struct pk_comp *comp = c->app->ui->comp;
 	int xs[2] = { x1, x2 }, ys[2] = { y1, y2 };
 	for (int i = 0; i < 2; i++) {
-		if (xs[i] < 0 || ys[i] < 0 || xs[i] >= comp->w || ys[i] >= comp->h) {
-			reply(fd, "fel utanför skärmen (%dx%d)", comp->w, comp->h);
+		if (xs[i] < 0 || ys[i] < 0 || xs[i] >= comp->pw || ys[i] >= comp->ph) {
+			reply(fd, "fel utanför skärmen (%dx%d)", comp->pw, comp->ph);
 			return;
 		}
 	}
@@ -511,13 +511,14 @@ static void gesture(struct pk_ctl *c, int fd, int x1, int y1, int x2, int y2, in
 	arm(c, c->g.t0 + (drag && ms > PK_CTL_STEP_MS ? PK_CTL_STEP_MS : ms) * 1000ULL);
 }
 
-/* tap -app: appens punkt vriden till skärmen (liggande: tap -app X Y = tap 799-Y X). */
+/* tap -app: appens punkt på panelen, efter skärmens vridning (läge 1: tap -app X Y = tap 799-Y X). */
 static void tap(struct pk_ctl *c, int fd, const struct pk_ctl_cmd *cmd)
 {
 	int x = cmd->n[0], y = cmd->n[1];
 	if (cmd->app) {
-		const struct pk_surface *s = &c->app->ui->comp->surf[PK_SURF_APP];
-		int w = s->rot ? s->rect.h : s->rect.w, h = s->rot ? s->rect.w : s->rect.h;
+		const struct pk_comp *comp = c->app->ui->comp;
+		const struct pk_surface *s = &comp->surf[PK_SURF_APP];
+		int w = s->rect.w, h = s->rect.h;
 		if (c->app->cur < 0 || !s->visible) {
 			reply(fd, "fel ingen app visas");
 			return;
@@ -527,6 +528,7 @@ static void tap(struct pk_ctl *c, int fd, const struct pk_ctl_cmd *cmd)
 			return;
 		}
 		pk_surface_to_screen(s, cmd->n[0], cmd->n[1], &x, &y);
+		pk_comp_to_phys(comp, x, y, &x, &y);
 	}
 	gesture(c, fd, x, y, x, y, PK_CTL_TAP_MS, false);
 }
@@ -537,7 +539,7 @@ static void tap(struct pk_ctl *c, int fd, const struct pk_ctl_cmd *cmd)
 static void shot_child(struct pk_ctl *c, int fd, const char *path, bool ppm)
 {
 	const struct pk_comp *comp = c->app->ui->comp;
-	struct pk_fb fb = { malloc((size_t)comp->w * comp->h * 4), comp->w, comp->h, comp->w };
+	struct pk_fb fb = { malloc((size_t)comp->pw * comp->ph * 4), comp->pw, comp->ph, comp->pw };
 	char tmp[PK_CTL_LINE_MAX + 8];
 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
 	int r = -1, out = -1;

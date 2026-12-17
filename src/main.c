@@ -100,9 +100,12 @@ struct shell {
 
 #define LOOP_STATS 100
 
-static void on_touch(void *data, const struct pk_touch_event *ev)
+/* Pekskärmens (och pkctl:s) punkt är panelens: vriden till skärmens koordinater först. */
+static void on_touch(void *data, const struct pk_touch_event *pev)
 {
 	struct shell *s = data;
+	struct pk_touch_event e = *pev, *ev = &e;
+	pk_comp_from_phys(&s->comp, pev->x, pev->y, &e.x, &e.y);
 	if (pk_power_touch(&s->power, ev, pk_now_us())) /* strömmenyn överst; skärmen av: kastas */
 		return;
 	if (pk_volume_touch(&s->vol, ev, pk_now_us())) /* sedan volymlisten */
@@ -119,6 +122,16 @@ static void on_power_quit(void *data, int status)
 	struct shell *s = data;
 	s->exit_status = status;
 	s->loop.quit = true;
+}
+
+/* Skärmen vriden: volymlisten och notisen under textraden, strömmenyn mitt på. */
+static void on_rotated(void *data, const struct pk_metrics *m)
+{
+	struct shell *s = data;
+	int y = s->ui.home.line.y + s->ui.home.line.h;
+	if (pk_volbar_set_metrics(&s->vol.bar, m, y) || pk_note_set_metrics(&s->bat.note, m, y) ||
+	    pk_power_set_metrics(&s->power, m))
+		fprintf(stderr, "pekskal: volymlisten, notisen eller menyn kunde inte läggas ut (slut på minne)\n");
 }
 
 static void on_ctl_touch(void *data, const struct pk_touch_event *ev)
@@ -1094,6 +1107,8 @@ int main(int argc, char **argv)
 	if (pk_power_init(&s.power, &s.ui, s.disp, s.wl, &s.app, stderr))
 		goto out;
 	s.power.quit = on_power_quit;
+	s.app.rot_cb = on_rotated;
+	s.app.rot_data = &s;
 	s.power.quit_data = &s;
 	s.power.audio = &s.audio;
 	s.app.reap_cb = on_reap;

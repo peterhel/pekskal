@@ -27,8 +27,51 @@ void pk_damage_add(struct pk_damage *d, struct pk_rect r)
 void pk_comp_init(struct pk_comp *c, int w, int h)
 {
 	memset(c, 0, sizeof(*c));
-	c->w = w;
-	c->h = h;
+	c->w = c->pw = w;
+	c->h = c->ph = h;
+}
+
+void pk_comp_set_rot(struct pk_comp *c, int q)
+{
+	q &= 3;
+	if (q == c->rot)
+		return;
+	c->rot = q;
+	c->w = q & 1 ? c->ph : c->pw;
+	c->h = q & 1 ? c->pw : c->ph;
+	/* Skadorna är i den gamla vridningens koordinater: allt målas om, i båda buffertarna. */
+	c->cur.n = c->prev.n = 0;
+	pk_comp_damage_all(c);
+}
+
+void pk_comp_to_phys(const struct pk_comp *c, int x, int y, int *px, int *py)
+{
+	switch (c->rot) {
+	case 1: *px = c->pw - 1 - y, *py = x; break;
+	case 2: *px = c->pw - 1 - x, *py = c->ph - 1 - y; break;
+	case 3: *px = y, *py = c->ph - 1 - x; break;
+	default: *px = x, *py = y; break;
+	}
+}
+
+void pk_comp_from_phys(const struct pk_comp *c, int px, int py, int *x, int *y)
+{
+	switch (c->rot) {
+	case 1: *x = py, *y = c->pw - 1 - px; break;
+	case 2: *x = c->pw - 1 - px, *y = c->ph - 1 - py; break;
+	case 3: *x = c->ph - 1 - py, *y = px; break;
+	default: *x = px, *y = py; break;
+	}
+}
+
+struct pk_rect pk_comp_rect_to_phys(const struct pk_comp *c, struct pk_rect r)
+{
+	switch (c->rot) {
+	case 1: return (struct pk_rect){ c->pw - r.y - r.h, r.x, r.h, r.w };
+	case 2: return (struct pk_rect){ c->pw - r.x - r.w, c->ph - r.y - r.h, r.w, r.h };
+	case 3: return (struct pk_rect){ r.y, c->ph - r.x - r.w, r.h, r.w };
+	default: return r;
+	}
 }
 
 void pk_comp_finish(struct pk_comp *c)
@@ -54,11 +97,6 @@ static void damage(struct pk_comp *c, struct pk_rect r)
 
 int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h)
 {
-	return pk_surface_alloc_rot(c, id, x, y, w, h, false);
-}
-
-int pk_surface_alloc_rot(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h, bool rot)
-{
 	struct pk_surface *s = &c->surf[id];
 	uint32_t *px = calloc((size_t)w * h, sizeof(uint32_t));
 	if (!px)
@@ -69,10 +107,9 @@ int pk_surface_alloc_rot(struct pk_comp *c, enum pk_surface_id id, int x, int y,
 	if (s->visible)
 		damage(c, s->rect);
 	free(s->fb.px);
-	s->fb = rot ? (struct pk_fb){ px, h, w, h } : (struct pk_fb){ px, w, h, w };
+	s->fb = (struct pk_fb){ px, w, h, w };
 	s->rect = (struct pk_rect){ x, y, w, h };
 	s->visible = false;
-	s->rot = rot;
 	return 0;
 }
 
@@ -87,16 +124,14 @@ void pk_surface_free(struct pk_comp *c, enum pk_surface_id id)
 
 void pk_surface_from_screen(const struct pk_surface *s, int x, int y, int *sx, int *sy)
 {
-	x -= s->rect.x;
-	y -= s->rect.y;
-	*sx = s->rot ? y : x;
-	*sy = s->rot ? s->rect.w - 1 - x : y;
+	*sx = x - s->rect.x;
+	*sy = y - s->rect.y;
 }
 
 void pk_surface_to_screen(const struct pk_surface *s, int sx, int sy, int *x, int *y)
 {
-	*x = s->rect.x + (s->rot ? s->rect.w - 1 - sy : sx);
-	*y = s->rect.y + (s->rot ? sx : sy);
+	*x = s->rect.x + sx;
+	*y = s->rect.y + sy;
 }
 
 struct pk_fb *pk_surface_fb(struct pk_comp *c, enum pk_surface_id id)
@@ -110,8 +145,6 @@ void pk_surface_damage(struct pk_comp *c, enum pk_surface_id id, struct pk_rect 
 	if (!s->visible)
 		return;
 	r = pk_rect_intersect(r, (struct pk_rect){ 0, 0, s->fb.w, s->fb.h });
-	if (s->rot)
-		r = (struct pk_rect){ s->rect.w - r.y - r.h, r.x, r.h, r.w };
 	r.x += s->rect.x;
 	r.y += s->rect.y;
 	damage(c, r);
@@ -136,6 +169,7 @@ bool pk_comp_has_damage(const struct pk_comp *c)
 	return c->cur.n > 0;
 }
 
+/* r i skärmens koordinater, målad på panelen. */
 static void paint_rect(const struct pk_comp *c, struct pk_fb *dst, struct pk_rect r)
 {
 	/* Bakifrån: hitta den lägsta ytan som täcker allt, så slipper vi rensa under den. */
@@ -149,7 +183,7 @@ static void paint_rect(const struct pk_comp *c, struct pk_fb *dst, struct pk_rec
 	}
 	const struct pk_surface *f = &c->surf[first];
 	if (!(f->visible && pk_rect_contains(f->rect, r)))
-		pk_fb_fill(dst, r, c->clear);
+		pk_fb_fill(dst, pk_comp_rect_to_phys(c, r), c->clear);
 	for (int i = first; i < PK_SURF_COUNT; i++) {
 		const struct pk_surface *s = &c->surf[i];
 		if (!s->visible)
@@ -157,11 +191,8 @@ static void paint_rect(const struct pk_comp *c, struct pk_fb *dst, struct pk_rec
 		struct pk_rect o = pk_rect_intersect(r, s->rect);
 		if (pk_rect_empty(o))
 			continue;
-		int lx = o.x - s->rect.x, ly = o.y - s->rect.y;
-		if (s->rot)
-			pk_fb_blit_rot(dst, o.x, o.y, &s->fb, (struct pk_rect){ ly, s->rect.w - lx - o.w, o.h, o.w });
-		else
-			pk_fb_blit(dst, o.x, o.y, &s->fb, (struct pk_rect){ lx, ly, o.w, o.h });
+		struct pk_rect p = pk_comp_rect_to_phys(c, o);
+		pk_fb_blit_turn(dst, p.x, p.y, &s->fb, (struct pk_rect){ o.x - s->rect.x, o.y - s->rect.y, o.w, o.h }, c->rot);
 	}
 }
 
