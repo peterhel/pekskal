@@ -148,12 +148,12 @@ static int rot_for(const struct pk_app *a, const struct pk_app_entry *e)
 	return d;
 }
 
-/* Appytan för e: hela skärmen för en liggande app (raden finns via Windows-knappen), annars från
- * överkanten ned till tangentbordet. */
+/* Appytan för e: hela skärmen för en liggande app (raden finns via Windows-knappen) och för en
+ * stående med tangentbordet dolt (Tgb), annars från överkanten ned till tangentbordet. */
 static struct pk_rect app_area(const struct pk_app *a, const struct pk_app_entry *e)
 {
 	const struct pk_comp *c = a->ui->comp;
-	return e->landscape ? (struct pk_rect){ 0, 0, c->w, c->h } : pk_ui_app_area(a->ui);
+	return e->landscape || e->kbd_hidden ? (struct pk_rect){ 0, 0, c->w, c->h } : pk_ui_app_area(a->ui);
 }
 
 /* Laddaren för e: som appytan för en liggande app, annars under textraden till skärmens kant. */
@@ -231,9 +231,9 @@ void pk_app_show(struct pk_app *a, int i)
 	pk_wl_show(a->wl, e ? e->client : NULL);
 	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, e != NULL);
 	/* Tangentbordet under en app, utom en liggande: där täcker appytan hela skärmen och
-	 * tangentbordet kommer bara fram med Tgb i raden. På hemmet skriver det bara i textraden, så
-	 * där får dashboarden ytan. */
-	pk_surface_set_visible(a->ui->comp, PK_SURF_KBD, e && !e->landscape);
+	 * tangentbordet kommer bara fram med Tgb i raden. En stående app har det om det inte dolts
+	 * med Tgb. På hemmet skriver det bara i textraden, så där får dashboarden ytan. */
+	pk_surface_set_visible(a->ui->comp, PK_SURF_KBD, e && !e->landscape && !e->kbd_hidden);
 	pk_home_set_app_shown(&a->ui->home, e ? e->name : NULL);
 	if (e && !e->unknown)
 		touch_recent(a, e);
@@ -522,6 +522,7 @@ static void launch(struct pk_app_entry *e, bool show)
 		return;
 	}
 	e->client = c;
+	e->kbd_hidden = e->no_kbd;
 	pk_wl_set_mouse(a->wl, c, e->mouse);
 	if (e->audio && a->audio_sock)
 		pk_app_release_audio(a->audio_sock);
@@ -639,6 +640,7 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 			return;
 		}
 		e->used = e->unknown = e->foreign = true;
+		e->kbd_hidden = false;
 		snprintf(e->name, sizeof(e->name), "%s", PK_APP_UNKNOWN_NAME);
 		e->color = UNKNOWN_COLOR;
 		e->client = c;
@@ -695,6 +697,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->background = d->background;
 	e->awake = d->awake;
 	e->wake = d->wake;
+	e->no_kbd = d->no_kbd;
 	if (e->client)
 		pk_wl_set_mouse(a->wl, e->client, e->mouse);
 	if (same)
@@ -904,13 +907,21 @@ uint64_t pk_app_deadline(const struct pk_app *a)
 }
 
 /* Tgb i raden: i en liggande app tangentbordet på eller av, över appytans nederkant (appytan står
- * kvar). En stående app har det alltid under sig. pk_app_show gömmer det igen. */
+ * kvar; pk_app_show gömmer det igen). I en stående app döljs eller visas det under appen, och appytan
+ * får ny storlek och configure; läget hör till appen och står kvar när den visas igen. */
 static void toggle_kbd(struct pk_app *a)
 {
-	if (a->cur < 0 || !a->e[a->cur].landscape)
+	if (a->cur < 0)
 		return;
+	struct pk_app_entry *e = &a->e[a->cur];
 	struct pk_comp *c = a->ui->comp;
-	pk_surface_set_visible(c, PK_SURF_KBD, !c->surf[PK_SURF_KBD].visible);
+	if (e->landscape) {
+		pk_surface_set_visible(c, PK_SURF_KBD, !c->surf[PK_SURF_KBD].visible);
+		return;
+	}
+	e->kbd_hidden = !e->kbd_hidden;
+	pk_surface_set_visible(c, PK_SURF_KBD, !e->kbd_hidden);
+	apply_view(a);
 }
 
 /* Raden över appen: Hem och × som textraden, Esc och Meny som tangenter till appen, Tgb

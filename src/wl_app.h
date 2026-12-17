@@ -27,7 +27,10 @@
  *   processgruppen efter close_ms om klienten inte gått, SIGKILL efter ytterligare term_ms;
  * - tangenttryck och pek går bara till den visade appen, annars till hemmets textrad;
  * - tangentbordet syns bara medan en app (inte en liggande) visas; hemmet visas utan det, och
- *   dashboarden går ned till skärmens kant (pk_home_set_bottom);
+ *   dashboarden går ned till skärmens kant (pk_home_set_bottom). Tgb i raden döljer eller visar det
+ *   under en stående app: dold får appytan hela höjden ned till skärmens nederkant (ny yta och
+ *   configure), visad samma yta som förut. Läget hör till appen och står kvar när man byter app och
+ *   går tillbaka; en start börjar visat, eller dolt med '|utantgb';
  * - tryck som går till klienten loggas: input → klientens nästa commit → flip;
  * - rutan för en app som kör har en liten markering;
  * - skärmen följer plattan (pk_app_set_device_rot): hemmet, appar, raden, laddaren och
@@ -95,6 +98,8 @@ struct pk_app_entry {
 	bool background;          /* '|bakgrund' i applistan: fryses inte när skärmen släcks */
 	bool awake;               /* '|vaken' i applistan: ingen suspend medan den kör */
 	bool wake;                /* '|väck' i applistan: får visa sig utan giltig token (wake.h) */
+	bool no_kbd;              /* '|utantgb' i applistan: startar med tangentbordet dolt */
+	bool kbd_hidden;          /* stående: tangentbordet dolt med Tgb, appytan går till nederkanten */
 	char push[PK_APP_PUSH_MAX]; /* '|push=APPID' i applistan, "" = ingen */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */
