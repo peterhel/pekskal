@@ -191,7 +191,7 @@ struct fake_elem {
 };
 
 struct fake_card {
-	struct fake_elem e[8];
+	struct fake_elem e[12];
 	int n;
 	int ev;      /* skalets andra ände: händelser skrivs hit */
 	int writes;  /* ELEM_WRITE */
@@ -200,15 +200,15 @@ struct fake_card {
 
 static const unsigned sof_tlv[] = { SNDRV_CTL_TLVT_DB_SCALE, 8, (unsigned)-9000, 50 | SNDRV_CTL_TLVD_DB_SCALE_MUTE };
 
-/* Som plattan under SST: kortets Master är DSP:ns förstärkning, switcharna kodekens. */
+/* Som plattan under SST utan softvol: kortets Master är DSP:ns förstärkning, switcharna kodekens. */
 static void fake_init_sst(struct fake_card *f, bool tlv)
 {
 	memset(f, 0, sizeof(*f));
 	f->e[f->n++] = (struct fake_elem){ "codec_in0 Gain 0 Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, -1440, 360, NULL, 0, { 0 } };
-	f->e[f->n++] = (struct fake_elem){ "HP Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	f->e[f->n++] = (struct fake_elem){ "HP Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
 	f->e[f->n++] = (struct fake_elem){ PK_MIXER_SST_GAIN, SNDRV_CTL_ELEM_TYPE_INTEGER, 2, -1440, 360,
 					   tlv ? sst_tlv : NULL, tlv ? sizeof(sst_tlv) : 0, { -200, -200 } };
-	f->e[f->n++] = (struct fake_elem){ "Speaker Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	f->e[f->n++] = (struct fake_elem){ "Speaker Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
 	f->e[f->n++] = (struct fake_elem){ "Speaker Playback Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 1, 0, 1, NULL, 0, { 1 } };
 	f->e[f->n++] = (struct fake_elem){ "Speaker Channel Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 2, 0, 1, NULL, 0, { 1, 1 } };
 	f->e[f->n++] = (struct fake_elem){ "HP Playback Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 1, 0, 1, NULL, 0, { 0 } };
@@ -405,16 +405,31 @@ static void test_mixer(void)
 	fake_finish(&f, &mx);
 }
 
-/* Listan: '… Master Playback Volume', SST:s förstärkning, Speaker, HP; --master vinner. */
+/* Som när en klient öppnat default första gången: softvol lägger till sin Master. */
+static void fake_add(struct fake_card *f, struct fake_elem e)
+{
+	f->e[f->n++] = e;
+	if (!f->subscribed)
+		return;
+	struct snd_ctl_event ev = { .type = SNDRV_CTL_EVENT_ELEM };
+	ev.data.elem.mask = SNDRV_CTL_EVENT_MASK_ADD;
+	ev.data.elem.id.numid = f->n;
+	CHECK_EQ(write(f->ev, &ev, sizeof(ev)), (long long)sizeof(ev));
+}
+
+static const unsigned softvol_tlv[] = { SNDRV_CTL_TLVT_DB_MINMAX, 8, (unsigned)-5100, 0 };
+
+/* Listan: '… Master Playback Volume', Speaker, HP, SST:s förstärkning; --master vinner. */
 static void test_mixer_master_list(void)
 {
 	struct fake_card f;
 	struct pk_mixer mx;
 	FILE *log = fopen("/dev/null", "w");
-	/* SST med TLV: förstärkningen, inte inspelningens med samma slut, inte kodekens. */
+	/* SST utan softvol: förstärkningen, inte inspelningens med samma slut, inte kodekens. */
 	fake_init_sst(&f, true);
 	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
 	CHECK_EQ(mx.master.numid, 3);
+	CHECK_EQ(mx.rank, 4);
 	CHECK_EQ(mx.master.db, PK_DB_SCALE);
 	CHECK_EQ(mx.master.db_min, -14400);
 	CHECK_EQ(mx.raw, -200);
@@ -425,7 +440,30 @@ static void test_mixer_master_list(void)
 	CHECK_EQ(f.e[2].val[1], 0);
 	CHECK_EQ(pk_mixer_set_master(&mx, pk_mixer_from_pct(&mx.master, 0)), 0);
 	CHECK_EQ(f.e[2].val[0], -1440);
+	CHECK(!pk_mixer_dispatch(&mx)); /* egna skrivningar */
+
+	/* softvol läggs till: den blir Master, med sin dB-skala, och dispatch säger att den bytts. */
+	fake_add(&f, (struct fake_elem){ "Master Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 255, softvol_tlv,
+					 sizeof(softvol_tlv), { 200, 200 } });
+	CHECK(pk_mixer_dispatch(&mx));
+	CHECK_EQ(mx.master.numid, 9);
+	CHECK_EQ(mx.rank, 1);
+	CHECK_EQ(mx.master.db, PK_DB_MINMAX);
+	CHECK_EQ(mx.master.max, 255);
+	CHECK_EQ(mx.raw, 200);
+	CHECK_EQ(pk_mixer_from_pct(&mx.master, 100), 255);
+	/* Den följs nu, inte förstärkningen. */
+	fake_set(&f, "Master Playback Volume", 100);
+	CHECK(pk_mixer_dispatch(&mx));
+	CHECK_EQ(mx.raw, 100);
+	fake_set(&f, PK_MIXER_SST_GAIN, -500);
+	CHECK(!pk_mixer_dispatch(&mx));
+	/* Ett sämre element som läggs till byter inget. */
+	fake_add(&f, (struct fake_elem){ "Speaker Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } });
+	CHECK(!pk_mixer_dispatch(&mx));
+	CHECK_EQ(mx.master.numid, 9);
 	fake_finish(&f, &mx);
+
 	/* Utan TLV: samma dB-skala antas. */
 	fake_init_sst(&f, false);
 	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
@@ -434,27 +472,38 @@ static void test_mixer_master_list(void)
 	CHECK_EQ(mx.master.db_step, 10);
 	CHECK_EQ(pk_mixer_from_pct(&mx.master, 100), 0);
 	fake_finish(&f, &mx);
-	/* --master vinner; finns den inte gäller listan. */
+	/* Kodekens volymer före förstärkningen: Speaker, sedan HP. */
 	fake_init_sst(&f, true);
-	CHECK_EQ(fake_attach_master(&f, &mx, "HP Playback Volume", false, log), 0);
-	CHECK_EQ(mx.master.numid, 2);
-	CHECK_EQ(mx.master.max, 39);
+	f.e[0] = (struct fake_elem){ "HP Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 1);
+	CHECK_EQ(mx.rank, 3);
+	fake_finish(&f, &mx);
+	fake_init_sst(&f, true);
+	f.e[0] = (struct fake_elem){ "HP Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	f.e[f.n++] = (struct fake_elem){ "Speaker Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 9);
+	CHECK_EQ(mx.rank, 2);
+	fake_finish(&f, &mx);
+	/* --master vinner, och byts inte mot softvol; finns den inte gäller listan. */
+	fake_init_sst(&f, true);
+	CHECK_EQ(fake_attach_master(&f, &mx, PK_MIXER_SST_GAIN, false, log), 0);
+	CHECK_EQ(mx.master.numid, 3);
+	CHECK_EQ(mx.rank, 0);
+	fake_add(&f, (struct fake_elem){ "Master Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 255, softvol_tlv,
+					 sizeof(softvol_tlv), { 200, 200 } });
+	CHECK(!pk_mixer_dispatch(&mx));
+	CHECK_EQ(mx.master.numid, 3);
 	fake_finish(&f, &mx);
 	fake_init_sst(&f, true);
 	CHECK_EQ(fake_attach_master(&f, &mx, "Finns inte", false, log), 0);
 	CHECK_EQ(mx.master.numid, 3);
 	fake_finish(&f, &mx);
-	/* Ingen förstärkning: kodekens Speaker före HP. */
+	/* Ingen alls: fel. */
 	fake_init_sst(&f, true);
 	f.e[2].name = "codec_out1 Gain 0 Volume";
-	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
-	CHECK_EQ(mx.master.numid, 4);
-	fake_finish(&f, &mx);
-	fake_init_sst(&f, true);
-	f.e[2].name = "codec_out1 Gain 0 Volume";
-	f.e[3].name = "Speaker Volume";
-	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
-	CHECK_EQ(mx.master.numid, 2);
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), -1);
 	fake_finish(&f, &mx);
 	/* SOF med en förstärkning också: Master Playback Volume först, var den än står. */
 	fake_init(&f);
@@ -463,6 +512,25 @@ static void test_mixer_master_list(void)
 	CHECK_EQ(mx.master.numid, 2);
 	fake_finish(&f, &mx);
 	fclose(log);
+}
+
+/* Switcharna finns bara i UCM på SST: att de saknas loggas bara med --verbose. */
+static void test_mixer_missing_switch_log(void)
+{
+	for (int verbose = 0; verbose < 2; verbose++) {
+		char *buf = NULL;
+		size_t len = 0;
+		FILE *log = open_memstream(&buf, &len);
+		struct fake_card f;
+		struct pk_mixer mx;
+		fake_init(&f);
+		f.n = 2;
+		CHECK_EQ(fake_attach_master(&f, &mx, NULL, verbose, log), 0);
+		fclose(log);
+		CHECK((strstr(buf, "saknar 'Speaker Playback Switch'") != NULL) == (verbose != 0));
+		free(buf);
+		fake_finish(&f, &mx);
+	}
 }
 
 /* Kortet: 'rt5640' exakt före 'bytcrrt5640' (SST:s namn innan udev-regeln döpt om det). */
@@ -1900,6 +1968,7 @@ int main(void)
 	test_mixer();
 	test_mixer_master_list();
 	test_mixer_pick();
+	test_mixer_missing_switch_log();
 	test_mixer_linear_log();
 	test_volkeys();
 	test_volbar();

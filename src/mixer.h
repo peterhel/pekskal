@@ -4,8 +4,10 @@
  * hörlurar. ioctl går via en funktionspekare, så att testerna kan köra mot ett falskt kort; fd:n
  * läses bara med read() (händelser), och det går lika bra med en socketpair.
  *
- * Master är det första som finns av: --master NAMN, '… Master Playback Volume' (SOF), 'codec_out0
- * Gain 0 Volume' (SST), kodekens 'Speaker Playback Volume' och 'HP Playback Volume'.
+ * Master är det första som finns av: --master NAMN, '… Master Playback Volume' (SOF:s, eller
+ * softvol i asound.conf), kodekens 'Speaker Playback Volume' och 'HP Playback Volume', SST:s
+ * 'codec_out0 Gain 0 Volume'. Läggs ett element till senare (softvol skapas när en klient öppnar
+ * default första gången) och det är en bättre Master byts den.
  *
  * Volym i procent: har Master en dB-skala (TLV) mappas procenten över fönstret −60..0 dB (det av
  * det som elementet har) som i alsamixer, linjärt i dB om fönstret är högst 24 dB, annars kubiskt i
@@ -48,6 +50,8 @@ struct pk_mixer {
 	void *ctx;
 	struct pk_mixer_elem master, sw[PK_MIX_SW_COUNT];
 	long raw; /* Masters senast lästa eller skrivna värde (kanal 0) */
+	const char *want; /* --master, NULL = bara listan */
+	int rank;         /* Masters plats: 0 = --master, 1 = '… Master Playback Volume', … */
 	FILE *log;
 	bool verbose; /* logga element och varför dB-skalan saknas */
 };
@@ -83,7 +87,8 @@ void pk_mixer_close(struct pk_mixer *mx);
 int pk_mixer_set_master(struct pk_mixer *mx, long raw);
 /* Sätt en switch (alla kanaler); finns den inte händer inget. */
 int pk_mixer_set_switch(struct pk_mixer *mx, enum pk_mixer_sw sw, bool on);
-/* Läs händelserna på fd:n. true om Master ändrats sedan sist (mx->raw är det nya värdet). */
+/* Läs händelserna på fd:n. true om Master ändrats sedan sist (mx->raw är det nya värdet), eller
+ * bytts mot en bättre som lagts till. */
 bool pk_mixer_dispatch(struct pk_mixer *mx);
 
 #endif

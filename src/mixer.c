@@ -242,22 +242,19 @@ static int master_rank(const char *name, const char *want)
 		return 0;
 	if (ends_with(name, PK_MIXER_MASTER))
 		return 1;
-	static const char *const rest[] = { PK_MIXER_SST_GAIN, "Speaker Playback Volume", "HP Playback Volume" };
+	static const char *const rest[] = { "Speaker Playback Volume", "HP Playback Volume", PK_MIXER_SST_GAIN };
 	for (int i = 0; i < 3; i++)
 		if (!strcmp(name, rest[i]))
 			return 2 + i;
 	return -1;
 }
 
-int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, const char *master, bool verbose,
-		    FILE *log)
+/*
+ * Läs elementlistan: den bästa Master (numid, namn och rang, -1 = ingen) och, med sw, switcharna.
+ * names: logga alla elementnamn. -1 vid fel.
+ */
+static int scan(struct pk_mixer *mx, bool names, bool sw, unsigned *numid, char *mname, int *rank)
 {
-	memset(mx, 0, sizeof(*mx));
-	mx->fd = fd;
-	mx->ioctl = fn;
-	mx->ctx = ctx;
-	mx->log = log;
-	mx->verbose = verbose;
 	struct snd_ctl_elem_list list;
 	memset(&list, 0, sizeof(list));
 	if (xioctl(mx, SNDRV_CTL_IOCTL_ELEM_LIST, &list))
@@ -271,60 +268,94 @@ int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, c
 		free(ids);
 		return -1;
 	}
-	char mname[SNDRV_CTL_ELEM_ID_NAME_MAXLEN + 1] = "";
-	int mrank = -1;
+	*numid = 0;
+	*rank = -1;
 	for (unsigned i = 0; i < list.used; i++) {
 		char name[SNDRV_CTL_ELEM_ID_NAME_MAXLEN + 1];
 		snprintf(name, sizeof(name), "%.*s", SNDRV_CTL_ELEM_ID_NAME_MAXLEN, (const char *)ids[i].name);
-		if (verbose && log)
-			fprintf(log, "pekskal: mixer %u '%s'\n", ids[i].numid, name);
+		if (names && mx->log)
+			fprintf(mx->log, "pekskal: mixer %u '%s'\n", ids[i].numid, name);
 		if (ids[i].iface != SNDRV_CTL_ELEM_IFACE_MIXER)
 			continue;
-		int r = master_rank(name, master);
-		if (r >= 0 && (mrank < 0 || r < mrank)) {
-			mrank = r;
-			mx->master.numid = ids[i].numid;
-			snprintf(mname, sizeof(mname), "%s", name);
+		int r = master_rank(name, mx->want);
+		if (r >= 0 && (*rank < 0 || r < *rank)) {
+			*rank = r;
+			*numid = ids[i].numid;
+			snprintf(mname, SNDRV_CTL_ELEM_ID_NAME_MAXLEN + 1, "%s", name);
 		}
-		for (int s = 0; s < PK_MIX_SW_COUNT; s++)
+		for (int s = 0; sw && s < PK_MIX_SW_COUNT; s++)
 			if (!mx->sw[s].numid && !strcmp(name, sw_names[s]))
 				mx->sw[s].numid = ids[i].numid;
 	}
 	free(ids);
-	if (master && mrank != 0 && log)
-		fprintf(log, "pekskal: mixern saknar --master '%s', letar i listan\n", master);
-	if (!mx->master.numid || info_elem(mx, &mx->master, true) || read_elem(mx, &mx->master, &mx->raw)) {
-		if (log)
-			fprintf(log, "pekskal: mixern saknar en läsbar Master ('… %s', '%s', 'Speaker Playback Volume' "
-				     "eller 'HP Playback Volume')\n", PK_MIXER_MASTER, PK_MIXER_SST_GAIN);
+	return 0;
+}
+
+/* Gör elementet numid (namnet name, rangen rank) till Master och läs det. -1 om det inte går. */
+static int use_master(struct pk_mixer *mx, unsigned numid, const char *name, int rank)
+{
+	struct pk_mixer_elem *m = &mx->master;
+	memset(m, 0, sizeof(*m));
+	m->numid = numid;
+	if (!numid || info_elem(mx, m, true) || read_elem(mx, m, &mx->raw)) {
+		m->numid = 0;
 		return -1;
 	}
+	mx->rank = rank;
 	/* SST:s förstärkning är −144..+36 dB i steg om 0,1 dB; utan TLV antas det. */
-	struct pk_mixer_elem *m = &mx->master;
-	if (m->db == PK_DB_NONE && !strcmp(mname, PK_MIXER_SST_GAIN) && m->min == -1440 && m->max == 360) {
+	if (m->db == PK_DB_NONE && !strcmp(name, PK_MIXER_SST_GAIN) && m->min == -1440 && m->max == 360) {
 		m->db = PK_DB_SCALE;
 		m->db_min = -14400;
 		m->db_step = 10;
-		if (log)
-			fprintf(log, "pekskal: Master: '%s' utan dB-skala, antar -144..+36 dB\n", mname);
+		if (mx->log)
+			fprintf(mx->log, "pekskal: Master: '%s' utan dB-skala, antar -144..+36 dB\n", name);
 	}
+	if (mx->log) {
+		fprintf(mx->log, "pekskal: Master '%s' %ld..%ld", name, m->min, m->max);
+		int lo, hi;
+		if (db_range(m, &lo, &hi))
+			fprintf(mx->log, " (procenten över %.2f..%.2f dB, 100 %% = %ld)", lo / 100.0, hi / 100.0,
+				pk_mixer_top(m));
+		fprintf(mx->log, ", nu %ld = %d %%\n", mx->raw, pk_mixer_to_pct(m, mx->raw));
+	}
+	return 0;
+}
+
+int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, const char *master, bool verbose,
+		    FILE *log)
+{
+	memset(mx, 0, sizeof(*mx));
+	mx->fd = fd;
+	mx->ioctl = fn;
+	mx->ctx = ctx;
+	mx->log = log;
+	mx->verbose = verbose;
+	mx->want = master;
+	mx->rank = -1;
+	char mname[SNDRV_CTL_ELEM_ID_NAME_MAXLEN + 1] = "";
+	unsigned numid;
+	int rank;
+	if (scan(mx, verbose, true, &numid, mname, &rank))
+		return -1;
+	if (master && rank != 0 && log)
+		fprintf(log, "pekskal: mixern saknar --master '%s', letar i listan\n", master);
+	if (use_master(mx, numid, mname, rank)) {
+		if (log)
+			fprintf(log, "pekskal: mixern saknar en läsbar Master ('… %s', 'Speaker Playback Volume', "
+				     "'HP Playback Volume' eller '%s')\n", PK_MIXER_MASTER, PK_MIXER_SST_GAIN);
+		return -1;
+	}
+	/* Kodekens switchar finns bara i UCM på en del kort: att de saknas är inget fel. */
 	for (int s = 0; s < PK_MIX_SW_COUNT; s++) {
 		if (mx->sw[s].numid && info_elem(mx, &mx->sw[s], false))
 			mx->sw[s].numid = 0;
-		if (!mx->sw[s].numid && log)
+		if (!mx->sw[s].numid && verbose && log)
 			fprintf(log, "pekskal: mixern saknar '%s'\n", sw_names[s]);
 	}
 	int on = 1;
 	if (xioctl(mx, SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, &on) && log)
 		fprintf(log, "pekskal: mixerns händelser: %s (listen följer inte andras ändringar)\n",
 			strerror(errno));
-	if (log) {
-		fprintf(log, "pekskal: Master '%s' %ld..%ld", mname, m->min, m->max);
-		int lo, hi;
-		if (db_range(m, &lo, &hi))
-			fprintf(log, " (procenten över %.2f..%.2f dB, 100 %% = %ld)", lo / 100.0, hi / 100.0, pk_mixer_top(m));
-		fprintf(log, ", nu %ld = %d %%\n", mx->raw, pk_mixer_to_pct(m, mx->raw));
-	}
 	return 0;
 }
 
@@ -437,18 +468,46 @@ int pk_mixer_set_switch(struct pk_mixer *mx, enum pk_mixer_sw sw, bool on)
 	return 0;
 }
 
+/* Ett element har lagts till (softvol skapar 'Master Playback Volume' först när en klient öppnar
+ * default, eller vid alsactl restore): är det en bättre Master byts den. true om den bytts. */
+static bool upgrade(struct pk_mixer *mx)
+{
+	char mname[SNDRV_CTL_ELEM_ID_NAME_MAXLEN + 1] = "";
+	unsigned numid;
+	int rank;
+	if (mx->rank >= 0 && mx->rank <= 1)
+		return false;
+	if (scan(mx, false, false, &numid, mname, &rank) || rank < 0 || (mx->rank >= 0 && rank >= mx->rank))
+		return false;
+	struct pk_mixer_elem old = mx->master;
+	long raw = mx->raw;
+	int old_rank = mx->rank;
+	if (use_master(mx, numid, mname, rank)) {
+		mx->master = old;
+		mx->raw = raw;
+		mx->rank = old_rank;
+		return false;
+	}
+	return true;
+}
+
 bool pk_mixer_dispatch(struct pk_mixer *mx)
 {
-	bool master = false;
+	bool master = false, added = false;
 	struct snd_ctl_event ev[8];
 	ssize_t n;
 	while ((n = read(mx->fd, ev, sizeof(ev))) > 0) {
-		for (size_t i = 0; i < (size_t)n / sizeof(ev[0]); i++)
-			if (ev[i].type == SNDRV_CTL_EVENT_ELEM && ev[i].data.elem.mask != SNDRV_CTL_EVENT_MASK_REMOVE &&
-			    (ev[i].data.elem.mask & SNDRV_CTL_EVENT_MASK_VALUE) &&
+		for (size_t i = 0; i < (size_t)n / sizeof(ev[0]); i++) {
+			if (ev[i].type != SNDRV_CTL_EVENT_ELEM || ev[i].data.elem.mask == SNDRV_CTL_EVENT_MASK_REMOVE)
+				continue;
+			added |= (ev[i].data.elem.mask & SNDRV_CTL_EVENT_MASK_ADD) != 0;
+			if ((ev[i].data.elem.mask & SNDRV_CTL_EVENT_MASK_VALUE) &&
 			    ev[i].data.elem.id.numid == mx->master.numid)
 				master = true;
+		}
 	}
+	if (added && upgrade(mx))
+		return true;
 	long raw;
 	if (!master || read_elem(mx, &mx->master, &raw) || raw == mx->raw)
 		return false;

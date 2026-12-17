@@ -111,15 +111,18 @@ skalet mappar bufferten och kopierar det skadade till appens bild, som för wl_s
 
 Volym: skalet läser mixern direkt (`/dev/snd/controlC<N>` för kortet `--card-id`, utan
 libasound) och styr en Master, gemensam för högtalare och hörlurar: `--master ELEMENT`, annars det
-första som finns av `… Master Playback Volume` (SOF), `codec_out0 Gain 0 Volume` (SST) och
-kodekens `Speaker Playback Volume` eller `HP Playback Volume`. Volymen är i procent i dB-skala
+första som finns av `… Master Playback Volume` (SOF:s, eller softvol i `/etc/asound.conf`),
+kodekens `Speaker Playback Volume` och `HP Playback Volume`, och sist SST:s `codec_out0 Gain 0
+Volume`. softvol:s kontroll finns först efter `alsactl restore` eller när en klient öppnat
+`default`; läggs en bättre Master till medan skalet kör byter skalet till den. Volymen är i procent i dB-skala
 över −60..0 dB: 0 % är tyst (elementets min) och 100 % är 0 dB, aldrig förstärkning över det
 (SST:s förstärkning går till +36 dB och distorderar). Volymknapparna (första `/dev/input/event*` med `KEY_VOLUMEUP`, eller `--keys DEV`)
 stegar 6 %, upprepar efter 400 ms och sedan var 120 ms; båda samtidigt eller ned till 0 = tyst.
 Vid ändring syns en volymlist under textraden i 1,5 s, där tryck och drag ändrar volymen; på
 hemmet visar högtalarfältet till höger i textraden nivån och visar listen vid tryck. Hörlurar in
 (`SW_HEADPHONE_INSERT`, eller `--jack DEV`): högtalaren av och hörlurarna på, ut: tvärtom.
-Nivån sparas inte av skalet. `--verbose` loggar kortens och mixerns elementnamn.
+Nivån sparas inte av skalet. `--verbose` loggar kortens och mixerns elementnamn, och switchar som
+saknas (på SST finns de bara i UCM).
 
 Strömknappen (första `/dev/input/event*` med `KEY_POWER` som inte är pekskärmen eller
 volymknapparna, eller `--power DEV`; `--power ""` = rör den inte) tas ifrån logind med
