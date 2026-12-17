@@ -93,6 +93,7 @@ struct pk_app_entry {
 	bool audio;               /* '|ljud' i applistan */
 	bool mouse;               /* '|mus' i applistan */
 	bool background;          /* '|bakgrund' i applistan: fryses inte när skärmen släcks */
+	bool wake;                /* '|väck' i applistan: får visa sig utan giltig token (wake.h) */
 	char push[PK_APP_PUSH_MAX]; /* '|push=APPID' i applistan, "" = ingen */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */
