@@ -17,7 +17,10 @@
  *
  * Medan en app visas är textraden '< Hem' till vänster (on_app(PK_HOME_HOME)), appens namn i
  * mitten och '×' till höger (on_app(PK_HOME_CLOSE)). Annars har textraden längst till höger ett
- * volymfält (högtalare och procent) när det finns en mixer; tryck på det anropar on_volume.
+ * volymfält (högtalare och procent) när det finns en mixer; tryck på det anropar on_volume. Till
+ * vänster om det (längst till höger utan mixer) ett batterifält när det finns ett batteri: ikonen
+ * fylld efter nivån, en blixt medan laddaren sitter i, och procenten ('~80 %' när den är
+ * uppskattad); rött när batteriet är lågt. Trycket på batterifältet går vidare som vanligt.
  */
 #ifndef PK_UI_HOME_H
 #define PK_UI_HOME_H
@@ -52,6 +55,7 @@
 #define PK_HOME_MARGIN_MM 3.0
 #define PK_HOME_CLOSE_MM 12.0 /* ×-zonens bredd i textraden */
 #define PK_HOME_VOL_MM 24.0   /* volymfältets bredd i textraden */
+#define PK_HOME_BAT_MM 26.0   /* batterifältets bredd i textraden */
 #define PK_HOME_TILE_COLOR 0xf0c040 /* rutans färg när appen inte anger någon */
 
 /* on_app utan ruta: textradens Hem- och ×-zoner medan en app visas. */
@@ -99,6 +103,7 @@ struct pk_home {
 	struct pk_rect line;  /* textraden */
 	struct pk_rect close; /* ×-zonen längst till höger i textraden */
 	struct pk_rect vol;   /* volymfältet längst till höger i textraden */
+	struct pk_rect bat;   /* batterifältet, till vänster om volymfältet (eller längst till höger) */
 	struct pk_rect view;  /* dashboarden: under textraden, till bottom */
 	struct pk_home_tile tile[PK_HOME_TILES_MAX];
 	int ntiles; /* PK_HOME_TILES_MAX, eller 0 om inte ens en rad ryms med tangentbordet */
@@ -127,6 +132,8 @@ struct pk_home {
 	bool vol_muted;
 	void (*on_volume)(void *data);
 	void *vol_data;
+	int bat_pct; /* -1 = inget batterifält */
+	bool bat_est, bat_charging, bat_low;
 };
 
 /* Skapa bakgrundsytan över hela skärmen, med vyn ned till tangentbordet; rita och visa. -1 vid fel. */
@@ -159,6 +166,8 @@ int pk_home_scroll_max(const struct pk_home *h);
 /* Volymfältet: nivå i procent och om det är tyst. pct < 0 tar bort fältet. */
 void pk_home_set_volume(struct pk_home *h, int pct, bool muted);
 void pk_home_set_on_volume(struct pk_home *h, void (*cb)(void *data), void *data);
+/* Batterifältet: nivå i procent (pct < 0 tar bort fältet), uppskattad ('~'), laddaren i, lågt (rött). */
+void pk_home_set_battery(struct pk_home *h, int pct, bool est, bool charging, bool low);
 /* En app visas (name): textraden blir '< Hem   name   ×'. NULL: texten igen. */
 void pk_home_set_app_shown(struct pk_home *h, const char *name);
 /* Skriv i textraden: tecken läggs till, "\b" raderar ett tecken, "\n" tömmer raden.
