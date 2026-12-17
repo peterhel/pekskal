@@ -72,6 +72,43 @@ void pk_fb_blit_rot(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, 
 	}
 }
 
+/* Som pk_fb_blit_rot men moturs: källans (sx, sy) → dst (dx + sy - sr.y, dy + sr.x + sr.w - 1 - sx). */
+static void blit_ccw(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, struct pk_rect sr)
+{
+	for (int ty = 0; ty < sr.w; ty += ROT_TILE) {
+		for (int tx = 0; tx < sr.h; tx += ROT_TILE) {
+			int ey = imin(ty + ROT_TILE, sr.w), ex = imin(tx + ROT_TILE, sr.h);
+			for (int y = ty; y < ey; y++) {
+				uint32_t *d = pk_fb_at(dst, dx, dy + y);
+				const uint32_t *s = pk_fb_at(src, sr.x + sr.w - 1 - y, sr.y);
+				for (int x = tx; x < ex; x++)
+					d[x] = s[(long)x * src->stride];
+			}
+		}
+	}
+}
+
+/* Upp och ned: källans rader baklänges, nedifrån. */
+static void blit_flip(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, struct pk_rect sr)
+{
+	for (int y = 0; y < sr.h; y++) {
+		uint32_t *d = pk_fb_at(dst, dx, dy + y);
+		const uint32_t *s = pk_fb_at(src, sr.x + sr.w - 1, sr.y + sr.h - 1 - y);
+		for (int x = 0; x < sr.w; x++)
+			d[x] = s[-x];
+	}
+}
+
+void pk_fb_blit_turn(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, struct pk_rect sr, int q)
+{
+	switch (q & 3) {
+	case 0: pk_fb_blit(dst, dx, dy, src, sr); break;
+	case 1: pk_fb_blit_rot(dst, dx, dy, src, sr); break;
+	case 2: blit_flip(dst, dx, dy, src, sr); break;
+	case 3: blit_ccw(dst, dx, dy, src, sr); break;
+	}
+}
+
 int pk_fb_write_ppm(const struct pk_fb *fb, const char *path)
 {
 	FILE *f = fopen(path, "wb");

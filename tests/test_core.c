@@ -188,6 +188,29 @@ static void test_blit_rot(void)
 		}
 	}
 	CHECK_EQ(bad, 0);
+	/* Alla fyra kvartsvarv mot referensen: källans (sx, sy) i dst-rektangeln (bredd rw, höjd rh). */
+	for (int q = 0; q < 4; q++) {
+		static uint32_t tp[SW * SW];
+		struct pk_fb t = { tp, SW, SW, SW };
+		int rw = q & 1 ? sr.h : sr.w, rh = q & 1 ? sr.w : sr.h;
+		pk_fb_fill(&t, (struct pk_rect){ 0, 0, SW, SW }, 0xffffffff);
+		pk_fb_blit_turn(&t, 2, 1, &src, sr, q);
+		bad = 0;
+		for (int sy = sr.y; sy < sr.y + sr.h; sy++) {
+			for (int sx = sr.x; sx < sr.x + sr.w; sx++) {
+				int u = sx - sr.x, v = sy - sr.y;
+				int x = q == 0 ? u : q == 1 ? rw - 1 - v : q == 2 ? rw - 1 - u : v;
+				int y = q == 0 ? v : q == 1 ? u : q == 2 ? rh - 1 - v : rh - 1 - u;
+				bad += *pk_fb_at(&t, 2 + x, 1 + y) != (uint32_t)(sy << 12 | sx);
+			}
+		}
+		int outside = 0;
+		for (int y = 0; y < SW; y++)
+			for (int x = 0; x < SW; x++)
+				outside += (x < 2 || x >= 2 + rw || y < 1 || y >= 1 + rh) && tp[y * SW + x] != 0xffffffff;
+		CHECK_EQ(bad, 0);
+		CHECK_EQ(outside, 0);
+	}
 }
 
 /* Liggande yta: bilden vrids medurs till skärmen, skada och pekpunkt följer med. */
