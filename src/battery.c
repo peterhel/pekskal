@@ -77,10 +77,14 @@ static void find(struct pk_battery *b, const char *root)
 		fprintf(b->log, "pekskal: batteriet %s, %d laddare\n", b->dir, b->ncharger);
 }
 
-/* Medelvärdet av voltage_now över PK_BAT_AVG_US, -1 = inga värden. */
-static long voltage(struct pk_battery *b, uint64_t now_us)
+/* Medelvärdet av voltage_ocv (eller voltage_now om den saknas) över PK_BAT_AVG_US, -1 = inga
+ * värden. *src blir namnet på filen som lästes nu. */
+static long voltage(struct pk_battery *b, uint64_t now_us, const char **src)
 {
-	long uv = read_long(b->dir, "voltage_now");
+	*src = "voltage_ocv";
+	long uv = read_long(b->dir, *src);
+	if (uv <= 0)
+		uv = read_long(b->dir, *src = "voltage_now");
 	if (uv > 0) {
 		if (b->nsample == PK_BAT_SAMPLES)
 			memmove(b->sample, b->sample + 1, sizeof(b->sample[0]) * --b->nsample);
@@ -145,15 +149,27 @@ static void update(struct pk_battery *b, uint64_t now_us)
 		b->cap_since = now_us;
 	}
 
-	long uv = voltage(b, now_us);
-	bool stuck = !strcmp(status, "Discharging") && uv > 0 && now_us - b->cap_since > PK_BAT_STUCK_US;
-	if (stuck) {
-		int raw = pk_battery_ocv_pct(uv);
+	const char *src;
+	long uv = voltage(b, now_us, &src);
+	int raw = uv > 0 ? pk_battery_ocv_pct(uv) : -1;
+	bool stuck = now_us - b->cap_since > PK_BAT_STUCK_US;
+	bool empty = read_long(b->dir, "charge_now") == 0;
+	bool far = raw >= 0 && abs(raw - cap) > PK_BAT_FAR;
+	/* En uppskattning som visas fortsätter tills capacity rör sig (cap_since == now_us). */
+	bool kept = b->est >= 0 && b->cap_since < now_us;
+	if (!strcmp(status, "Discharging") && raw >= 0 && (stuck || empty || far || kept)) {
 		if (b->est < 0 || abs(raw - b->est) >= PK_BAT_HYST) {
-			if (b->est < 0 && b->log)
-				fprintf(b->log, "pekskal: batteriets capacity har stått på %d %% i %llu min under "
-					"urladdning; voltage_now %.3f V ger ~%d %%, som visas\n", cap,
-					(unsigned long long)((now_us - b->cap_since) / 60000000), uv / 1e6, (raw + 2) / 5 * 5);
+			if (b->est < 0 && b->log) {
+				fprintf(b->log, "pekskal: batteriets capacity ");
+				if (stuck)
+					fprintf(b->log, "har stått på %d %% i %llu min under urladdning", cap,
+						(unsigned long long)((now_us - b->cap_since) / 60000000));
+				else if (empty)
+					fprintf(b->log, "%d %% med charge_now 0", cap);
+				else
+					fprintf(b->log, "%d %% skiljer mer än %d från spänningen", cap, PK_BAT_FAR);
+				fprintf(b->log, "; %s %.3f V ger ~%d %%, som visas\n", src, uv / 1e6, (raw + 2) / 5 * 5);
+			}
 			b->est = (raw + 2) / 5 * 5;
 		}
 	} else if (b->est >= 0) {
