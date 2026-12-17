@@ -36,11 +36,11 @@ static struct pk_app_entry *by_pid(struct pk_app *a, pid_t pid)
 	return NULL;
 }
 
-/* Rutans markeringar: kör (process eller klient), startar. */
+/* Rutans markeringar: kör (process eller klient), stängs. */
 static void update_tile(struct pk_app_entry *e)
 {
 	struct pk_app *a = e->a;
-	pk_home_set_tile_state(&a->ui->home, index_of(a, e), e->pid > 0 || e->client, e->launching, e->closing);
+	pk_home_set_tile_state(&a->ui->home, index_of(a, e), e->pid > 0 || e->client, e->closing);
 }
 
 static void clear_entry(struct pk_app_entry *e)

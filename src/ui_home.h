@@ -79,7 +79,6 @@ struct pk_home_tile {
 	uint32_t *icon_big; /* big_w x big_h, samma bild för 'Spelas just nu' */
 	bool used;    /* har en app */
 	bool running; /* appen kör: liten markering i hörnet */
-	bool busy;    /* appen startar: rutan markerad */
 	bool closing; /* appen stängs: rutan grå med × */
 };
 
@@ -154,8 +153,9 @@ void pk_home_cat_title(const char *cat, char *out, size_t size);
  * rutan behåller bokstaven.
  */
 int pk_home_set_tile_icon(struct pk_home *h, int i, const char *icon, FILE *err);
-/* Markeringarna på ruta i: appen kör (och står under 'Spelas just nu'), startar, stängs. */
-void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool busy, bool closing);
+/* Markeringarna på ruta i: appen kör (och står under 'Spelas just nu'), stängs. En app som startar
+ * har ingen egen markering: laddaren (ui_load.h) visar det. */
+void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool closing);
 /* Senast använda: rutornas index, senast först. Rutor som kör eller är tomma visas inte där. */
 void pk_home_set_recent(struct pk_home *h, const int *tiles, int n);
 /* Vyns nederkant i px: tangentbordets överkant, eller skärmens höjd när hemmet visas utan det. */

@@ -190,8 +190,8 @@ static void check_layout(int w_mm, int h_mm)
 		pk_home_set_tile(h, i, name, 0x808080);
 		pk_home_set_tile_cat(h, i, i % 3 ? "verktyg" : "spel");
 	}
-	pk_home_set_tile_state(h, 1, true, false, false);
-	pk_home_set_tile_state(h, 2, true, false, false);
+	pk_home_set_tile_state(h, 1, true, false);
+	pk_home_set_tile_state(h, 2, true, false);
 	const int recent[] = { 5, 6, 2, 0 };
 	pk_home_set_recent(h, recent, 4);
 	CHECK_EQ(h->nheads, 4);
@@ -481,17 +481,17 @@ static void test_typing(void)
 	int mx = t1.x + t1.w - pk_mm_to_px_x(&r.m, 2.5), my = t1.y + pk_mm_to_px_y(&r.m, 2.5);
 	uint32_t before = *pk_fb_at(pk_display_front(r.d), mx, my);
 	CHECK_EQ(before, 0x3366cc);
-	pk_home_set_tile_state(&r.ui.home, 1, true, false, false);
+	pk_home_set_tile_state(&r.ui.home, 1, true, false);
 	frame(&r);
 	CHECK(*pk_fb_at(pk_display_front(r.d), mx, my) != before);
-	pk_home_set_tile_state(&r.ui.home, 1, false, false, false);
+	pk_home_set_tile_state(&r.ui.home, 1, false, false);
 	frame(&r);
 	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), mx, my), before);
 	/* Stänger: rutan grå. */
-	pk_home_set_tile_state(&r.ui.home, 1, true, false, true);
+	pk_home_set_tile_state(&r.ui.home, 1, true, true);
 	frame(&r);
 	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t1.x + 1, t1.y + 1), 0x909090);
-	pk_home_set_tile_state(&r.ui.home, 1, false, false, false);
+	pk_home_set_tile_state(&r.ui.home, 1, false, false);
 	frame(&r);
 	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t1.x + 1, t1.y + 1), 0x3366cc);
 	ev.type = PK_TOUCH_UP;
@@ -994,15 +994,15 @@ static void test_home_icons(void)
 	struct pk_rect t2 = h->tile[2].r;
 	CHECK(near(bg_px(&r, t2.x + t2.w * 3 / 4, t2.y + t2.h * 3 / 4), colors[2], 4));
 
-	/* Kör-markeringen syns över ikonen: mörk ruta med ljus kant. Startar: bokstavsrutan igen. */
-	pk_home_set_tile_state(h, 3, true, false, false);
+	/* Kör-markeringen syns över ikonen: mörk ruta med ljus kant. Stängs: grå med ×. */
+	pk_home_set_tile_state(h, 3, true, false);
 	int mw = pk_mm_to_px_x(&r.m, 3.0), pad = mw / 2;
 	struct pk_rect t3 = h->tile[3].r;
 	CHECK_EQ(bg_px(&r, t3.x + t3.w - pad - mw / 2, t3.y + pad + mw / 2), 0x202020);
 	CHECK_EQ(bg_px(&r, t3.x + t3.w - pad - mw / 2, t3.y + pad - 1), 0xf4f4f0);
-	pk_home_set_tile_state(h, 1, false, true, false);
-	CHECK_EQ(bg_px(&r, h->tile[1].r.x + 2, h->tile[1].r.y + h->tile[1].r.h / 2), 0x80b0e0);
-	pk_home_set_tile_state(h, 1, false, false, false);
+	pk_home_set_tile_state(h, 1, false, true);
+	CHECK_EQ(bg_px(&r, h->tile[1].r.x + 2, h->tile[1].r.y + h->tile[1].r.h / 2), 0x909090);
+	pk_home_set_tile_state(h, 1, false, false);
 	frame(&r);
 	frame(&r);
 	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-icons.ppm"), 0);
@@ -1117,7 +1117,7 @@ static void test_dashboard(void)
 	CHECK_EQ(pk_home_scroll_max(h), 0);
 
 	/* En app kör: 'Spelas just nu' överst med en stor ruta, och den står kvar i sin kategori. */
-	pk_home_set_tile_state(h, 3, true, false, false);
+	pk_home_set_tile_state(h, 3, true, false);
 	CHECK_EQ(head_index(h, PK_HOME_RUNNING), 0);
 	CHECK(h->item[0].big && h->item[0].tile == 3 && !h->item[0].cat);
 	CHECK_EQ(h->item[0].r.w, pk_mm_to_px_x(&r.m, PK_HOME_BIG_MM));
@@ -1138,9 +1138,9 @@ static void test_dashboard(void)
 	CHECK_EQ(section_tiles(h, PK_HOME_RECENT, list), cols < PK_HOME_RECENT_MAX ? cols : PK_HOME_RECENT_MAX);
 	CHECK_EQ(list[0], 0);
 	/* Slutar den köra försvinner sektionen. */
-	pk_home_set_tile_state(h, 3, false, false, false);
+	pk_home_set_tile_state(h, 3, false, false);
 	CHECK_EQ(head_index(h, PK_HOME_RUNNING), -1);
-	pk_home_set_tile_state(h, 3, true, false, false);
+	pk_home_set_tile_state(h, 3, true, false);
 
 	/* Fler appar än vyn rymmer: rullar. */
 	for (int i = 6; i < 26; i++) {

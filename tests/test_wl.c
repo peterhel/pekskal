@@ -1986,11 +1986,11 @@ static void test_launch(void)
 	pk_prio_reset();
 	pid_t pid = S.app.e[0].pid;
 	CHECK(pid > 0);
-	CHECK(S.ui.home.tile[0].busy); /* rutan markerad tills appen visar något */
+	CHECK(S.app.e[0].launching); /* startar tills appen visar något */
 	RUN_UNTIL(pk_wl_mapped(S.wl), 3000);
 	CHECK(pk_wl_mapped(S.wl));
 	CHECK(S.app.cur >= 0);
-	CHECK(!S.ui.home.tile[0].busy);
+	CHECK(!S.app.e[0].launching);
 	pump(NULL, NULL);
 	CHECK_EQ(screen_px(10, area.y + 10), 0x2468ac);
 
@@ -2023,22 +2023,22 @@ static void test_launch(void)
 	CHECK(!pk_wl_mapped(S.wl));
 	CHECK(S.app.cur < 0);
 
-	/* En app som dör direkt: rutan släpps när den skördas. */
+	/* En app som dör direkt: startar inte längre när den skördas. */
 	pk_app_set_command(&S.app, "exit 3", "phablet");
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
-	CHECK(S.ui.home.tile[0].busy);
+	CHECK(S.app.e[0].launching);
 	RUN_UNTIL(!S.app.e[0].pid, 2000);
 	CHECK_EQ(S.app.e[0].pid, 0);
-	CHECK(!S.ui.home.tile[0].busy);
+	CHECK(!S.app.e[0].launching);
 
-	/* En app som aldrig visar något: rutan släpps efter launch_ms (här kort). */
+	/* En app som aldrig visar något: startar inte längre efter launch_ms (här kort). */
 	S.app.launch_ms = 100;
 	pk_app_set_command(&S.app, "exec sleep 5", "phablet");
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
 	pid = S.app.e[0].pid;
-	CHECK(pid > 0 && S.ui.home.tile[0].busy);
-	RUN_UNTIL(!S.ui.home.tile[0].busy, 1000);
-	CHECK(!S.ui.home.tile[0].busy);
+	CHECK(pid > 0 && S.app.e[0].launching);
+	RUN_UNTIL(!S.app.e[0].launching, 1000);
+	CHECK(!S.app.e[0].launching);
 	if (pid > 0)
 		kill(pid, SIGTERM);
 	RUN_UNTIL(!S.app.e[0].pid, 1000);
@@ -2162,10 +2162,10 @@ static void test_apps(void)
 		tap_tile(i);
 		pid[i] = S.app.e[i].pid;
 		CHECK(pid[i] > 0);
-		CHECK(S.ui.home.tile[i].busy);
+		CHECK(S.app.e[i].launching);
 		RUN_UNTIL(S.app.cur == i, 3000);
 		CHECK_EQ(S.app.cur, i);
-		CHECK(!S.ui.home.tile[i].busy && S.ui.home.tile[i].running);
+		CHECK(!S.app.e[i].launching && S.ui.home.tile[i].running);
 		CHECK(!strcmp(S.ui.home.app_name, names[i]));
 		pump(NULL, NULL);
 		CHECK_EQ(screen_px(10, area.y + 10), colors[i]);
