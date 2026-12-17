@@ -553,6 +553,13 @@ static void apps(struct pk_ctl *c, int fd)
 		n += snprintf(buf + n, sizeof(buf) - n, "\n%s\t%s%s", e->name, st, a->cur == i ? " visas" : "");
 		if (e->pid && n < (int)sizeof(buf))
 			n += snprintf(buf + n, sizeof(buf) - n, " pid=%d", (int)e->pid);
+		int rank = e->unknown ? -1 : pk_recent_rank(&a->recent, e->name);
+		if (rank >= 0 && n < (int)sizeof(buf))
+			n += snprintf(buf + n, sizeof(buf) - n, " senast=%d", rank + 1);
+		char cat[PK_HOME_NAME_MAX];
+		pk_home_cat_title(e->cat, cat, sizeof(cat));
+		if (n < (int)sizeof(buf))
+			n += snprintf(buf + n, sizeof(buf) - n, " kat=%s", cat);
 	}
 	reply(fd, "%s", buf);
 }

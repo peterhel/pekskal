@@ -13,6 +13,8 @@
  *   då '< Hem   namn   ×'. Hem döljer appen, × stänger den: xdg_toplevel.close, SIGTERM till
  *   processgruppen efter close_ms om klienten inte gått, SIGKILL efter ytterligare term_ms;
  * - tangenttryck och pek går bara till den visade appen, annars till hemmets textrad;
+ * - tangentbordet syns bara medan en stående app visas; hemmet visas utan det, och dashboarden
+ *   går ned till skärmens kant (pk_home_set_bottom);
  * - tryck som går till klienten loggas: input → klientens nästa commit → flip;
  * - rutan för en app som kör har en liten markering;
  * - en app med '|landscape' visas liggande över hela skärmen (bilden vriden medurs: plattan hålls
@@ -26,6 +28,9 @@
  * - när en app med '|ljud' startas (inte när en som redan kör visas) får pkspelare 'release' på
  *   audio_sock: den släpper ljudkortet och avslutar sig, så att libmpv och ffmpeg (~54 MB) går
  *   tillbaka. Skalet väntar inte på svaret; ett fel (ingen pkspelare) blir en rad på stderr;
+ * - varje app som visas (inte en okänd) hamnar först i senast-listan (recent.h), som hemmet visar
+ *   under 'Senast använda'. Med pk_app_set_recent_path läses listan vid start och sparas högst var
+ *   recent_ms och i pk_app_finish; utan sökväg sparas inget;
  * - med cgroups (pk_app.cg) startas varje app i en egen cgroup (cgroup.h), och pk_app_freeze
  *   fryser dem när skärmen släcks, utom appar med '|bakgrund'. En klient som skalet inte startat
  *   fryses inte (en rad på stderr). En app som stängs tinas först.
@@ -37,6 +42,7 @@
 
 #include "applist.h"
 #include "cgroup.h"
+#include "recent.h"
 #include "timelog.h"
 #include "ui_bar.h"
 #include "ui_shell.h"
@@ -60,6 +66,7 @@ struct pk_app_entry {
 	char name[PK_APP_NAME_MAX];
 	char cmd[PK_APP_CMD_MAX];  /* "" = startas inte (okänd) */
 	char icon[PK_APP_ICON_MAX]; /* som i listan; "" = ingen */
+	char cat[PK_APP_CAT_MAX];   /* som i listan; "" = Övrigt */
 	uint32_t color;
 	bool landscape;           /* '|landscape' i applistan */
 	bool audio;               /* '|ljud' i applistan */
@@ -94,6 +101,11 @@ struct pk_app {
 	void (*reap_cb)(void *data, pid_t pid, int status);
 	void *reap_data;
 	struct pk_bar bar;      /* raden över en liggande app */
+	struct pk_recent recent;
+	const char *recent_path; /* NULL = sparas inte */
+	int recent_ms;           /* PK_RECENT_SAVE_MS; tester kortar den */
+	struct wl_event_source *recent_timer;
+	bool recent_armed;
 };
 
 enum pk_app_meta { PK_APP_META_NONE, PK_APP_META_BAR, PK_APP_META_HOME };
@@ -113,10 +125,12 @@ int pk_app_set_apps(struct pk_app *a, const struct pk_applist *l, const char *us
  * resterande appar i ordning; en ruta vars namn, färg och ikon är oförändrade ritas inte om.
  */
 void pk_app_update_apps(struct pk_app *a, const struct pk_applist *l);
+/* Läs senast-listan från path (ska leva lika länge som appen) och spara den dit framöver. */
+void pk_app_set_recent_path(struct pk_app *a, const char *path);
 /* Genväg: en app med kommandot cmd (NULL eller "" = inga appar). */
 int pk_app_set_command(struct pk_app *a, const char *cmd, const char *user);
-/* Släpp timrarna och callbacks (före pk_wl_destroy). Startade appar får leva vidare; de tappar
- * sin server. */
+/* Spara senast-listan om den ändrats, släpp timrarna och callbacks (före pk_wl_destroy). Startade
+ * appar får leva vidare; de tappar sin server. */
 void pk_app_finish(struct pk_app *a);
 /* Skörda döda barn (SIGCHLD; anropas också före varje poll). Andras barn går till reap_cb. */
 void pk_app_reap(struct pk_app *a);

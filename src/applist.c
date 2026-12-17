@@ -45,7 +45,7 @@ static bool add(struct pk_applist *l, const struct pk_app_def *d)
 	return true;
 }
 
-#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus, bakgrund eller icon=…"
+#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus, bakgrund, icon=… eller kat=…"
 
 /* En rad (utan radslut). NULL = godtagen eller tyst överhoppad, annars orsaken. */
 static const char *parse_line(struct pk_applist *l, const char *s, const char *e, int *added)
@@ -68,8 +68,8 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 		return "för långt kommando";
 	if (!d.cmd[0])
 		return "tomt kommando";
-	/* Resten: fält med '|' emellan, en färg, 'landscape', 'ljud', 'mus', 'bakgrund' och 'icon=VÄRDE'
-	 * i valfri ordning. */
+	/* Resten: fält med '|' emellan, en färg, 'landscape', 'ljud', 'mus', 'bakgrund', 'icon=VÄRDE' och
+	 * 'kat=TEXT' i valfri ordning. */
 	for (const char *f = bar2; f;) {
 		const char *next = memchr(f + 1, '|', e - f - 1);
 		char opt[PK_APP_ICON_MAX + 8];
@@ -88,6 +88,11 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 				return "för lång ikon";
 			if (!d.icon[0])
 				return "tom ikon (icon=)";
+		} else if (!strncmp(opt, "kat=", 4)) {
+			if (!copy_trimmed(d.cat, sizeof(d.cat), opt + 4, opt + strlen(opt)))
+				return "för lång kategori";
+			if (!d.cat[0])
+				return "tom kategori (kat=)";
 		} else if (parse_color(opt, &d.color)) {
 			d.has_color = true;
 		} else {
