@@ -50,14 +50,22 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|icon=VÄRDE][|kat=TEXT][|push=APPID]
+    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|väck][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
     Chatt|chatt|push=org.example.chatt
+    Telefon|linphone|bakgrund|väck
 
 `push=APPID` är appens id hos pkpush (`apps/pkpush`): ett push-meddelande till appen väcker den
 (`wake APPID`), eller startar den om den inte kör.
+
+En app som kör men inte visas kan be att få visas med `xdg_activation_v1` (Linphone gör det när
+ett samtal kommer). Skalet visar den om tokenen är giltig, alltså utdelad till den app som då
+visades, med skärmen på, för högst 10 s sedan och inte använd förut (en app lämnar över till en
+annan). En dold app som ber om sin egen token får ingen giltig, och visas bara om den har `|väck`
+i listan. Är skärmen av tänds den först, som efter ett kort tryck på strömknappen. Varje försök
+står i loggen.
 
 Listan läses om medan skalet kör när någon av filerna skrivs, byts ut (rename) eller tas bort
 (inotify på katalogerna, 300 ms efter den senaste ändringen; en katalog som inte fanns vid start

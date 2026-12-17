@@ -27,6 +27,7 @@
 #include "appwatch.h"
 #include "display_priv.h"
 #include "loop.h"
+#include "power.h"
 #include "prio.h"
 #include "repaint.h"
 #include "surface.h"
@@ -34,6 +35,7 @@
 #include "wl_client.h"
 #include "wl_keymap.h"
 #include "ui_shell.h"
+#include "wake.h"
 #include "wl_app.h"
 #include "wl_dmabuf.h"
 #include "linux-dmabuf-v1-server-protocol.h"
@@ -3379,6 +3381,113 @@ static void test_unknown_title(void)
 	app_rig_close();
 }
 
+/* Aktivering i skalet: wake.h:s regler, som main kopplar dem. */
+static int act_thawed;
+
+static void act_thaw(void *data, int app)
+{
+	(void)data, (void)app;
+	act_thawed++;
+}
+
+static bool app_activate(void *data, struct wl_client *c, bool trusted)
+{
+	return pk_wake_activate(data, c, trusted, pk_now_us());
+}
+
+static int app_of(struct wl_client *c)
+{
+	for (int i = 0; i < PK_APP_MAX; i++)
+		if (S.app.e[i].used && S.app.e[i].client == c)
+			return i;
+	return -1;
+}
+
+/*
+ * Inkommande samtal: en dold app som aktiverar sig visas med en betrodd token (från den visade
+ * appen), eller utan med '|väck'; annars inte. Är skärmen av tänds den. En som redan visas: inget
+ * händer.
+ */
+static void test_apps_activation(void)
+{
+	if (app_rig_open())
+		return;
+	FILE *logf = fopen("/dev/null", "w");
+	struct pk_power power;
+	CHECK_EQ(pk_power_init(&power, &S.ui, S.disp, S.wl, &S.app, logf), 0);
+	struct pk_wake w = { .app = &S.app, .power = &power, .thaw = act_thaw };
+	act_thawed = 0;
+	pk_wl_set_activate_cb(S.wl, app_activate, &w);
+	struct pk_rect area = pk_ui_app_area(&S.ui);
+
+	/* Telefonen (röd) och en annan app (grön), båda med fönster; den andra visas. */
+	struct tc_state sp, so;
+	struct tc *ph = connect_client(&sp);
+	pump(ph, NULL);
+	tc_make_toplevel(ph);
+	pump(ph, NULL);
+	tc_draw(ph, area.w, area.h, 0xffff0000, 0, 0, area.w, area.h);
+	int ip = app_of(last_client);
+	struct tc *ot = connect_client(&so);
+	pump(ph, ot);
+	tc_make_toplevel(ot);
+	pump(ph, ot);
+	tc_draw(ot, area.w, area.h, 0xff00ff00, 0, 0, area.w, area.h);
+	int io = app_of(last_client);
+	pump(ph, ot);
+	CHECK(ip >= 0 && io >= 0 && ip != io);
+	if (ip < 0 || io < 0) {
+		app_rig_close();
+		fclose(logf);
+		return;
+	}
+	pk_app_show(&S.app, io);
+	pump(ph, ot);
+	CHECK_EQ(screen_px(10, area.y + 10), 0x00ff00);
+
+	/* Telefonens egen token (den är dold) räcker inte utan '|väck'. */
+	tc_get_token(ph, false);
+	pump(ph, ot);
+	tc_activate(ph, sp.token);
+	pump(ph, ot);
+	CHECK_EQ(S.app.cur, io);
+	CHECK_EQ(act_thawed, 0);
+
+	/* Med den visade appens token visas den. */
+	tc_get_token(ot, false);
+	pump(ph, ot);
+	tc_activate(ph, so.token);
+	pump(ph, ot);
+	CHECK_EQ(S.app.cur, ip);
+	CHECK_EQ(act_thawed, 1);
+	CHECK_EQ(screen_px(10, area.y + 10), 0xff0000);
+	/* Visas redan: inget händer. */
+	tc_activate(ph, "finns-inte");
+	pump(ph, ot);
+	CHECK_EQ(S.app.cur, ip);
+	CHECK_EQ(act_thawed, 1);
+
+	/* '|väck' och skärmen av: den tänds och telefonen visas, utan giltig token. */
+	S.app.e[ip].wake = true;
+	pk_app_show(&S.app, -1);
+	pk_power_action(&power, PK_POWER_SHORT, pk_now_us());
+	pk_power_prepare(&power, pk_now_us());
+	CHECK(!pk_power_screen_on(&power));
+	tc_activate(ph, "finns-inte");
+	pump(ph, ot);
+	CHECK(pk_power_screen_on(&power));
+	CHECK_EQ(S.app.cur, ip);
+	CHECK_EQ(act_thawed, 2);
+	CHECK_EQ(tc_error(ph), 0);
+	CHECK_EQ(tc_error(ot), 0);
+
+	tc_disconnect(ph);
+	tc_disconnect(ot);
+	pump(NULL, NULL);
+	app_rig_close();
+	fclose(logf);
+}
+
 /* En app vars klient försvunnit (protokollfel) men vars process lever: rutan stänger processen
  * (SIGTERM direkt, rutan markerad som 'stänger') och kan sedan starta den igen. */
 static void test_orphan_process(void)
@@ -3937,6 +4046,7 @@ int main(void)
 	test_loader();
 	test_unknown_full();
 	test_unknown_title();
+	test_apps_activation();
 	test_app_remap();
 	test_orphan_process();
 	test_apps_reload();
