@@ -230,8 +230,9 @@ void pk_app_show(struct pk_app *a, int i)
 	apply_view(a);
 	pk_wl_show(a->wl, e ? e->client : NULL);
 	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, e != NULL);
-	/* Tangentbordet under en app, utom en liggande: där täcker appytan hela skärmen. På hemmet
-	 * skriver det bara i textraden, så där får dashboarden ytan. */
+	/* Tangentbordet under en app, utom en liggande: där täcker appytan hela skärmen och
+	 * tangentbordet kommer bara fram med Tgb i raden. På hemmet skriver det bara i textraden, så
+	 * där får dashboarden ytan. */
 	pk_surface_set_visible(a->ui->comp, PK_SURF_KBD, e && !e->landscape);
 	pk_home_set_app_shown(&a->ui->home, e ? e->name : NULL);
 	if (e && !e->unknown)
@@ -892,7 +893,18 @@ uint64_t pk_app_deadline(const struct pk_app *a)
 	return !b ? l : !l || b < l ? b : l;
 }
 
-/* Raden över appen: Hem och × som textraden, Esc och Meny som tangenter till appen. */
+/* Tgb i raden: i en liggande app tangentbordet på eller av, över appytans nederkant (appytan står
+ * kvar). En stående app har det alltid under sig. pk_app_show gömmer det igen. */
+static void toggle_kbd(struct pk_app *a)
+{
+	if (a->cur < 0 || !a->e[a->cur].landscape)
+		return;
+	struct pk_comp *c = a->ui->comp;
+	pk_surface_set_visible(c, PK_SURF_KBD, !c->surf[PK_SURF_KBD].visible);
+}
+
+/* Raden över appen: Hem och × som textraden, Esc och Meny som tangenter till appen, Tgb
+ * tangentbordet. */
 static bool bar_touch(struct pk_app *a, const struct pk_touch_event *ev)
 {
 	enum pk_bar_action act;
@@ -905,6 +917,7 @@ static bool bar_touch(struct pk_app *a, const struct pk_touch_event *ev)
 	case PK_BAR_CLOSE: pk_app_close(a, shown_index(a)); break;
 	case PK_BAR_ESC: key = !pk_wl_send_key(a->wl, PK_KEYSYM_ESCAPE, 0); break;
 	case PK_BAR_MENU: key = !pk_wl_send_key(a->wl, PK_KEYSYM_F(5), PK_MOD_CTRL); break;
+	case PK_BAR_KBD: toggle_kbd(a); break;
 	case PK_BAR_NONE: break;
 	}
 	if (a->log && ev->type == PK_TOUCH_DOWN && (key || a->ui->comp->seq != seq)) {

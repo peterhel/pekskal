@@ -11,16 +11,18 @@
 #define TEXT_MM 5.0
 #define MARGIN_MM 4.0
 #define PAD_MM 1.5 /* knapparnas kant mot radens över- och underkant */
-/* Zonerna längs raden i mm: Hem, Esc och Meny från vänster, × längst till höger. */
+/* Zonerna längs raden i mm: Hem, Esc, Meny och Tgb från vänster, × längst till höger. */
 #define HOME_W_MM 26.0
 #define ESC_W_MM 18.0
 #define MENU_W_MM 22.0
+#define KBD_W_MM 18.0
 #define GAP_MM 2.0
 #define CLOSE_W_MM 12.0
 /* Stående är raden bara skärmens bredd: smalare knappar, så att namnet ryms. */
 #define PORT_HOME_W_MM 23.0
 #define PORT_ESC_W_MM 13.0
 #define PORT_MENU_W_MM 17.0
+#define PORT_KBD_W_MM 13.0
 
 static int baseline(struct pk_bar *b, struct pk_rect r)
 {
@@ -45,8 +47,9 @@ static void draw(struct pk_bar *b)
 	pk_font_draw(b->font, b->text_px, fb, b->home, b->home.x + margin, baseline(b, b->home), "< Hem", BAR_FG);
 	draw_button(b, fb, b->esc, "Esc");
 	draw_button(b, fb, b->menu, "Meny");
+	draw_button(b, fb, b->kbd, "Tgb");
 	pk_font_draw_centered(b->font, b->text_px, fb, b->close, "×", BAR_FG);
-	/* Namnet centrerat mellan Meny och ×; ryms det inte syns början. */
+	/* Namnet centrerat mellan Tgb och ×; ryms det inte syns början. */
 	if (pk_font_width(b->font, b->text_px, b->app_name) <= b->name.w)
 		pk_font_draw_centered(b->font, b->text_px, fb, b->name, b->app_name, BAR_FG);
 	else
@@ -67,13 +70,13 @@ static int layout(struct pk_bar *b)
 	b->text_px = pk_mm_to_px_y(&b->m, TEXT_MM);
 	pk_zones_clear(&b->zones);
 	double home_w = landscape ? HOME_W_MM : PORT_HOME_W_MM, esc_w = landscape ? ESC_W_MM : PORT_ESC_W_MM,
-	       menu_w = landscape ? MENU_W_MM : PORT_MENU_W_MM;
-	double w = b->m.w_mm, esc = home_w + GAP_MM, menu = esc + esc_w + GAP_MM;
+	       menu_w = landscape ? MENU_W_MM : PORT_MENU_W_MM, kbd_w = landscape ? KBD_W_MM : PORT_KBD_W_MM;
+	double w = b->m.w_mm, esc = home_w + GAP_MM, menu = esc + esc_w + GAP_MM, kbd = menu + menu_w + GAP_MM;
 	if (add(b, PK_BAR_HOME, 0, home_w, &b->home) || add(b, PK_BAR_ESC, esc, esc_w, &b->esc) ||
-	    add(b, PK_BAR_MENU, menu, menu_w, &b->menu) ||
+	    add(b, PK_BAR_MENU, menu, menu_w, &b->menu) || add(b, PK_BAR_KBD, kbd, kbd_w, &b->kbd) ||
 	    add(b, PK_BAR_CLOSE, w - CLOSE_W_MM, CLOSE_W_MM, &b->close))
 		return -1;
-	double name = menu + menu_w + GAP_MM;
+	double name = kbd + kbd_w + GAP_MM;
 	b->name = pk_mm_rect(&b->m, name, 0, w - CLOSE_W_MM - GAP_MM - name, PK_BAR_H_MM);
 	return pk_surface_alloc(b->comp, PK_SURF_BAR, 0, 0, b->m.w_px, b->home.h);
 }
@@ -152,7 +155,7 @@ bool pk_bar_touch(struct pk_bar *b, const struct pk_touch_event *ev, enum pk_bar
 	pk_surface_from_screen(s, ev->x, ev->y, &x, &y);
 	const struct pk_zone *z = pk_zones_hit(&b->zones, x, y);
 	*act = z ? (enum pk_bar_action)z->id : PK_BAR_NONE;
-	if (*act == PK_BAR_ESC || *act == PK_BAR_MENU)
+	if (*act == PK_BAR_ESC || *act == PK_BAR_MENU || *act == PK_BAR_KBD)
 		b->hide_at = ev->t_us + PK_BAR_SHOW_US;
 	return true;
 }
