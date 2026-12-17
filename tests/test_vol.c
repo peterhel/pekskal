@@ -2418,15 +2418,17 @@ static void test_battery_stuck(void)
 	CHECK_EQ(h->bat_pct, 7);
 	CHECK(!h->bat_est && h->bat_low);
 
+	/* Med spänning men nära capacity (inom PK_BAT_FAR): först efter 30 min. */
+	supply(root, "BAT0", "capacity", "60\n");
 	supply(root, "BAT0", "voltage_now", "4065000\n");
 	pk_battery_init(&b, &r.ui, root, log, t0); /* från början igen, nu med spänning */
 	for (t = t0; t <= t0 + 30 * 60000 * MS; t += 30000 * MS)
 		pk_battery_tick(&b, t);
-	CHECK_EQ(h->bat_pct, 7); /* precis 30 min: inte än */
+	CHECK_EQ(h->bat_pct, 60); /* precis 30 min: inte än */
 	pk_battery_tick(&b, t);
 	CHECK_EQ(h->bat_pct, 85);
 	CHECK(h->bat_est && !h->bat_low);
-	CHECK(strstr(logged(log), "har stått på 7 % i 30 min under urladdning; voltage_now 4.065 V ger ~85 %") != NULL);
+	CHECK(strstr(logged(log), "har stått på 60 % i 30 min under urladdning; voltage_now 4.065 V ger ~85 %") != NULL);
 	frame(&r);
 	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri-uppskattat.ppm"), 0);
 
@@ -2456,9 +2458,70 @@ static void test_battery_stuck(void)
 	supply(root, "BAT0", "status", "Charging\n");
 	t += 30000 * MS;
 	pk_battery_tick(&b, t);
-	CHECK_EQ(h->bat_pct, 7);
+	CHECK_EQ(h->bat_pct, 60);
 	CHECK(!h->bat_est && h->bat_charging); /* utan laddare i sysfs: status */
-	CHECK(strstr(logged(log), "capacity visas igen (7 %, Charging)") != NULL);
+	CHECK(strstr(logged(log), "capacity visas igen (60 %, Charging)") != NULL);
+	fclose(log);
+	rig_close(&r);
+}
+
+/* Plattan efter en omstart av skalet: capacity 7 men voltage_ocv 4,206 V och charge_now 0.
+ * Uppskattningen direkt, ur voltage_ocv före voltage_now; den håller i sig även när den kommer
+ * inom PK_BAT_FAR, tills capacity rör sig. */
+static void test_battery_far(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	char root[] = "bat_XXXXXX";
+	CHECK(mkdtemp(root) != NULL);
+	supply(root, "BAT0", "type", "Battery\n");
+	supply(root, "BAT0", "capacity", "7\n");
+	supply(root, "BAT0", "status", "Discharging\n");
+	supply(root, "BAT0", "voltage_ocv", "4206000\n");
+	supply(root, "BAT0", "voltage_now", "4171000\n");
+	FILE *log = fopen("batteri.log", "w+");
+	CHECK(log != NULL);
+	struct pk_home *h = &r.ui.home;
+	struct pk_battery b;
+	uint64_t t = 1000 * MS;
+	CHECK_EQ(pk_battery_init(&b, &r.ui, root, log, t), 0);
+	CHECK_EQ(h->bat_pct, 100);
+	CHECK(h->bat_est && !h->bat_low);
+	CHECK(!pk_note_visible(&b.note));
+	CHECK(strstr(logged(log), "capacity 7 % skiljer mer än 30 från spänningen; voltage_ocv 4.206 V ger ~100 %") != NULL);
+
+	/* Spänningen sjunker till ~30 %: inom 30 från capacity, men capacity står still. */
+	supply(root, "BAT0", "voltage_ocv", "3770000\n");
+	for (int i = 0; i < 3; i++) {
+		t += 30000 * MS;
+		pk_battery_tick(&b, t);
+	}
+	CHECK_EQ(h->bat_pct, 30);
+	CHECK(h->bat_est);
+	/* capacity rör sig och ligger nära: capacity visas igen. */
+	supply(root, "BAT0", "capacity", "28\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 28);
+	CHECK(!h->bat_est);
+	CHECK(strstr(logged(log), "capacity visas igen (28 %, Discharging)") != NULL);
+
+	/* charge_now 0 räcker, även nära capacity; utan voltage_ocv används voltage_now. */
+	supply_rm(root, "BAT0", "voltage_ocv");
+	supply(root, "BAT0", "voltage_now", "3770000\n");
+	supply(root, "BAT0", "charge_now", "0\n");
+	t += 30000 * MS;
+	pk_battery_init(&b, &r.ui, root, log, t);
+	CHECK_EQ(h->bat_pct, 30);
+	CHECK(h->bat_est);
+	CHECK(strstr(logged(log), "capacity 28 % med charge_now 0; voltage_now 3.770 V ger ~30 %") != NULL);
+	/* Med charge_now > 0 och nära capacity: inte direkt. */
+	supply(root, "BAT0", "charge_now", "1200000\n");
+	t += 30000 * MS;
+	pk_battery_init(&b, &r.ui, root, log, t);
+	CHECK_EQ(h->bat_pct, 28);
+	CHECK(!h->bat_est);
 	fclose(log);
 	rig_close(&r);
 }
@@ -2503,6 +2566,7 @@ int main(void)
 	test_battery_ocv();
 	test_battery();
 	test_battery_stuck();
+	test_battery_far();
 	test_battery_none();
 	test_volume();
 	test_audio_parse();

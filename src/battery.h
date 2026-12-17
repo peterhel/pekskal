@@ -2,16 +2,18 @@
  * Batteriet i skalet: hemmets batterifält och notisen när det blir lågt.
  * - vid start letas batteriet (type = Battery med capacity) och laddarna (andra typer med online)
  *   upp i power_supply-katalogen; inget batteri = inget fält och ingen läsning;
- * - läses var PK_BAT_POLL_US (inte i varje bildruta): capacity, status, voltage_now och laddarnas
- *   online. Fältet ritas bara om när något som syns ändras;
+ * - läses var PK_BAT_POLL_US (inte i varje bildruta): capacity, status, voltage_ocv eller
+ *   voltage_now, charge_now och laddarnas online. Fältet ritas bara om när något som syns ändras;
  * - laddsymbolen bara när någon laddare har online = 1 (utan laddare i sysfs: status Charging).
  *   Laddarens och statusens övergångar loggas;
- * - mätaren kan fastna (plattans axp288_fuel_gauge stod på 7 % i timmar medan voltage_now låg
- *   på 4,07 V): har capacity stått still i mer än PK_BAT_STUCK_US medan status är Discharging,
- *   och voltage_now finns, visas i stället en uppskattning ur spänningen (OCV-kurva för en
- *   Li-ion-cell, medelvärde över PK_BAT_AVG_US, i steg om 5 med hysteres) som '~80 %'. Det
- *   loggas när uppskattningen börjar och slutar; den slutar när capacity rör sig igen eller
- *   status inte längre är Discharging;
+ * - mätaren kan fastna (plattans axp288_fuel_gauge stod på 7 % i timmar medan voltage_ocv låg
+ *   på 4,21 V och charge_now på 0): medan status är Discharging och voltage_ocv (annars
+ *   voltage_now) finns visas i stället en uppskattning ur spänningen (OCV-kurva för en
+ *   Li-ion-cell, medelvärde över PK_BAT_AVG_US, i steg om 5 med hysteres) som '~80 %', om
+ *   capacity har stått still i mer än PK_BAT_STUCK_US, eller direkt om charge_now är 0 eller
+ *   uppskattningen skiljer mer än PK_BAT_FAR från capacity (cap_since börjar om med skalet).
+ *   Det loggas när uppskattningen börjar och slutar; den slutar när capacity rör sig igen
+ *   (och inget av det direkta gäller) eller status inte längre är Discharging;
  * - under PK_BAT_LOW % utan laddare: fältet rött och en notis, en gång; under PK_BAT_CRIT % en
  *   notis till. Laddare i, eller nivån tillbaka på PK_BAT_REARM %, nollställer.
  * - medan skärmen är av (pk_battery_set_asleep) visas ingen notis och den tänder inte skärmen: den
@@ -32,6 +34,7 @@
 #define PK_BAT_POLL_US 30000000ULL
 #define PK_BAT_STUCK_US (30 * 60 * 1000000ULL)
 #define PK_BAT_AVG_US 60000000ULL
+#define PK_BAT_FAR 30  /* capacity och spänningen skiljer mer än så: uppskattningen direkt */
 #define PK_BAT_HYST 4 /* uppskattningen byts först när den skiljer så mycket från den som visas */
 #define PK_BAT_LOW 15
 #define PK_BAT_CRIT 5
@@ -53,7 +56,7 @@ struct pk_battery {
 	uint64_t cap_since;  /* sedan dess har capacity stått still */
 	char status[24];     /* som i sysfs, "" = okänt */
 	int online;          /* någon laddare online: 1, ingen 0, -1 = inte läst */
-	struct { uint64_t t; long uv; } sample[PK_BAT_SAMPLES]; /* voltage_now, äldst först */
+	struct { uint64_t t; long uv; } sample[PK_BAT_SAMPLES]; /* spänningen, äldst först */
 	int nsample;
 	int est;             /* uppskattningen som visas, -1 = ingen */
 	int pct;             /* det som visas, -1 = inget */
