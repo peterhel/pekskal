@@ -19,6 +19,7 @@
 #include "timelog.h"
 #include "utf8.h"
 #include "volume.h"
+#include "wake.h"
 #include "wl_app.h"
 #include "wl_keymap.h"
 
@@ -32,6 +33,7 @@ static const struct {
 	{ "show", PK_CTL_SHOW, 0 }, { "apps", PK_CTL_APPS, 0 }, { "state", PK_CTL_STATE, 0 },
 	{ "power", PK_CTL_POWER, 0 }, { "screen", PK_CTL_SCREEN, 0 }, { "restart-shell", PK_CTL_RESTART_SHELL, 0 },
 	{ "key-meta", PK_CTL_META, 0 }, { "restart-audio", PK_CTL_RESTART_AUDIO, 0 },
+	{ "wake", PK_CTL_WAKE, 0 },
 };
 
 static const struct {
@@ -137,7 +139,7 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 			k = (int)i;
 	if (k < 0) {
 		*err = "okänt kommando (shot, tap, drag, key, key-meta, vol, back, show, apps, state, power, screen, "
-		       "restart-shell, restart-audio)";
+		       "restart-shell, restart-audio, wake)";
 		return -1;
 	}
 	c->op = cmds[k].op;
@@ -155,6 +157,16 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 		}
 		snprintf(c->arg, sizeof(c->arg), "%s", rest);
 		return 0;
+	case PK_CTL_WAKE: {
+		char *id = strtok(rest, " "), *prio = strtok(NULL, " ");
+		if (!id || strlen(id) >= PK_APP_PUSH_MAX || (prio && strcmp(prio, "hög")) || strtok(NULL, " ")) {
+			*err = "wake APPID [hög]";
+			return -1;
+		}
+		snprintf(c->arg, sizeof(c->arg), "%s", id);
+		c->n[0] = prio != NULL;
+		return 0;
+	}
 	case PK_CTL_POWER:
 		if (strcmp(rest, "short") && strcmp(rest, "long")) {
 			*err = "power short|long";
@@ -235,7 +247,7 @@ int pk_ctl_init(struct pk_ctl *c, struct pk_loop *loop, struct pk_app *app, stru
 		pk_touch_cb touch, void *touch_data, FILE *log)
 {
 	*c = (struct pk_ctl){ .loop = loop, .app = app, .vol = vol, .touch = touch, .touch_data = touch_data,
-			      .log = log ? log : stderr, .peer_uid = default_peer_uid, .lfd = -1, .g.fd = -1 };
+			      .log = log ? log : stderr, .peer_uid = default_peer_uid, .lfd = -1, .wfd = -1, .g.fd = -1 };
 	for (int i = 0; i < PK_CTL_CLIENTS; i++)
 		c->cl[i] = -1;
 	c->tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
@@ -294,6 +306,38 @@ int pk_ctl_listen(struct pk_ctl *c, const char *path)
 	return 0;
 }
 
+int pk_ctl_listen_wake(struct pk_ctl *c, const char *path, uid_t uid)
+{
+	if (path[0] != '/' || strlen(path) >= sizeof(c->wake_path)) {
+		fprintf(c->log, "pekskal: väckningssocketen %s: ska vara en absolut sökväg kortare än %zu tecken\n",
+			path, sizeof(c->wake_path));
+		return -1;
+	}
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	snprintf(a.sun_path, sizeof(a.sun_path), "%s", path);
+	unlink(path); /* från ett skal som dog */
+	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	mode_t old = umask(0077);
+	int r = fd < 0 ? -1 : bind(fd, (struct sockaddr *)&a, sizeof(a));
+	umask(old);
+	/* Ägaren först, sedan 0600: ingen annan hinner ansluta emellan (umask 0077 vid bind). */
+	const char *what = fd < 0 ? "socket" : r ? "bind" : lchown(path, uid, (gid_t)-1) && uid != geteuid() ? "chown" :
+			   chmod(path, 0600) ? "chmod" : listen(fd, PK_CTL_CLIENTS) ? "listen" : NULL;
+	if (what || pk_loop_add(c->loop, fd, on_listen, c)) {
+		fprintf(c->log, "pekskal: väckningssocketen %s: %s: %s\n", path, what ? what : "loopen",
+			what ? strerror(errno) : "full");
+		if (fd >= 0)
+			close(fd);
+		if (!r)
+			unlink(path);
+		return -1;
+	}
+	c->wfd = fd;
+	c->wake_uid = uid;
+	snprintf(c->wake_path, sizeof(c->wake_path), "%s", path);
+	return 0;
+}
+
 /* Släng det som väntar på fd:n, så att close inte ger klienten ECONNRESET före svaret. */
 static void discard(int fd)
 {
@@ -302,18 +346,19 @@ static void discard(int fd)
 		;
 }
 
-int pk_ctl_add_client(struct pk_ctl *c, int fd)
+static int add_client(struct pk_ctl *c, int fd, bool wake)
 {
 	uid_t uid = (uid_t)-1;
-	bool root = !c->peer_uid(fd, &uid) && uid == 0;
+	bool root = !c->peer_uid(fd, &uid) && (uid == 0 || (wake && uid == c->wake_uid));
 	if (!root) {
-		fprintf(c->log, "pekskal: kontrollsocketen: uid %d avvisad, bara root\n", (int)uid);
-		reply(fd, "fel bara root får styra skalet");
+		fprintf(c->log, "pekskal: %s: uid %d avvisad\n", wake ? "väckningssocketen" : "kontrollsocketen", (int)uid);
+		reply(fd, wake ? "fel bara appanvändaren och root får väcka" : "fel bara root får styra skalet");
 	}
 	for (int i = 0; i < PK_CTL_CLIENTS; i++) {
 		if (c->cl[i] < 0 && !pk_loop_add(c->loop, fd, on_client, c)) {
 			c->cl[i] = fd;
 			c->rejected[i] = !root;
+			c->wake_only[i] = wake;
 			return root ? 0 : -1;
 		}
 	}
@@ -324,12 +369,22 @@ int pk_ctl_add_client(struct pk_ctl *c, int fd)
 	return -1;
 }
 
+int pk_ctl_add_client(struct pk_ctl *c, int fd)
+{
+	return add_client(c, fd, false);
+}
+
+int pk_ctl_add_wake_client(struct pk_ctl *c, int fd)
+{
+	return add_client(c, fd, true);
+}
+
 static void drop_client(struct pk_ctl *c, int fd)
 {
 	for (int i = 0; i < PK_CTL_CLIENTS; i++)
 		if (c->cl[i] == fd) {
 			c->cl[i] = -1;
-			c->rejected[i] = false;
+			c->rejected[i] = c->wake_only[i] = false;
 		}
 	if (c->g.fd == fd)
 		c->g.fd = -1; /* trycket går klart ändå, men ingen får svar */
@@ -350,6 +405,12 @@ void pk_ctl_finish(struct pk_ctl *c)
 		unlink(c->path);
 		c->lfd = -1;
 	}
+	if (c->wfd >= 0) {
+		pk_loop_remove(c->loop, c->wfd);
+		close(c->wfd);
+		unlink(c->wake_path);
+		c->wfd = -1;
+	}
 	if (c->tfd >= 0) {
 		pk_loop_remove(c->loop, c->tfd);
 		close(c->tfd);
@@ -362,7 +423,7 @@ static void on_listen(void *data, int fd, short revents)
 	(void)revents;
 	struct pk_ctl *c = data;
 	for (int cfd; (cfd = accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC)) >= 0;)
-		pk_ctl_add_client(c, cfd);
+		add_client(c, cfd, fd == c->wfd);
 }
 
 /* --- tryck och drag --- */
@@ -646,12 +707,33 @@ static void restart_audio(struct pk_ctl *c, int fd)
 		reply(fd, "ok startar om ljudet");
 }
 
-static void run(struct pk_ctl *c, int fd, const char *line)
+static void wake(struct pk_ctl *c, int fd, const char *id, bool high)
+{
+	if (!c->wake) {
+		reply(fd, "fel ingen väckning");
+		return;
+	}
+	int i;
+	enum pk_wake_result r = pk_wake(c->wake, id, high, pk_now_us(), &i);
+	const char *name = i >= 0 ? c->app->e[i].name : "";
+	switch (r) {
+	case PK_WAKE_NO_APP: reply(fd, "fel ingen app med push=%s", id); break;
+	case PK_WAKE_RUNNING: reply(fd, "ok kör %s", name); break;
+	case PK_WAKE_STARTED: reply(fd, "ok startar %s", name); break;
+	case PK_WAKE_FAILED: reply(fd, "fel %s gick inte att starta", name); break;
+	}
+}
+
+static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 {
 	struct pk_ctl_cmd cmd;
 	const char *err;
 	if (pk_ctl_parse(line, &cmd, &err)) {
 		reply(fd, "fel %s", err);
+		return;
+	}
+	if (wake_only && cmd.op != PK_CTL_WAKE) {
+		reply(fd, "fel bara wake på väckningssocketen");
 		return;
 	}
 	if (cmd.op != PK_CTL_STATE && cmd.op != PK_CTL_APPS && cmd.op != PK_CTL_SCREEN)
@@ -682,6 +764,7 @@ static void run(struct pk_ctl *c, int fd, const char *line)
 		reply(fd, "ok %s", m == PK_APP_META_BAR ? "rad" : m == PK_APP_META_HOME ? "hem" : "inget");
 		break;
 	}
+	case PK_CTL_WAKE: wake(c, fd, cmd.arg, cmd.n[0]); break;
 	case PK_CTL_SCREEN:
 		if (c->power)
 			reply(fd, "ok %s", pk_power_screen_on(c->power) ? "on" : "off");
@@ -694,12 +777,15 @@ static void run(struct pk_ctl *c, int fd, const char *line)
 static void on_client(void *data, int fd, short revents)
 {
 	struct pk_ctl *c = data;
+	bool wake_only = false;
 	for (int i = 0; i < PK_CTL_CLIENTS; i++) {
 		if (c->cl[i] == fd && c->rejected[i]) {
 			discard(fd);
 			drop_client(c, fd);
 			return;
 		}
+		if (c->cl[i] == fd)
+			wake_only = c->wake_only[i];
 	}
 	char line[PK_CTL_LINE_MAX + 1];
 	ssize_t n = recv(fd, line, sizeof(line) - 1, MSG_DONTWAIT);
@@ -718,5 +804,5 @@ static void on_client(void *data, int fd, short revents)
 		reply(fd, "fel NUL i raden");
 		return;
 	}
-	run(c, fd, line);
+	run(c, fd, line, wake_only);
 }

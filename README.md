@@ -32,7 +32,7 @@ Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
               [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
               [--card-id rt5640] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
-              [--ctl /run/pekskal/ctl] [--power DEV]
+              [--ctl /run/pekskal/ctl] [--wake-sock /run/pekskal-wake.sock] [--power DEV]
 
 Hemmet visar en ruta per app (så många som ryms mellan textraden och tangentbordet). Listan
 läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal/apps.conf` (samma
@@ -233,6 +233,13 @@ släpps in. Över SSH:
     sudo ./pkctl screen                # ok on|off
     sudo ./pkctl restart-shell         # som Starta om skalet: ok startar om skalet
     sudo ./pkctl restart-audio         # som Starta om ljudet: ok startar om ljudet
+    sudo ./pkctl wake org.ex.chatt hög # som pkpush: väck appen med push=org.ex.chatt
+
+`wake APPID [hög]` kommer från pkpush (`apps/pkpush`) när ett push-meddelande kommit till en app
+som inte lyssnar: skalet tinar appen, tänder skärmen om prioriteten är hög, och startar appen i
+bakgrunden om den inte kör. pkpush kör som appanvändaren och når inte `/run/pekskal`; den
+skickar till väckningssocketen `/run/pekskal-wake.sock` (`--wake-sock`, "" = av), som ägs av
+appanvändaren (0600) och bara tar `wake`, från appanvändaren eller root.
 
 Svaret skrivs på stdout och börjar med `ok` (status 0) eller `fel` (status 1); status 2 om skalet
 inte gick att nå. Skärmdumpen är det skalet komponerat (det som visas eller visas i nästa
