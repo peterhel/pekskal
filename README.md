@@ -32,8 +32,8 @@ Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
               [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
               [--card-id rt5640] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
-              [--ctl /run/pekskal/ctl] [--power DEV] [--cgroup KATALOG] [--sleep-governor powersave]
-              [--suspend-s 120] [--no-inhibit]
+              [--ctl /run/pekskal/ctl] [--wake-sock /run/pekskal-wake.sock] [--power DEV] [--cgroup KATALOG]
+              [--sleep-governor powersave] [--suspend-s 120] [--no-inhibit]
 
 Hemmet är en dashboard under textraden, uppifrån och ned: **Spelas just nu** (apparna som kör,
 en rad med större rutor, 20 mm), **Senast använda** (de senast visade som inte kör, högst en rad
@@ -50,10 +50,14 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|bakgrund][|icon=VÄRDE][|kat=TEXT]
+    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|bakgrund][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
+    Chatt|chatt|push=org.example.chatt
+
+`push=APPID` är appens id hos pkpush (`apps/pkpush`): ett push-meddelande till appen väcker den
+(`wake APPID`), eller startar den om den inte kör.
 
 Listan läses om medan skalet kör när någon av filerna skrivs, byts ut (rename) eller tas bort
 (inotify på katalogerna, 300 ms efter den senaste ändringen; en katalog som inte fanns vid start
@@ -292,6 +296,17 @@ släpps in. Över SSH:
     sudo ./pkctl restart-shell         # som Starta om skalet: ok startar om skalet
     sudo ./pkctl restart-audio         # som Starta om ljudet: ok startar om ljudet
     sudo ./pkctl sleep-state           # skärmen, frysta appar, governor, suspend-nedräkning
+    sudo ./pkctl wake org.ex.chatt hög # som pkpush: väck appen med push=org.ex.chatt
+
+`wake APPID [hög]` kommer från pkpush (`apps/pkpush`) när ett push-meddelande kommit till en app
+som inte lyssnar: skalet tinar appen, tänder skärmen om prioriteten är hög, och startar appen i
+bakgrunden om den inte kör. En fryst app (viloläget, skärmen av) tinas för sig och kör sedan tills
+skärmen släcks nästa gång; skärmen förblir av. Det fungerar så länge plattan inte sover: i s2idle
+(efter två minuter utan ljud) tar ingen emot nätet, och push kommer först när något annat väcker
+plattan (strömknappen), då pkpush hämtar det som kommit. Push under s2idle kräver RTC-cykler eller
+WoWLAN, som inte är gjorda (`apps/pkpush/README.md`). pkpush kör som appanvändaren och når inte `/run/pekskal`; den
+skickar till väckningssocketen `/run/pekskal-wake.sock` (`--wake-sock`, "" = av), som ägs av
+appanvändaren (0600) och bara tar `wake`, från appanvändaren eller root.
 
 Svaret skrivs på stdout och börjar med `ok` (status 0) eller `fel` (status 1); status 2 om skalet
 inte gick att nå. Skärmdumpen är det skalet komponerat (det som visas eller visas i nästa

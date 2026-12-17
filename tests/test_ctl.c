@@ -28,6 +28,7 @@
 #include "surface.h"
 #include "timelog.h"
 #include "ui_shell.h"
+#include "wake.h"
 #include "wl_app.h"
 #include "wl_keymap.h"
 #include "wl_client.h"
@@ -756,6 +757,130 @@ static void test_power(void)
 	rig_close();
 }
 
+static int thawed[PK_APP_MAX];
+static void fake_thaw(void *data, int app)
+{
+	(void)data;
+	thawed[app]++;
+}
+
+/* En klient till väckningssocketen; -1 om den avvisades (svaret i *why). */
+static int wake_connect(char *why, size_t len)
+{
+	int sv[2];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv))
+		return -1;
+	if (pk_ctl_add_wake_client(&S.ctl, sv[0])) {
+		ssize_t n = recv(sv[1], why, len - 1, MSG_DONTWAIT);
+		why[n > 0 ? n : 0] = 0;
+		close(sv[1]);
+		return -1;
+	}
+	return sv[1];
+}
+
+/* Pumpa skalet (och skörda barn) tills cond, högst ms. */
+#define RUN_UNTIL(cond, ms)                                             \
+	do {                                                            \
+		uint64_t _end = pk_now_us() + (uint64_t)(ms) * 1000;    \
+		while (!(cond) && pk_now_us() < _end) {                 \
+			pk_loop_once(&S.loop, 5);                       \
+			pk_app_reap(&S.app);                            \
+		}                                                       \
+	} while (0)
+
+/*
+ * wake APPID [hög] (pkpush): appen med push=APPID startas i bakgrunden (visas inte), en som kör
+ * tinas; hög tänder skärmen. Väckningssocketen: appanvändaren eller root, och bara wake.
+ */
+static void test_wake(void)
+{
+	if (rig_open())
+		return;
+	char why[600], cwd[256], conf[1024], rep[192];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/wake-app.txt", tmpdir);
+	snprintf(conf, sizeof(conf), "Chatt|exec %s/launch_client -c 00ff00 %s|push=org.ex.chatt\nAnnan|annan\n"
+		 "Trasig|/finns/inte/alls|push=trasig\n", cwd, rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 3);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	CHECK(!strcmp(S.app.e[0].push, "org.ex.chatt") && !S.app.e[1].push[0]);
+
+	/* Parsning. */
+	struct pk_ctl_cmd c;
+	const char *err;
+	CHECK_EQ(pk_ctl_parse("wake org.ex.chatt hög", &c, &err), 0);
+	CHECK(c.op == PK_CTL_WAKE && c.n[0] == 1 && !strcmp(c.arg, "org.ex.chatt"));
+	CHECK_EQ(pk_ctl_parse("wake a", &c, &err), 0);
+	CHECK(c.n[0] == 0);
+	CHECK_EQ(pk_ctl_parse("wake", &c, &err), -1);
+	CHECK_EQ(pk_ctl_parse("wake a låg", &c, &err), -1);
+	CHECK_EQ(pk_ctl_parse("wake a hög x", &c, &err), -1);
+
+	/* Andra än appanvändaren och root avvisas; appanvändaren får bara wake. */
+	S.ctl.wake_uid = 1000;
+	fake_uid = 1001;
+	CHECK_EQ(wake_connect(why, sizeof(why)), -1);
+	CHECK_STR(why, "fel bara appanvändaren och root");
+	fake_uid = 1000;
+	CHECK_EQ(ctl_connect(why, sizeof(why)), -1); /* kontrollsocketen: fortfarande bara root */
+	int fd = wake_connect(why, sizeof(why));
+	CHECK(fd >= 0);
+	if (fd < 0) {
+		rig_close();
+		return;
+	}
+	CHECK_STR(cmd(fd, "state", NULL), "fel bara wake");
+	CHECK_STR(cmd(fd, "wake org.ex.chatt", NULL), "fel ingen väckning");
+	struct pk_wake w = { .app = &S.app, .power = &S.power, .thaw = fake_thaw };
+	S.ctl.wake = &w;
+	CHECK_STR(cmd(fd, "wake okänd.app", NULL), "fel ingen app med push=okänd.app");
+	CHECK_STR(cmd(fd, "wake trasig", NULL), "ok startar Trasig"); /* fork går; exec går fel i barnet */
+	RUN_UNTIL(!S.app.e[2].pid, 2000);
+
+	/* Skärmen av, inte hög: appen startas i bakgrunden och tinas, skärmen förblir av. */
+	pk_power_action(&S.power, PK_POWER_SHORT, pk_now_us());
+	pk_loop_once(&S.loop, 0);
+	CHECK(!pk_power_screen_on(&S.power));
+	CHECK_STR(cmd(fd, "wake org.ex.chatt", NULL), "ok startar Chatt");
+	CHECK(S.app.e[0].pid > 0 && S.app.e[0].launching);
+	CHECK_EQ(S.app.loading, -1); /* ingen laddare i bakgrunden */
+	CHECK_EQ(thawed[0], 1);
+	CHECK(!pk_power_screen_on(&S.power));
+	/* Den ansluter och mappar, men visas inte: hemmet står kvar. */
+	RUN_UNTIL(!S.app.e[0].launching, 3000);
+	CHECK(!S.app.e[0].launching && S.app.e[0].client);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_EQ(S.app.pending, -1);
+	CHECK_EQ(S.app.loading, -1);
+	/* Kör redan: bara tinad. Hög: skärmen tänds, det som visas ändras inte. */
+	CHECK_STR(cmd(fd, "wake org.ex.chatt hög", NULL), "ok kör Chatt");
+	CHECK_EQ(thawed[0], 2);
+	CHECK(pk_power_screen_on(&S.power));
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_STR(cmd(fd, "wake org.ex.chatt hög", NULL), "ok kör Chatt"); /* på redan: förblir på */
+	CHECK(pk_power_screen_on(&S.power));
+	/* Ett tryck på rutan visar den som vanligt. */
+	S.ui.home.on_app(S.ui.home.app_data, 0);
+	CHECK_EQ(S.app.cur, 0);
+	close(fd);
+
+	/* Root på kontrollsocketen får också väcka. */
+	fake_uid = 0;
+	fd = ctl_connect(why, sizeof(why));
+	CHECK_STR(cmd(fd, "wake org.ex.chatt", NULL), "ok kör Chatt");
+	close(fd);
+
+	S.app.close_ms = S.app.term_ms = 200;
+	pk_app_close(&S.app, 0);
+	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[0].client, 3000);
+	CHECK(!S.app.e[0].pid);
+	rig_close();
+	unlink(rep);
+}
+
 /* Den riktiga socketen: katalog 0700, socket 0600, SO_PEERCRED. Hoppas över om sandlådan inte
  * låter oss binda en socket i filsystemet. */
 static void test_listen(void)
@@ -804,9 +929,26 @@ static void test_listen(void)
 	CHECK(access(want, R_OK) == 0);
 	unlink(want);
 
+	/* Väckningssocketen: vår (appanvändaren), 0600; vi släpps in med riktig SO_PEERCRED men får
+	 * bara skicka wake. En gammal socket tas bort. */
+	char wpath[300];
+	snprintf(wpath, sizeof(wpath), "%s/wake.sock", tmpdir);
+	CHECK_EQ(pk_ctl_listen_wake(&S.ctl, "relativ.sock", geteuid()), -1);
+	CHECK_EQ(pk_ctl_listen_wake(&S.ctl, wpath, geteuid()), 0);
+	CHECK(stat(wpath, &st) == 0 && S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0600 && st.st_uid == geteuid());
+	S.ctl.peer_uid = real_peer_uid;
+	snprintf(a.sun_path, sizeof(a.sun_path), "%.*s", (int)sizeof(a.sun_path) - 1, wpath);
+	fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	CHECK_EQ(connect(fd, (struct sockaddr *)&a, sizeof(a)), 0);
+	CHECK_STR(cmd(fd, "state", NULL), "fel bara wake");
+	CHECK_STR(cmd(fd, "wake x", NULL), "fel ingen väckning");
+	close(fd);
+	S.ctl.peer_uid = fake_peer_uid;
+
 	/* En gammal socket från ett skal som dog tas bort; finish tar bort den nya. */
 	pk_ctl_finish(&S.ctl);
 	CHECK(access(path, F_OK) != 0);
+	CHECK(access(wpath, F_OK) != 0);
 	rmdir(dir);
 	pk_ctl_init(&S.ctl, &S.loop, &S.app, NULL, on_touch, NULL, NULL);
 	rig_close();
@@ -827,6 +969,7 @@ int main(void)
 	test_parse();
 	test_shell();
 	test_power();
+	test_wake();
 	test_listen();
 	char p[256];
 	snprintf(p, sizeof(p), "%s/skärm.png", tmpdir);

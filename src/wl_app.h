@@ -80,6 +80,7 @@ struct pk_app_entry {
 	bool audio;               /* '|ljud' i applistan */
 	bool mouse;               /* '|mus' i applistan */
 	bool background;          /* '|bakgrund' i applistan: fryses inte när skärmen släcks */
+	char push[PK_APP_PUSH_MAX]; /* '|push=APPID' i applistan, "" = ingen */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */
 	bool launching;           /* startad, lever och har inte visat något än */
@@ -148,6 +149,10 @@ void pk_app_finish(struct pk_app *a);
 void pk_app_reap(struct pk_app *a);
 /* 'release' till pkspelare på path, utan att vänta på svaret. */
 void pk_app_release_audio(const char *path);
+/* Starta app i om den inte kör (kör den, eller startar den redan: 0). show: visas när den mappar,
+ * som efter ett tryck på rutan; annars i bakgrunden tills den visas. -1 om den inte gick att
+ * starta (okänd, inget kommando, ingen användare, fork). */
+int pk_app_start(struct pk_app *a, int i, bool show);
 /* Visa app i (en ansluten klient), eller hemmet (-1). */
 void pk_app_show(struct pk_app *a, int i);
 /* Stäng app i: hemmet visas, close till klienten, sedan SIGTERM och SIGKILL om den dröjer. En app som
@@ -162,6 +167,8 @@ enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us);
  * En app som startar fryses som de andra; dess laddare står kvar, med ringen stilla tills
  * skärmen tänds. Antalet frysta efteråt. */
 int pk_app_freeze(struct pk_app *a, bool frozen);
+/* Tina en app (wake från pkpush): den kör tills skärmen släcks nästa gång. */
+void pk_app_thaw(struct pk_app *a, int i);
 /* Klockan har gått: göm raden om dess tid är ute, och nästa steg i laddarens ring. */
 void pk_app_tick(struct pk_app *a, uint64_t now_us);
 /* När pk_app_tick ska köras härnäst, 0 = aldrig. */

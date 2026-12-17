@@ -33,6 +33,13 @@
  *   sleep-state              vad som sover (sleep.h): 'ok skärm=på|av frysta=NAMN,…|- governor=…
  *                            suspend=om N s|spelar|hålls (ssh)|aldrig|- suspends=N
  *                            pek=avstängd|på|-'.
+ *   wake APPID [hög]         från pkpush: väck appen med '|push=APPID' (wake.h). Svar 'ok kör NAMN',
+ *                            'ok startar NAMN', 'fel ingen app med push=APPID' eller
+ *                            'fel NAMN gick inte att starta'.
+ *
+ * pkpush kör som appanvändaren och når inte kontrollsocketen (katalogen är root:s). För den finns
+ * en egen socket, väckningssocketen (pk_ctl_listen_wake, PK_CTL_WAKE_DEFAULT): ägd av
+ * appanvändaren, 0600, och där gäller bara 'wake', från appanvändaren eller root.
  *
  * Tryck och drag går genom samma väg som pekskärmen (touch-callbacken: volymlist, app,
  * tangentbord, tidslogg) men med en egen slot, PK_TOUCH_SYNTH_SLOT. Ett tryck eller drag åt
@@ -50,6 +57,7 @@
 #include "touch.h"
 
 #define PK_CTL_DEFAULT "/run/pekskal/ctl"
+#define PK_CTL_WAKE_DEFAULT "/run/pekskal-wake.sock"
 #define PK_CTL_SHOT_NAME "shot"
 #define PK_CTL_CLIENTS 4
 #define PK_CTL_LINE_MAX 512
@@ -76,14 +84,15 @@ enum pk_ctl_op {
 	PK_CTL_META,
 	PK_CTL_RESTART_AUDIO,
 	PK_CTL_SLEEP_STATE,
+	PK_CTL_WAKE,
 };
 
 struct pk_ctl_cmd {
 	enum pk_ctl_op op;
-	int n[5];  /* tap X Y, drag X1 Y1 X2 Y2 MS, vol N, power: 1 = long */
+	int n[5];  /* tap X Y, drag X1 Y1 X2 Y2 MS, vol N, power: 1 = long, wake: 1 = hög */
 	bool ppm;  /* shot -ppm */
 	/* shot: filen ("" = standard), key: texten avkodad (en specialtangent: PK_CTL_SPECIAL NAMN }),
-	 * show: namnet */
+	 * show: namnet, wake: APPID */
 	char arg[PK_CTL_LINE_MAX];
 };
 
@@ -97,24 +106,30 @@ int pk_ctl_special(const char *name, size_t len, uint32_t *keysym, uint32_t *mod
 struct pk_app;
 struct pk_volume;
 struct pk_power;
+struct pk_wake;
 
 struct pk_ctl {
 	struct pk_loop *loop;
 	struct pk_app *app;    /* ui, comp och wl nås genom appen */
 	struct pk_volume *vol; /* NULL = ingen volym */
 	struct pk_power *power; /* sätts efter pk_ctl_init; NULL = ingen strömknapp */
+	struct pk_wake *wake;   /* sätts efter pk_ctl_init; NULL = 'wake' går inte */
 	pk_touch_cb touch;     /* samma som pekskärmens */
 	void *touch_data;
 	FILE *log;
 	/* Klientens uid (SO_PEERCRED). Tester sätter en egen. -1 om den inte gick att läsa. */
 	int (*peer_uid)(int fd, uid_t *uid);
 	int lfd; /* lyssnar, -1 = ingen socket */
+	int wfd; /* väckningssocketen lyssnar, -1 = ingen */
+	uid_t wake_uid; /* den som får väcka utöver root */
 	int tfd; /* tryckets timer */
 	int cl[PK_CTL_CLIENTS]; /* -1 = ledig */
 	/* Avvisad: har fått sitt 'fel', stängs när det den skickat är läst. Stängs en unix-socket
 	 * med oläst data får klienten ECONNRESET i stället för svaret. */
 	bool rejected[PK_CTL_CLIENTS];
+	bool wake_only[PK_CTL_CLIENTS]; /* från väckningssocketen: bara 'wake' */
 	char path[PK_CTL_PATH_MAX];
+	char wake_path[PK_CTL_PATH_MAX];
 	char dir[PK_CTL_PATH_MAX];
 	/* Pågående tryck eller drag. fd: den som väntar på svar, -1 = ingen (gått). */
 	struct {
@@ -134,9 +149,16 @@ int pk_ctl_init(struct pk_ctl *c, struct pk_loop *loop, struct pk_app *app, stru
  * 0600; en gammal socket tas bort. -1 vid fel (orsaken i loggen).
  */
 int pk_ctl_listen(struct pk_ctl *c, const char *path);
+/*
+ * Väckningssocketen på path (direkt i en katalog som /run): en gammal tas bort, den nya blir
+ * uid:s, 0600. Bara 'wake', och bara från uid eller root. -1 vid fel (orsaken i loggen).
+ */
+int pk_ctl_listen_wake(struct pk_ctl *c, const char *path, uid_t uid);
 /* En ansluten klient (från accept eller en socketpair i tester). Inte root, eller fullt: svar
  * 'fel …', -1; fd:n stängs när det klienten skickat är läst (ledig plats) eller direkt. */
 int pk_ctl_add_client(struct pk_ctl *c, int fd);
+/* Samma för väckningssocketen: root eller wake_uid släpps in, och får bara skicka 'wake'. */
+int pk_ctl_add_wake_client(struct pk_ctl *c, int fd);
 /* Stäng allt och ta bort socketen. Går bra på en nollställd struct som aldrig startats. */
 void pk_ctl_finish(struct pk_ctl *c);
 

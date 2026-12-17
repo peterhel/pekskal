@@ -26,6 +26,7 @@
 #include "cgroup.h"
 #include "appwatch.h"
 #include "ctl.h"
+#include "wake.h"
 #include "display.h"
 #include "logbuf.h"
 #include "loop.h"
@@ -79,6 +80,7 @@ struct shell {
 	uint64_t last_input; /* senaste tryck eller knapp: loggen väntar 200 ms efter den */
 	uint64_t flush_max;  /* längsta loggskrivning sedan mätraden; räknas inte i loopens varv */
 	struct pk_ctl ctl;   /* kontrollsocketen (pkctl) */
+	struct pk_wake wake; /* 'wake' från pkpush */
 	int exit_status;     /* Starta om skalet: PK_POWER_RESTART_STATUS, annars 0 */
 	struct pk_appwatch aw; /* applistornas filer; fd -1 = läses bara vid start */
 	const char *apps, *app_cmd, *app_user; /* --apps, --app, --app-user: som vid start */
@@ -604,6 +606,12 @@ static const char *sleep_hold(void *data)
 	return pk_sleep_ssh_sessions("/proc") ? "ssh" : NULL;
 }
 
+/* wake från pkpush: appens cgroup tinas (viloläget fryser apparna när skärmen släcks). */
+static void wake_thaw(void *data, int app)
+{
+	pk_app_thaw(data, app);
+}
+
 static const struct pk_sleep_ops sleep_ops = {
 	.freeze = sleep_freeze,
 	.playing = sleep_playing,
@@ -705,6 +713,7 @@ static void usage(void)
 			"                [--swap-xy] [--invert-x] [--invert-y]\n"
 			"                [--card-id ID (rt5640)] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose]\n"
 			"                [--nice N (-10)] [--ctl SÖKVÄG (/run/pekskal/ctl, \"\" = av)]\n"
+			"                [--wake-sock SÖKVÄG (/run/pekskal-wake.sock, \"\" = av)]\n"
 			"                [--power DEV (\"\" = rör inte strömknappen)]\n"
 			"                [--audio-module NAMN (ljudprocessorns, ur sysfs; annars " PK_AUDIO_MODULE ")]\n"
 			"                [--cgroup KATALOG (skalets egen, \"\" = frys inga appar)]\n"
@@ -789,7 +798,7 @@ int main(int argc, char **argv)
 	bool inhibit = true;
 	bool verbose = false;
 	int nice = PK_PRIO_DEFAULT_NICE;
-	const char *ctl = PK_CTL_DEFAULT;
+	const char *ctl = PK_CTL_DEFAULT, *wake_sock = PK_CTL_WAKE_DEFAULT;
 	static const struct option opts[] = {
 		{ "card", required_argument, NULL, 'c' },
 		{ "input", required_argument, NULL, 'i' },
@@ -811,6 +820,7 @@ int main(int argc, char **argv)
 		{ "verbose", no_argument, NULL, 'v' },
 		{ "nice", required_argument, NULL, 'n' },
 		{ "ctl", required_argument, NULL, 'S' },
+		{ "wake-sock", required_argument, NULL, 'W' },
 		{ "power", required_argument, NULL, 'P' },
 		{ "audio-module", required_argument, NULL, 'M' },
 		{ "cgroup", required_argument, NULL, 'G' },
@@ -836,6 +846,7 @@ int main(int argc, char **argv)
 		case 'j': jack = optarg; break;
 		case 'v': verbose = true; break;
 		case 'S': ctl = optarg; break;
+		case 'W': wake_sock = optarg; break;
 		case 'P': power = optarg; break;
 		case 'G': cgroup = optarg; break;
 		case 'I': inhibit = false; break;
@@ -1063,10 +1074,16 @@ int main(int argc, char **argv)
 	/* Utan kontrollsocket går skalet som vanligt. */
 	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {
 		s.ctl.power = &s.power;
+		s.wake = (struct pk_wake){ .app = &s.app, .power = &s.power, .thaw = wake_thaw, .thaw_data = &s.app };
+		s.ctl.wake = &s.wake;
 		if (pk_ctl_listen(&s.ctl, ctl))
 			fprintf(stderr, "pekskal: ingen kontrollsocket\n");
 		else
 			fprintf(stderr, "pekskal: kontrollsocket %s\n", ctl);
+		/* pkpush kör som appanvändaren. */
+		uid_t wake_uid = s.app.user.drop ? s.app.user.uid : getuid();
+		if (*wake_sock && !pk_ctl_listen_wake(&s.ctl, wake_sock, wake_uid))
+			fprintf(stderr, "pekskal: väckningssocket %s (uid %d)\n", wake_sock, (int)wake_uid);
 	}
 	ret = pk_loop_run(&s.loop) ? 1 : s.exit_status;
 

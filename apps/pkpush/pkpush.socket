@@ -1,0 +1,19 @@
+# pkpush:s socket (UnifiedPush i pekskal): appar registrerar sig och lyssnar här. systemd håller
+# den, så att den finns kvar när pkpush startas om; anslutningar under omstarten väntar i kön.
+#
+# Installera: den här filen och pkpush.service i /etc/systemd/system/, sedan
+# systemctl daemon-reload && systemctl enable --now pkpush.socket pkpush.service.
+#
+# Direkt i /run, som pkspelare.socket: /run/user/UID finns bara medan appanvändaren är inloggad.
+[Unit]
+Description=pkpush:s socket (UnifiedPush i pekskal)
+
+[Socket]
+ListenSequentialPacket=/run/pkpush.sock
+SocketUser=phablet
+SocketGroup=phablet
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

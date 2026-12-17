@@ -288,6 +288,12 @@ int pk_app_freeze(struct pk_app *a, bool frozen)
 	return n;
 }
 
+void pk_app_thaw(struct pk_app *a, int i)
+{
+	if (i >= 0 && i < PK_APP_MAX && a->e[i].used)
+		thaw(&a->e[i]);
+}
+
 void pk_app_close(struct pk_app *a, int i)
 {
 	if (i < 0 || i >= PK_APP_MAX || !a->e[i].used)
@@ -337,7 +343,10 @@ void pk_app_release_audio(const char *path)
 		close(fd);
 }
 
-static void launch(struct pk_app_entry *e)
+static bool running(const struct pk_app_entry *e);
+
+/* Starta appen. show: visas när den mappar (som ett tryck på rutan); annars i bakgrunden. */
+static void launch(struct pk_app_entry *e, bool show)
 {
 	struct pk_app *a = e->a;
 	int sv[2];
@@ -369,7 +378,9 @@ static void launch(struct pk_app_entry *e)
 	if (!e->launch_timer)
 		e->launch_timer = pk_wl_add_timer(a->wl, on_launch_timeout, e);
 	set_launching(e, true);
-	show_loader(a, e); /* visas när den mappar */
+	/* Laddaren, och appen visas när den mappar. I bakgrunden (wake från pkpush): ingetdera. */
+	if (show)
+		show_loader(a, e);
 }
 
 static void on_app(void *data, int app)
@@ -395,7 +406,20 @@ static void on_app(void *data, int app)
 	else if (e->client || e->pid)
 		pk_app_close(a, app); /* kör men går inte att visa: stäng, sedan kan den startas igen */
 	else if (e->cmd[0] && a->can_launch)
-		launch(e);
+		launch(e, true);
+}
+
+int pk_app_start(struct pk_app *a, int i, bool show)
+{
+	if (i < 0 || i >= PK_APP_MAX || !a->e[i].used)
+		return -1;
+	struct pk_app_entry *e = &a->e[i];
+	if (running(e))
+		return 0;
+	if (!e->cmd[0] || !a->can_launch)
+		return -1;
+	launch(e, show);
+	return e->pid ? 0 : -1;
 }
 
 static void on_map(void *data, struct wl_client *c, bool mapped)
@@ -498,6 +522,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	snprintf(e->name, sizeof(e->name), "%s", d->name);
 	snprintf(e->cmd, sizeof(e->cmd), "%s", d->cmd);
 	snprintf(e->icon, sizeof(e->icon), "%s", d->icon);
+	snprintf(e->push, sizeof(e->push), "%s", d->push);
 	snprintf(e->cat, sizeof(e->cat), "%s", d->cat);
 	e->color = color;
 	e->landscape = d->landscape;
@@ -540,6 +565,7 @@ void pk_app_update_apps(struct pk_app *a, const struct pk_applist *l)
 			fprintf(stderr, "pekskal: %s finns inte längre i applistan; rutan tas bort när den gått\n", e->name);
 			e->unknown = true;
 			e->cmd[0] = 0;
+			e->push[0] = 0;
 		}
 	}
 	/* Resten i listans ordning på de lediga rutorna. */

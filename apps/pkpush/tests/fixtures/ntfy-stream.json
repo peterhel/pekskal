@@ -1,0 +1,7 @@
+{"id":"Xq7bTyHn5e2p","time":1766000000,"event":"open","topic":"upAbCdEfGhIjKlMn,upZyXwVuTsRqPoNm"}
+{"id":"tw5vNp1ZsK9q","time":1766000045,"event":"keepalive","topic":"upAbCdEfGhIjKlMn,upZyXwVuTsRqPoNm"}
+{"id":"hJ3kLm9PqR2s","time":1766000051,"expires":1766043251,"event":"message","topic":"upAbCdEfGhIjKlMn","message":"{\"type\":\"msg\",\"text\":\"Hej åäö 😀\\n\"}"}
+{"id":"aB4cD5eF6gH7","time":1766000060,"expires":1766043260,"event":"message","topic":"upZyXwVuTsRqPoNm","priority":5,"message":"AAEC/f7/","encoding":"base64"}
+{"id":"pQ8rS9tU0vW1","time":1766000070,"event":"poll_request","topic":"upAbCdEfGhIjKlMn","message":"New message","poll_id":"x"}
+inte json
+{"id":"zZ1yY2xX3wW4","time":1766000080,"event":"message","topic":"upAbCdEfGhIjKlMn","priority":4,"title":"t","message":"rad1\r\nrad2\ttab"}
