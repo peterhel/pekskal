@@ -76,6 +76,15 @@ int pk_surface_alloc_rot(struct pk_comp *c, enum pk_surface_id id, int x, int y,
 	return 0;
 }
 
+void pk_surface_free(struct pk_comp *c, enum pk_surface_id id)
+{
+	struct pk_surface *s = &c->surf[id];
+	if (s->visible)
+		damage(c, s->rect);
+	free(s->fb.px);
+	*s = (struct pk_surface){ 0 };
+}
+
 void pk_surface_from_screen(const struct pk_surface *s, int x, int y, int *sx, int *sy)
 {
 	x -= s->rect.x;

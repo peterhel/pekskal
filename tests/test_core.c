@@ -150,6 +150,15 @@ static void test_surface_lock(void)
 	c.lock = true;
 	CHECK_EQ(pk_surface_alloc(&c, PK_SURF_BG, 0, 0, 512, 512), 0);
 	CHECK(locked_kb() >= before + 1024);
+	/* En yta som släpps: låset går, och syntes den skadas den. */
+	CHECK_EQ(pk_surface_alloc(&c, PK_SURF_LOAD, 0, 0, 512, 512), 0);
+	pk_surface_set_visible(&c, PK_SURF_LOAD, true);
+	CHECK(locked_kb() >= before + 2048);
+	c.cur.n = 0;
+	pk_surface_free(&c, PK_SURF_LOAD);
+	CHECK(!c.surf[PK_SURF_LOAD].fb.px && !c.surf[PK_SURF_LOAD].visible);
+	CHECK_EQ(c.cur.n, 1);
+	CHECK(locked_kb() < before + 2048);
 	pk_comp_finish(&c);
 	CHECK_EQ(locked_kb(), before); /* free = munmap, låset går med */
 }
