@@ -1,17 +1,19 @@
 /*
  * Appen som test_wl startar via app-rutorna. Skriver det den ärvde till RAPPORT (uid, öppna
- * fd:er, signalmask, WAYLAND_SOCKET, XDG_RUNTIME_DIR, nice, ioprio), ansluter via WAYLAND_SOCKET och visar ett
+ * fd:er, signalmask, WAYLAND_SOCKET, XDG_RUNTIME_DIR, nice, ioprio, XDG_ACTIVATION_TOKEN,
+ * DESKTOP_STARTUP_ID), ansluter via WAYLAND_SOCKET och visar ett
  * enfärgat fönster i den storlek configure säger; ritar om vid varje configure. Lägger sedan
  * till en rad i RAPPORT per händelse: enter, leave, key (och 'keycode K mods M'), close,
  * 'touch X Y' (wl_touch down), 'configure B H', 'caps C' (wl_seat.capabilities).
  *
- *   launch_client [-c RRGGBB] [-m] [-i] [-t] [-e] [-r] [RAPPORT]
+ *   launch_client [-c RRGGBB] [-m] [-i] [-t] [-e] [-r] [-a] [RAPPORT]
  *   -c  färgen (2468ac)
  *   -m  ett vitt hörn, 8x8, uppe till vänster i bilden (syns om bilden visas vriden)
  *   -i  strunta i close och tangenter (annars avslutar båda)
  *   -t  strunta i SIGTERM
  *   -e  vid tangent: ett protokollfel (klienten kopplas bort) och sedan vänta, levande
  *   -r  en ny buffert i den nya storleken när configure ändrar den (annars samma buffert igen)
+ *   -a  som GTK: efter första bilden xdg_activation_v1.activate med XDG_ACTIVATION_TOKEN
  */
 #include <dirent.h>
 #include <linux/ioprio.h>
@@ -26,17 +28,19 @@
 
 #include <wayland-client.h>
 
+#include "xdg-activation-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 static struct wl_compositor *comp;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wm;
 static struct wl_seat *seat;
+static struct xdg_activation_v1 *act;
 static struct wl_surface *surf;
 static struct wl_buffer *buf;
 static struct xdg_surface *xs;
 static struct wl_display *dpy;
-static int cfg_w, cfg_h, configured, quit, ignore, fail, mark, resize, buf_w, buf_h;
+static int cfg_w, cfg_h, configured, quit, ignore, fail, mark, resize, activate, buf_w, buf_h;
 static uint32_t mods; /* wl_keyboard.modifiers: depressed */
 static uint32_t color = 0xff2468ac;
 static FILE *rep;
@@ -74,6 +78,8 @@ static void report(void)
 	fprintf(f, "blocked=%d\n", blocked);
 	fprintf(f, "wayland_socket=%s\n", getenv("WAYLAND_SOCKET") ? getenv("WAYLAND_SOCKET") : "");
 	fprintf(f, "xdg_runtime_dir=%s\n", getenv("XDG_RUNTIME_DIR") ? getenv("XDG_RUNTIME_DIR") : "");
+	fprintf(f, "activation_token=%s\n", getenv("XDG_ACTIVATION_TOKEN") ? getenv("XDG_ACTIVATION_TOKEN") : "");
+	fprintf(f, "startup_id=%s\n", getenv("DESKTOP_STARTUP_ID") ? getenv("DESKTOP_STARTUP_ID") : "");
 	fprintf(f, "nice=%d\n", getpriority(PRIO_PROCESS, 0));
 	fprintf(f, "ioprio=%ld\n", syscall(SYS_ioprio_get, IOPRIO_WHO_PROCESS, 0));
 	fflush(f);
@@ -245,6 +251,8 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
 	else if (!strcmp(iface, xdg_wm_base_interface.name)) {
 		wm = wl_registry_bind(r, name, &xdg_wm_base_interface, 1);
 		xdg_wm_base_add_listener(wm, &wm_l, NULL);
+	} else if (!strcmp(iface, xdg_activation_v1_interface.name)) {
+		act = wl_registry_bind(r, name, &xdg_activation_v1_interface, 1);
 	} else if (!strcmp(iface, wl_seat_interface.name)) {
 		seat = wl_registry_bind(r, name, &wl_seat_interface, 5);
 		wl_seat_add_listener(seat, &seat_l, NULL);
@@ -255,7 +263,7 @@ static const struct wl_registry_listener reg_l = { .global = global, .global_rem
 
 int main(int argc, char **argv)
 {
-	for (int o; (o = getopt(argc, argv, "c:miter")) != -1;) {
+	for (int o; (o = getopt(argc, argv, "c:mitera")) != -1;) {
 		switch (o) {
 		case 'c': color = 0xff000000 | (uint32_t)strtoul(optarg, NULL, 16); break;
 		case 'm': mark = 1; break;
@@ -263,6 +271,7 @@ int main(int argc, char **argv)
 		case 't': signal(SIGTERM, SIG_IGN); break;
 		case 'e': fail = 1; break;
 		case 'r': resize = 1; break;
+		case 'a': activate = 1; break;
 		default: return 2;
 		}
 	}
@@ -289,6 +298,12 @@ int main(int argc, char **argv)
 	if (make_buffer(cfg_w > 0 ? cfg_w : 100, cfg_h > 0 ? cfg_h : 100))
 		return 5;
 	redraw();
+	const char *token = getenv("XDG_ACTIVATION_TOKEN");
+	if (activate && act && token) {
+		xdg_activation_v1_activate(act, token, surf);
+		unsetenv("XDG_ACTIVATION_TOKEN");
+		event("activate");
+	}
 	while (!quit && wl_display_dispatch(dpy) >= 0)
 		;
 	wl_display_disconnect(dpy);

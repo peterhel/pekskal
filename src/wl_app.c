@@ -529,7 +529,9 @@ static void launch(struct pk_app_entry *e, bool show)
 	char cg[PK_CG_PATH_MAX + 16];
 	e->in_cg = a->cg && !pk_cg_app_dir(a->cg, index_of(a, e), cg, sizeof(cg));
 	e->frozen = false;
-	pid_t pid = pk_launch(e->cmd, &a->user, sv[1], e->in_cg ? cg : NULL);
+	char token[PK_WL_TOKEN_LEN + 1];
+	bool tok = !pk_wl_launch_token(a->wl, c, token);
+	pid_t pid = pk_launch(e->cmd, &a->user, sv[1], e->in_cg ? cg : NULL, tok ? token : NULL);
 	close(sv[1]); /* barnet har sin kopia; dör det får servern HUP och släpper klienten */
 	if (pid < 0)
 		return;

@@ -68,6 +68,12 @@ annan). En dold app som ber om sin egen token får ingen giltig, och visas bara 
 i listan. Är skärmen av tänds den först, som efter ett kort tryck på strömknappen. Varje försök
 står i loggen.
 
+En app som skalet startar får en egen startnyckel i miljön, `XDG_ACTIVATION_TOKEN` och
+`DESKTOP_STARTUP_ID` (GTK 4 och GTK 3 läser var sin), så att den inte står som 'vill visas utan
+giltig token' när den visar sitt första fönster. Nyckeln gäller en gång, bara för den appens
+klient och i 60 s. Med den visas appen när fönstret kommer om den fortfarande är vald; har man gått
+Hem under starten, eller startades den i bakgrunden (`wake`), visas den inte (utom med `|väck`).
+
 Listan läses om medan skalet kör när någon av filerna skrivs, byts ut (rename) eller tas bort
 (inotify på katalogerna, 300 ms efter den senaste ändringen; en katalog som inte fanns vid start
 bevakas inte). Nya appar får rutor och borttagna försvinner. En app som kör står kvar på sin ruta:

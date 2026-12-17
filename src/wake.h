@@ -12,7 +12,9 @@
  * (Linphone) med '|bakgrund' när ett samtal kommer, ber om att få visa sitt fönster. Med en
  * betrodd token, eller utan för en app med '|väck' i applistan, tinas den, tänds skärmen om den är
  * av (som ett kort tryck på strömknappen) och appen visas (pk_app_show). Annars händer inget. Allt
- * loggas på stderr.
+ * loggas på stderr. Med startnyckeln (XDG_ACTIVATION_TOKEN, wl_launch.h) visas en app som startar
+ * bara om den fortfarande är vald (laddaren visas): Hem under starten, eller en start i bakgrunden,
+ * gäller, utom för en app med '|väck'.
  */
 #ifndef PK_WAKE_H
 #define PK_WAKE_H
@@ -40,8 +42,9 @@ enum pk_wake_result {
 /* Väck appen med push-id push. *app: dess index (-1 om ingen). */
 enum pk_wake_result pk_wake(struct pk_wake *w, const char *push, bool high, uint64_t now_us, int *app);
 
-/* Klienten c vill visas (pk_wl_activate_cb). true = den visas nu (eller visades redan). */
+/* Klienten c vill visas (pk_wl_activate_cb). true = den visas nu (eller visades redan), eller när
+ * fönstret kommer (en start med startnyckeln). */
 struct wl_client;
-bool pk_wake_activate(struct pk_wake *w, struct wl_client *c, bool trusted, uint64_t now_us);
+bool pk_wake_activate(struct pk_wake *w, struct wl_client *c, bool trusted, bool launch, uint64_t now_us);
 
 #endif

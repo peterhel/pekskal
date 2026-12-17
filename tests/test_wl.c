@@ -680,15 +680,16 @@ static void test_multi(void)
 static struct {
 	int n;
 	struct wl_client *c;
-	bool trusted, grant;
+	bool trusted, launch, grant;
 } ACT;
 
-static bool srv_activate(void *data, struct wl_client *c, bool trusted)
+static bool srv_activate(void *data, struct wl_client *c, bool trusted, bool launch)
 {
 	(void)data;
 	ACT.n++;
 	ACT.c = c;
 	ACT.trusted = trusted;
+	ACT.launch = launch;
 	return ACT.grant;
 }
 
@@ -774,6 +775,34 @@ static void test_activation(void)
 	CHECK_EQ(APP_PX(), 0x00ff00);
 	CHECK_EQ(tc_error(a), 0);
 	CHECK_EQ(tc_error(b), 0);
+
+	/* Startnyckel för A: dold eller inte, betrodd för A en gång; B kan inte använda den, och
+	 * den står kvar efter B:s försök. */
+	ACT.grant = false;
+	char key[PK_WL_TOKEN_LEN + 1], key2[PK_WL_TOKEN_LEN + 1];
+	CHECK_EQ(pk_wl_launch_token(S.wl, wa, key), 0);
+	CHECK_EQ(pk_wl_launch_token(S.wl, wa, key2), 0);
+	CHECK_EQ(strlen(key), PK_WL_TOKEN_LEN);
+	CHECK(strcmp(key, key2));
+	int n = ACT.n;
+	tc_activate(b, key);
+	pump(a, b);
+	CHECK_EQ(ACT.n, n + 1);
+	CHECK(ACT.c == wb && !ACT.trusted && !ACT.launch);
+	tc_activate(a, key);
+	pump(a, b);
+	CHECK(ACT.c == wa && ACT.trusted && ACT.launch);
+	tc_activate(a, key);
+	pump(a, b);
+	CHECK(ACT.c == wa && !ACT.trusted && !ACT.launch);
+	/* En vanlig betrodd token är ingen startnyckel. */
+	pk_wl_show(S.wl, wa);
+	tc_get_token(a, false);
+	pump(a, b);
+	tc_activate(b, sa.token);
+	pump(a, b);
+	CHECK(ACT.c == wb && ACT.trusted && !ACT.launch);
+	CHECK_EQ(pk_wl_launch_token(S.wl, NULL, key), -1);
 
 	/* Två commit: protokollfel. */
 	tc_get_token(a, true);
@@ -3498,9 +3527,9 @@ static void act_thaw(void *data, int app)
 	act_thawed++;
 }
 
-static bool app_activate(void *data, struct wl_client *c, bool trusted)
+static bool app_activate(void *data, struct wl_client *c, bool trusted, bool launch)
 {
-	return pk_wake_activate(data, c, trusted, pk_now_us());
+	return pk_wake_activate(data, c, trusted, launch, pk_now_us());
 }
 
 static int app_of(struct wl_client *c)
@@ -3594,6 +3623,81 @@ static void test_apps_activation(void)
 	pump(NULL, NULL);
 	app_rig_close();
 	fclose(logf);
+}
+
+static int key_acts, key_launch;
+
+static bool key_activate(void *data, struct wl_client *c, bool trusted, bool launch)
+{
+	key_acts++;
+	key_launch += launch;
+	return pk_wake_activate(data, c, trusted, launch, pk_now_us());
+}
+
+/* Raden 'namn=värde' ur rapporten, "" om den saknas. */
+static const char *rep_value(const char *path, const char *name, char *out, size_t size)
+{
+	char *rep = slurp(path), *p = rep ? strstr(rep, name) : NULL;
+	out[0] = 0;
+	if (p) {
+		p += strlen(name);
+		snprintf(out, size, "%.*s", (int)strcspn(p, "\n"), p);
+	}
+	return out;
+}
+
+/*
+ * Startnyckeln: en startad app har XDG_ACTIVATION_TOKEN och DESKTOP_STARTUP_ID, en ny för varje
+ * start, och aktiverar sig med den (som GTK) utan att skalet säger 'utan giltig token'. Valdes
+ * appen bort med Hem under starten visar aktiveringen den inte.
+ */
+static void test_launch_token(void)
+{
+	if (app_rig_open())
+		return;
+	struct pk_wake w = { .app = &S.app };
+	pk_wl_set_activate_cb(S.wl, key_activate, &w);
+	key_acts = key_launch = 0;
+	char cwd[256], conf[512], rep[128], tok[2][64], id[64];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/nyckel.txt", rundir);
+	snprintf(conf, sizeof(conf), "Nyckel|exec %s/launch_client -a %s", cwd, rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	S.app.close_ms = 200;
+
+	tap_tile(0);
+	RUN_UNTIL(key_acts == 1 && S.app.cur == 0, 3000);
+	CHECK_EQ(key_acts, 1);
+	CHECK_EQ(key_launch, 1);
+	CHECK_EQ(S.app.cur, 0);
+	rep_value(rep, "activation_token=", tok[0], sizeof(tok[0]));
+	CHECK_EQ(strlen(tok[0]), PK_WL_TOKEN_LEN);
+	CHECK(!strcmp(rep_value(rep, "startup_id=", id, sizeof(id)), tok[0]));
+	tap_close();
+	RUN_UNTIL(!S.app.e[0].pid, 2000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+
+	/* Hem direkt efter trycket: appen startar, aktiverar sig och visas ändå inte. */
+	tap_tile(0);
+	pk_app_show(&S.app, -1);
+	RUN_UNTIL(key_acts == 2, 3000);
+	CHECK_EQ(key_acts, 2);
+	CHECK_EQ(key_launch, 2);
+	RUN_UNTIL(false, 100);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(S.app.e[0].client && pk_wl_client_mapped(S.wl, S.app.e[0].client));
+	rep_value(rep, "activation_token=", tok[1], sizeof(tok[1]));
+	CHECK_EQ(strlen(tok[1]), PK_WL_TOKEN_LEN);
+	CHECK(strcmp(tok[0], tok[1])); /* en ny nyckel för varje start */
+	pk_app_close(&S.app, 0);
+	RUN_UNTIL(!S.app.e[0].pid, 2000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	pk_wl_set_activate_cb(S.wl, NULL, NULL);
+	app_rig_close();
+	unlink(rep);
 }
 
 /* En app vars klient försvunnit (protokollfel) men vars process lever: rutan stänger processen
@@ -4158,6 +4262,7 @@ int main(void)
 	test_apps_activation();
 	test_app_remap();
 	test_orphan_process();
+	test_launch_token();
 	test_apps_reload();
 	test_apps_recent();
 	test_listen_default();
