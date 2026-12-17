@@ -795,7 +795,7 @@ enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us)
 	if (i < 0)
 		return PK_APP_META_NONE;
 	if (shown_landscape(a) && !pk_bar_visible(&a->bar)) {
-		pk_bar_show(&a->bar, a->e[i].name, now_us);
+		pk_bar_show(&a->bar, a->e[i].name, true, now_us);
 		return PK_APP_META_BAR;
 	}
 	pk_app_show(a, -1);

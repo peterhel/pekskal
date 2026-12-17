@@ -1609,7 +1609,7 @@ static void test_bar(void)
 	/* Radens (x, y) på skärmen: (rect.x + rect.w - 1 - y, x). */
 #define BAR_PT(rr) (s->rect.x + s->rect.w - 1 - ((rr).y + (rr).h / 2)), ((rr).x + (rr).w / 2)
 	uint64_t t0 = 1000000000;
-	pk_bar_show(&b, "ScummVM", t0);
+	CHECK_EQ(pk_bar_show(&b, "ScummVM", true, t0), 0);
 	CHECK(pk_bar_visible(&b) && s->visible);
 	CHECK_EQ(pk_bar_deadline(&b), t0 + PK_BAR_SHOW_US);
 	frame(&r);
@@ -1660,10 +1660,39 @@ static void test_bar(void)
 	frame(&r);
 	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 800 - 2, 300) & 0xffffff, 0x203048); /* hemmet igen */
 	/* Visas igen och göms direkt (Hem). */
-	pk_bar_show(&b, "x", t1);
+	pk_bar_show(&b, "x", true, t1);
 	pk_bar_hide(&b);
 	CHECK(!pk_bar_visible(&b) && !s->visible);
 #undef BAR_PT
+
+	/* Stående (över en stående app): en rak remsa överst, hela bredden, zonerna utan vridning. */
+	uint64_t t2 = t1 + 10000000;
+	CHECK_EQ(pk_bar_show(&b, "ScummVM", false, t2), 0);
+	CHECK(!s->rot && s->visible && pk_bar_visible(&b));
+	CHECK(s->rect.x == 0 && s->rect.y == 0 && s->rect.w == 800 && s->fb.w == 800);
+	CHECK(s->rect.h >= 90 && s->rect.h <= 110);
+	CHECK(b.close.x + b.close.w <= 800 && b.close.x + b.close.w > 790); /* × i högra hörnet */
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "bar-port.ppm"), 0);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 400, 2) & 0xffffff, 0xf4f4f0);
+#define BAR_PT(rr) ((rr).x + (rr).w / 2), ((rr).y + (rr).h / 2)
+	struct pk_touch_event ph = { PK_TOUCH_DOWN, 0, BAR_PT(b.home), t2 }, pe = { PK_TOUCH_DOWN, 1, BAR_PT(b.esc), t2 },
+			      pm = { PK_TOUCH_DOWN, 2, BAR_PT(b.menu), t2 }, px = { PK_TOUCH_DOWN, 3, BAR_PT(b.close), t2 };
+#undef BAR_PT
+	CHECK(pk_bar_touch(&b, &ph, &act));
+	CHECK_EQ(act, PK_BAR_HOME);
+	CHECK(pk_bar_touch(&b, &pe, &act));
+	CHECK_EQ(act, PK_BAR_ESC);
+	CHECK(pk_bar_touch(&b, &pm, &act));
+	CHECK_EQ(act, PK_BAR_MENU);
+	CHECK(pk_bar_touch(&b, &px, &act));
+	CHECK_EQ(act, PK_BAR_CLOSE);
+	struct pk_touch_event below = { PK_TOUCH_DOWN, 4, 400, s->rect.h + 5, t2 };
+	CHECK(!pk_bar_touch(&b, &below, &act));
+	/* Tillbaka till liggande: remsan längs högra kanten igen. */
+	CHECK_EQ(pk_bar_show(&b, "ScummVM", true, t2), 0);
+	CHECK(s->rot && s->visible && s->rect.x + s->rect.w == 800 && s->rect.h == 1280);
+	pk_bar_hide(&b);
 	rig_close(&r);
 }
 
