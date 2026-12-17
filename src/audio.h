@@ -21,7 +21,8 @@
  *   2. holders: de som fortfarande håller kortets pcm och som får dödas (appar som skalet
  *      startat och pkspelare, aldrig skalet själv) får SIGTERM, efter PK_AUDIO_TERM_MS SIGKILL.
  *      /proc skannas en gång när omstarten börjar och en gång per signal; däremellan följs bara de
- *      kända pid:arna (alive);
+ *      kända pid:arna (alive). De som fick SIGTERM och lever får SIGKILL även om skanningen inte
+ *      tar med dem längre (appens första process dog, skalet glömde appens session);
  *   3. SOF: modprobe -r MODUL, sedan modprobe MODUL (barnprocesser, spawn; slutet kommer via
  *      pk_audio_child från mains SIGCHLD). MODUL är ljudprocessorns drivrutin: --audio-module,
  *      annars härledd ur sysfs (pk_audio_find_module), annars PK_AUDIO_MODULE.
@@ -195,7 +196,7 @@ void pk_audio_tick(struct pk_audio *a, uint64_t now_us);
  * Leta i proc (/proc) efter processer med en fd mot kortets pcm (/dev/snd/pcmC<card>D…; card -1 =
  * alla kort). Får dödas: de vars session är en av apps (skalets appar, setsid) och de som heter
  * pkspelare och kör som player_uid (appanvändaren; (uid_t)-1 = vem som helst); aldrig self.
- * Övriga loggas (log NULL = inte). Antalet som får dödas, högst max i out.
+ * Övriga loggas med skälet (log NULL = inte). Antalet som får dödas, högst max i out.
  */
 int pk_audio_holders(const char *proc, pid_t self, int card, uid_t player_uid, const pid_t *apps, int napps,
 		     struct pk_audio_holder *out, int max, FILE *log);

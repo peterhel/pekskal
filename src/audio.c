@@ -305,7 +305,23 @@ static void step(struct pk_audio *a, enum pk_audio_step s, uint64_t now_us)
 	case PK_AUDIO_TERM:
 	case PK_AUDIO_KILL: {
 		int sig = s == PK_AUDIO_TERM ? SIGTERM : SIGKILL;
+		/* De som fick SIGTERM och lever får SIGKILL även om skanningen inte tar med dem längre
+		 * (appens första process dog av SIGTERM, skalet glömde appen och dess session). */
+		struct pk_audio_holder term[PK_AUDIO_HELD];
+		int nterm = s == PK_AUDIO_KILL ? alive(a) : 0;
+		memcpy(term, a->held, nterm * sizeof(term[0]));
 		int n = scan(a);
+		for (int i = 0; i < nterm && n < PK_AUDIO_HELD; i++) {
+			bool known = false;
+			for (int j = 0; j < n; j++)
+				known |= a->held[j].pid == term[i].pid;
+			if (known)
+				continue;
+			a->held[n++] = term[i];
+			if (a->log)
+				fprintf(a->log, "pekskal: ljudet: pid %d lever efter SIGTERM, får SIGKILL\n", (int)term[i].pid);
+		}
+		a->nheld = n;
 		if (!n) {
 			step(a, PK_AUDIO_RMMOD, now_us);
 			return;
@@ -636,11 +652,15 @@ int pk_audio_holders(const char *proc, pid_t self, int card, uid_t player_uid, c
 		for (int i = 0; i < napps; i++)
 			app |= apps[i] > 1 && sid == apps[i];
 		struct stat st;
-		bool player = !strcmp(comm, "pkspelare") && !stat(dir, &st) &&
-			      (player_uid == (uid_t)-1 || st.st_uid == player_uid);
+		bool named = !strcmp(comm, "pkspelare"), statted = named && !stat(dir, &st);
+		bool player = statted && (player_uid == (uid_t)-1 || st.st_uid == player_uid);
 		if (!app && !player) {
-			if (log)
-				fprintf(log, "pekskal: ljudet: %s (pid %ld) håller ljudkortet, rörs inte\n", comm, pid);
+			if (log && statted)
+				fprintf(log, "pekskal: ljudet: %s (pid %ld) håller ljudkortet, rörs inte: uid %u, inte %u\n",
+					comm, pid, (unsigned)st.st_uid, (unsigned)player_uid);
+			else if (log)
+				fprintf(log, "pekskal: ljudet: %s (pid %ld) håller ljudkortet, rörs inte: session %d är ingen app\n",
+					comm, pid, sid);
 			continue;
 		}
 		if (n < max)

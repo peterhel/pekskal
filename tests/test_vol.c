@@ -2092,6 +2092,80 @@ static void test_audio_holders(void)
 	CHECK_EQ(system(cmd), 0);
 }
 
+/* Hållare mot en falsk /proc: appens session försvinner ur skalet när appens första process dör av
+ * SIGTERM (pk_app_reap), men barnet som håller kortet (scummvm, fast i ALSA) lever. */
+static struct {
+	const char *root;
+	pid_t apps[1];
+	char sigs[128];
+	FILE *log;
+} P;
+
+static int p_holders(void *d, struct pk_audio_holder *out, int max)
+{
+	(void)d;
+	return pk_audio_holders(P.root, 10, 0, getuid(), P.apps, 1, out, max, P.log);
+}
+static void p_signal(void *d, const struct pk_audio_holder *h, int sig)
+{
+	(void)d;
+	size_t n = strlen(P.sigs);
+	snprintf(P.sigs + n, sizeof(P.sigs) - n, "%s%d/%d:%d", n ? "," : "", (int)h->pid, (int)h->pgrp, sig);
+	if (sig == SIGTERM)
+		P.apps[0] = 0; /* appens första process gick, skalet glömde appen */
+}
+static bool p_alive(void *d, pid_t pid)
+{
+	(void)d;
+	char path[64];
+	snprintf(path, sizeof(path), "%s/%d", P.root, (int)pid);
+	return !access(path, F_OK);
+}
+
+static void test_audio_kill_survivor(void)
+{
+	char root[] = "proc_XXXXXX";
+	CHECK(mkdtemp(root) != NULL);
+	fake_proc2(root, 11121, "scummvm", 11119, 11119, "/dev/snd/pcmC0D0p");
+	memset(&P, 0, sizeof(P));
+	P.root = root;
+	P.apps[0] = 11119;
+	char logbuf[1024] = "";
+	P.log = fmemopen(logbuf, sizeof(logbuf), "w");
+	setvbuf(P.log, NULL, _IONBF, 0);
+	memset(&F, 0, sizeof(F));
+	F.next_pid = 100;
+	struct pk_audio_ops ops = fake_ops;
+	ops.holders = p_holders;
+	ops.signal = p_signal;
+	ops.alive = p_alive;
+	struct pk_audio a;
+	pk_audio_init(&a, &ops, NULL, P.log);
+	uint64_t t = 1000 * MS;
+	CHECK_EQ(pk_audio_restart(&a, t), 0);
+	t += PK_AUDIO_RELEASE_MS * MS;
+	pk_audio_tick(&a, t);
+	CHECK(!strcmp(P.sigs, "11121/11119:15"));
+	CHECK_EQ(a.step, PK_AUDIO_TERM);
+	/* Den lever efter PK_AUDIO_TERM_MS och är inte längre i en apps session: SIGKILL ändå. */
+	t += PK_AUDIO_TERM_MS * MS;
+	pk_audio_tick(&a, t);
+	CHECK_EQ(a.step, PK_AUDIO_KILL);
+	CHECK(!strcmp(P.sigs, "11121/11119:15,11121/11119:9"));
+	CHECK(strstr(logbuf, "scummvm (pid 11121) håller ljudkortet, rörs inte: session 11119 är ingen app"));
+	CHECK(strstr(logbuf, "pid 11121 lever efter SIGTERM, får SIGKILL"));
+	/* Den gick: modprobe -r. */
+	char path[64];
+	snprintf(path, sizeof(path), "rm -rf %s/11121", root);
+	CHECK_EQ(system(path), 0);
+	pk_audio_tick(&a, t + PK_AUDIO_STEP_MS * MS);
+	CHECK_EQ(a.step, PK_AUDIO_RMMOD);
+	pk_audio_finish(&a);
+	fclose(P.log);
+	snprintf(path, sizeof(path), "rm -rf %s", root);
+	CHECK_EQ(system(path), 0);
+}
+
 /* Riktig spawn: argv utan shell, status via waitpid. */
 static void test_audio_spawn(void)
 {
@@ -2437,6 +2511,7 @@ int main(void)
 	test_audio_restart();
 	test_audio_backoff();
 	test_audio_holders();
+	test_audio_kill_survivor();
 	test_audio_module();
 	test_audio_spawn();
 	test_audio_write();
