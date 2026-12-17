@@ -3761,8 +3761,14 @@ static void test_app_group(void)
 	} else {
 		snprintf(conf, sizeof(conf), "Sock|(exec 3>&-; sleep 0.2; exec env -u WAYLAND_SOCKET "
 			 "WAYLAND_DISPLAY=%s/pekskal-grupp %s/launch_client %s) & exit 0\n", rundir, cwd, rep);
+		char sock[160];
+		snprintf(sock, sizeof(sock), "%s/pekskal-grupp", rundir);
+		if (geteuid() == 0)
+			chmod(sock, 0777); /* appen kör som nobody */
+		l.n = 0; /* parse lägger till: bara Sock */
 		CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
 		pk_app_update_apps(&S.app, &l);
+		CHECK(!strcmp(S.app.e[0].name, "Sock"));
 		tap_tile(0);
 		pid = S.app.e[0].pid;
 		RUN_UNTIL(S.app.cur == 0, 3000);
