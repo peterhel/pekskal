@@ -2069,10 +2069,15 @@ int pk_wl_send_key(struct pk_wl *wl, uint32_t keysym, uint32_t extra_mods)
 	{
 		if (!of_shown(wl, r))
 			continue;
+		/* Ctrl som en riktig Control_L-nedtryckning: SDL tar inte Ctrl ur modifiers ensamt. */
+		if (extra_mods & PK_MOD_CTRL)
+			wl_keyboard_send_key(r, wl_display_next_serial(wl->dpy), t, KEY_LEFTCTRL, WL_KEYBOARD_KEY_STATE_PRESSED);
 		if (mods)
 			wl_keyboard_send_modifiers(r, wl_display_next_serial(wl->dpy), mods, 0, 0, 0);
 		wl_keyboard_send_key(r, wl_display_next_serial(wl->dpy), t, code, WL_KEYBOARD_KEY_STATE_PRESSED);
 		wl_keyboard_send_key(r, wl_display_next_serial(wl->dpy), t, code, WL_KEYBOARD_KEY_STATE_RELEASED);
+		if (extra_mods & PK_MOD_CTRL)
+			wl_keyboard_send_key(r, wl_display_next_serial(wl->dpy), t, KEY_LEFTCTRL, WL_KEYBOARD_KEY_STATE_RELEASED);
 		if (mods)
 			wl_keyboard_send_modifiers(r, wl_display_next_serial(wl->dpy), 0, 0, 0, 0);
 	}

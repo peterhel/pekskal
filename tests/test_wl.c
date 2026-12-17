@@ -495,13 +495,22 @@ static void test_client(void)
 	pump(c, NULL);
 	CHECK_EQ(st.nkey, 8);
 	CHECK_EQ(st.key[6].key, KEY_BACKSPACE);
-	/* Ctrl+F5 (ScummVM:s meny): Ctrl nere runt trycket, sedan inga modifierare. */
+	/* Ctrl+F5 (ScummVM:s meny): som ett riktigt tangentbord, Control_L ned (sedan modifiers),
+	 * F5 ned och upp med Ctrl, Control_L upp, sedan inga modifierare. SDL kräver tangenten. */
 	CHECK_EQ(pk_wl_send_key(S.wl, PK_KEYSYM_F(5), PK_MOD_CTRL), 0);
 	pump(c, NULL);
-	CHECK_EQ(st.nkey, 10);
-	CHECK_EQ(st.key[8].key, KEY_F5);
-	CHECK_EQ(st.key[8].mods, PK_MOD_CTRL);
+	CHECK_EQ(st.nkey, 12);
+	CHECK_EQ(st.key[8].key, KEY_LEFTCTRL);
+	CHECK_EQ(st.key[8].pressed, 1);
+	CHECK_EQ(st.key[8].mods, 0);
+	CHECK_EQ(st.key[9].key, KEY_F5);
+	CHECK_EQ(st.key[9].pressed, 1);
 	CHECK_EQ(st.key[9].mods, PK_MOD_CTRL);
+	CHECK_EQ(st.key[10].key, KEY_F5);
+	CHECK_EQ(st.key[10].pressed, 0);
+	CHECK_EQ(st.key[10].mods, PK_MOD_CTRL);
+	CHECK_EQ(st.key[11].key, KEY_LEFTCTRL);
+	CHECK_EQ(st.key[11].pressed, 0);
 	CHECK_EQ(st.mods, 0);
 
 	/* Klienten går: appen avkartas och en ny klient får komma in. */
@@ -2421,6 +2430,8 @@ static void test_apps_landscape(void)
 	snprintf(want, sizeof(want), "keycode %d mods %u", KEY_F5, PK_MOD_CTRL);
 	RUN_UNTIL(count_lines(rep, want) == 1, 1000);
 	CHECK_EQ(count_lines(rep, want), 1);
+	snprintf(want, sizeof(want), "keycode %d mods 0", KEY_LEFTCTRL); /* Ctrl som riktig tangent */
+	CHECK_EQ(count_lines(rep, want), 1);
 	CHECK(bar->visible);
 	CHECK_EQ(S.app.cur, 0);
 	int before = count_lines(rep, "key");
@@ -2490,8 +2501,8 @@ static void test_apps_landscape(void)
 	CHECK(!bar->visible);
 	RUN_UNTIL(count_lines(rep, "close") == 1, 1000);
 	CHECK_EQ(count_lines(rep, "close"), 1);
-	/* Själva Windows-tangenten kom aldrig till appen: bara Esc och Ctrl+F5. */
-	CHECK_EQ(count_lines(rep, "key"), 2);
+	/* Själva Windows-tangenten kom aldrig till appen: bara Esc och Ctrl+F5 (Ctrl och F5). */
+	CHECK_EQ(count_lines(rep, "key"), 3);
 	pk_app_close(&S.app, 1);
 	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[1].pid, 2000);
 	CHECK(!S.app.e[0].pid && !S.app.e[1].pid);

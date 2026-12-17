@@ -551,13 +551,16 @@ static void test_shell(void)
 	st.nkey = 0;
 	CHECK_STR(cmd(fd, "key \\{esc}\\{ctrl+f5}x", c), "ok 3 tecken");
 	pump(c);
-	CHECK_EQ(st.nkey, 6);
+	CHECK_EQ(st.nkey, 8);
 	CHECK_EQ(st.key[0].key, KEY_ESC);
 	CHECK_EQ(st.key[0].mods, 0);
-	CHECK_EQ(st.key[2].key, KEY_F5);
-	CHECK_EQ(st.key[2].mods, PK_MOD_CTRL);
-	CHECK_EQ(st.key[4].key, KEY_X);
-	CHECK_EQ(st.key[4].mods, 0);
+	CHECK_EQ(st.key[2].key, KEY_LEFTCTRL); /* Ctrl som riktig tangent runt F5 */
+	CHECK_EQ(st.key[3].key, KEY_F5);
+	CHECK_EQ(st.key[3].mods, PK_MOD_CTRL);
+	CHECK_EQ(st.key[5].key, KEY_LEFTCTRL);
+	CHECK_EQ(st.key[5].pressed, 0);
+	CHECK_EQ(st.key[6].key, KEY_X);
+	CHECK_EQ(st.key[6].mods, 0);
 	/* key-meta: en stående app → raden överst, igen → Hem; på hemmet inget. */
 	CHECK_STR(cmd(fd, "key-meta", c), "ok rad");
 	CHECK(S.comp.surf[PK_SURF_BAR].visible && !S.comp.surf[PK_SURF_BAR].rot);
