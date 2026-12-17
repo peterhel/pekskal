@@ -321,11 +321,12 @@ static void test_menu_layout(void)
 		for (int j = 0; j < i; j++)
 			CHECK(pk_rect_empty(pk_rect_intersect(b, p->btn[j])));
 	}
-	/* Ordningen uppifrån: Starta om skalet, Starta om, Stäng av, Starta om ljudet, Avbryt. */
+	/* Ordningen uppifrån: Starta om skalet, Starta om, Stäng av, Starta om ljudet, Labbläge, Avbryt. */
 	CHECK(p->btn[PK_POWER_SHELL].y < p->btn[PK_POWER_REBOOT].y);
 	CHECK(p->btn[PK_POWER_REBOOT].y < p->btn[PK_POWER_POWEROFF].y);
 	CHECK(p->btn[PK_POWER_POWEROFF].y < p->btn[PK_POWER_AUDIO].y);
-	CHECK(p->btn[PK_POWER_AUDIO].y < p->btn[PK_POWER_CANCEL].y);
+	CHECK(p->btn[PK_POWER_AUDIO].y < p->btn[PK_POWER_LAB].y);
+	CHECK(p->btn[PK_POWER_LAB].y < p->btn[PK_POWER_CANCEL].y);
 
 	/* Synlig och överst: menyns färg på skärmen, inte hemmets. */
 	pk_power_action(&S.power, PK_POWER_LONG, 1000 * MS);
@@ -1220,6 +1221,61 @@ static void test_sleep_lab(void)
 	CHECK_EQ(system(buf), 0);
 }
 
+/* Labbläge i menyn: växlar och sparar, menyn står kvar och knappen ritas om med det nya läget. */
+static void test_menu_lab(void)
+{
+	if (rig_open())
+		return;
+	uint64_t t = 1000 * MS;
+	int x, y;
+	char root[] = "mlab_XXXXXX";
+	CHECK(mkdtemp(root) != NULL);
+	memset(&Z, 0, sizeof(Z));
+	struct pk_sleep sl;
+	pk_sleep_init(&sl, &z_ops, NULL, logf);
+	snprintf(sl.lab_path, sizeof(sl.lab_path), "%s/labblage", root);
+	pk_sleep_lab_load(&sl);
+	CHECK(sl.lab);
+
+	/* Utan sömn: knappen gör ingenting, menyn står kvar. */
+	pk_power_action(&S.power, PK_POWER_LONG, t);
+	btn_center(PK_POWER_LAB, &x, &y);
+	tap(x, y, t + 100 * MS);
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+
+	S.power.sleep = &sl;
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 200 * MS); /* stänger menyn */
+	pk_power_action(&S.power, PK_POWER_LONG, t + 300 * MS);
+	frame(t + 310 * MS);
+	struct pk_rect b = S.power.btn[PK_POWER_LAB];
+	b.x += S.power.rect.x;
+	b.y += S.power.rect.y;
+	uint32_t sum_on = 0;
+	for (int yy = b.y; yy < b.y + b.h; yy++)
+		for (int xx = b.x; xx < b.x + b.w; xx++)
+			sum_on = sum_on * 31 + screen_px(xx, yy);
+	tap(x, y, t + 400 * MS);
+	CHECK(!sl.lab);
+	CHECK(!strcmp(got(sl.lab_path), "av\n"));
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+	frame(t + 410 * MS);
+	uint32_t sum_off = 0;
+	for (int yy = b.y; yy < b.y + b.h; yy++)
+		for (int xx = b.x; xx < b.x + b.w; xx++)
+			sum_off = sum_off * 31 + screen_px(xx, yy);
+	CHECK(sum_on != sum_off); /* 'Labbläge: på' blev 'Labbläge: av' */
+	tap(x, y, t + 500 * MS);
+	CHECK(sl.lab);
+	CHECK(!strcmp(got(sl.lab_path), "på\n"));
+	S.power.sleep = NULL;
+	rig_close();
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
 /* Strömknappen med sömnen: kort tryck fryser, suspend via pk_power_tick tänder skärmen, och
  * trycket som väckte plattan släcker den inte igen. */
 static void test_power_sleep(void)
@@ -1327,6 +1383,7 @@ int main(void)
 	test_sleep_governor();
 	test_sleep_suspend();
 	test_sleep_lab();
+	test_menu_lab();
 	test_power_sleep();
 	test_ssh_sessions();
 	if (failed) {

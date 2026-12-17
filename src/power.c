@@ -28,10 +28,10 @@
 #define GAP_MM 3.0
 
 static const char *const labels[PK_POWER_BUTTONS] = { "Starta om skalet", "Starta om", "Stäng av",
-							"Starta om ljudet", "Avbryt" };
+							"Starta om ljudet", "Labbläge", "Avbryt" };
 static const char *const busy[PK_POWER_CANCEL] = { "Startar om skalet …", "Startar om …", "Stänger av …",
-						   "Startar om ljudet …" };
-static const char *const verbs[PK_POWER_CANCEL] = { NULL, "reboot", "poweroff", NULL };
+						   "Startar om ljudet …", NULL };
+static const char *const verbs[PK_POWER_CANCEL] = { NULL, "reboot", "poweroff", NULL, NULL };
 
 static void draw(struct pk_power *p)
 {
@@ -48,10 +48,12 @@ static void draw(struct pk_power *p)
 		/* Valt: bara vad som händer, inga knappar. */
 		pk_font_draw_centered(p->font, p->text_px, fb, all, busy[p->chosen], TEXT_FG);
 	} else {
+		char lab[32];
+		snprintf(lab, sizeof(lab), "Labbläge: %s", !p->sleep ? "-" : p->sleep->lab ? "på" : "av");
 		for (int i = 0; i < PK_POWER_BUTTONS; i++) {
-			uint32_t bg = i == p->pressed ? BTN_DOWN : i == PK_POWER_CANCEL ? BTN_BG : BTN_WARN;
+			uint32_t bg = i == p->pressed ? BTN_DOWN : i == PK_POWER_CANCEL || i == PK_POWER_LAB ? BTN_BG : BTN_WARN;
 			pk_fb_fill(fb, p->btn[i], bg);
-			pk_font_draw_centered(p->font, p->text_px, fb, p->btn[i], labels[i], TEXT_FG);
+			pk_font_draw_centered(p->font, p->text_px, fb, p->btn[i], i == PK_POWER_LAB ? lab : labels[i], TEXT_FG);
 		}
 	}
 	pk_surface_damage(p->comp, PK_SURF_MENU, all);
@@ -203,6 +205,12 @@ static void choose(struct pk_power *p, int i, uint64_t now_us)
 {
 	if (i == PK_POWER_CANCEL) {
 		show_menu(p, false);
+		return;
+	}
+	if (i == PK_POWER_LAB) {
+		if (p->sleep)
+			pk_sleep_set_lab(p->sleep, !p->sleep->lab, now_us);
+		draw(p);
 		return;
 	}
 	if (i == PK_POWER_AUDIO) {
