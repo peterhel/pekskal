@@ -536,7 +536,7 @@ static bool a_open(void *d) { (void)d; audio_opens++; return true; }
 static int a_holders(void *d, struct pk_audio_holder *h, int max) { (void)d, (void)h, (void)max; return 0; }
 static pid_t a_spawn(void *d, char *const argv[]) { (void)d, (void)argv; return 1000 + audio_spawns++; }
 static bool a_ready(void *d) { (void)d; return true; }
-static void a_hung(void *d, uint64_t now) { (void)d, (void)now; }
+static void a_hung(void *d, uint64_t now, bool first) { (void)d, (void)now, (void)first; }
 static const struct pk_audio_ops audio_ops = { .mixer_close = a_nop, .mixer_open = a_open, .release = a_nop,
 					       .holders = a_holders, .spawn = a_spawn, .card_ready = a_ready,
 					       .hung = a_hung };
@@ -575,7 +575,7 @@ static void test_restart_audio(void)
 	tap(x, y, t + 100 * MS);
 	CHECK(!S.power.menu);
 	CHECK_EQ(S.power.chosen, -1);
-	CHECK_EQ(pk_power_restart_audio(&S.power, t + 200 * MS, false), -1);
+	CHECK_EQ(pk_power_restart_audio(&S.power, t + 200 * MS, PK_POWER_AUDIO_MANUAL), -1);
 	CHECK(!S.power.menu);
 
 	S.power.audio = &audio;
@@ -588,7 +588,7 @@ static void test_restart_audio(void)
 	CHECK(pk_audio_busy(&audio));
 	CHECK_EQ(e->closing, 0); /* appen får vara kvar: håller den kortet dödar ljudet den */
 	CHECK_EQ(pk_power_deadline(&S.power), 0);
-	CHECK_EQ(pk_power_restart_audio(&S.power, t + 450 * MS, false), -1); /* pågår */
+	CHECK_EQ(pk_power_restart_audio(&S.power, t + 450 * MS, PK_POWER_AUDIO_MANUAL), -1); /* pågår */
 	frame(t + 500 * MS);
 	CHECK(S.power.menu);
 	/* Ett tryck i menyn medan det pågår: tas, gör inget. */
@@ -613,7 +613,7 @@ static void test_restart_audio(void)
 	pk_power_action(&S.power, PK_POWER_SHORT, t);
 	frame(t + 10 * MS);
 	CHECK(!pk_power_screen_on(&S.power));
-	CHECK_EQ(pk_power_restart_audio(&S.power, t + 100 * MS, false), 0);
+	CHECK_EQ(pk_power_restart_audio(&S.power, t + 100 * MS, PK_POWER_AUDIO_MANUAL), 0);
 	CHECK(pk_power_screen_on(&S.power));
 	CHECK(S.power.menu);
 	CHECK(!S.power.hung);
@@ -627,7 +627,7 @@ static void test_restart_audio(void)
 
 	/* Hänget med skärmen på: notisen, två rader. */
 	t += 5000 * MS;
-	CHECK_EQ(pk_power_restart_audio(&S.power, t, true), 0);
+	CHECK_EQ(pk_power_restart_audio(&S.power, t, PK_POWER_AUDIO_NOTICE), 0);
 	CHECK(S.power.menu);
 	CHECK(S.power.hung);
 	frame(t + 100 * MS);
@@ -641,7 +641,7 @@ static void test_restart_audio(void)
 	t += 5000 * MS;
 	pk_power_action(&S.power, PK_POWER_SHORT, t);
 	frame(t + 10 * MS);
-	CHECK_EQ(pk_power_restart_audio(&S.power, t + 100 * MS, true), 0);
+	CHECK_EQ(pk_power_restart_audio(&S.power, t + 100 * MS, PK_POWER_AUDIO_NOTICE), 0);
 	CHECK(!pk_power_screen_on(&S.power));
 	CHECK(!S.power.menu);
 	CHECK(pk_audio_busy(&audio));
@@ -662,10 +662,21 @@ static void test_restart_audio(void)
 	CHECK_EQ(reaped, child);
 	CHECK(WIFEXITED(reaped_status) && WEXITSTATUS(reaped_status) == 3);
 
+	/* Ljudvaktens senare försök med skärmen på: ingen meny. */
+	t += 5000 * MS;
+	pk_power_action(&S.power, PK_POWER_SHORT, t);
+	CHECK(pk_power_screen_on(&S.power));
+	CHECK_EQ(pk_power_restart_audio(&S.power, t + 100 * MS, PK_POWER_AUDIO_QUIET), 0);
+	CHECK(!S.power.menu);
+	CHECK_EQ(S.power.chosen, PK_POWER_AUDIO);
+	audio_children_done(&audio, t + 200 * MS);
+	frame(t + 2000 * MS);
+	CHECK_EQ(S.power.chosen, -1);
+
 	/* Ett annat val pågår: hänget väntar. */
 	pk_power_action(&S.power, PK_POWER_SHORT, t + 3000 * MS);
 	CHECK_EQ(pk_power_restart_shell(&S.power, t + 3100 * MS), 0);
-	CHECK_EQ(pk_power_restart_audio(&S.power, t + 3200 * MS, true), -1);
+	CHECK_EQ(pk_power_restart_audio(&S.power, t + 3200 * MS, PK_POWER_AUDIO_NOTICE), -1);
 	CHECK(!pk_audio_busy(&audio));
 	rig_close();
 }

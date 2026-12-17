@@ -640,7 +640,7 @@ static void restart_audio(struct pk_ctl *c, int fd)
 {
 	if (!c->power || !c->power->audio)
 		reply(fd, "fel inget ljud att starta om");
-	else if (pk_power_restart_audio(c->power, pk_now_us(), false))
+	else if (pk_power_restart_audio(c->power, pk_now_us(), PK_POWER_AUDIO_MANUAL))
 		reply(fd, "fel ett val i strömmenyn pågår redan");
 	else
 		reply(fd, "ok startar om ljudet");

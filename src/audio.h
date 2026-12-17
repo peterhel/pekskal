@@ -9,6 +9,13 @@
  * PK_AUDIO_HANG_MS har ljudet hängt sig: en rad i loggen och ops->hung (main: strömmenyn visar
  * en notis och startar om ljudet).
  *
+ * Tak och backoff: en omstart har misslyckats om ett steg gick fel eller om ljudet hänger sig
+ * igen innan något spelat (hw_ptr rört sig) efter den. Efter ett misslyckande görs nästa
+ * automatiska omstart tidigast efter PK_AUDIO_BACKOFF1_MS, efter två PK_AUDIO_BACKOFF2_MS, och
+ * efter PK_AUDIO_AUTO_MAX i rad ingen automatisk omstart alls, förrän något spelat igen eller
+ * ljudet startats om för hand (meny, pkctl), som också nollställer räkningen. Notisen och den
+ * utförliga loggraden bara vid första försöket.
+ *
  * Starta om (pk_audio_restart), steg för steg i loopen, utan att blockera:
  *   1. mixer_close (skalet släpper sin control-fd) och release (pkspelare släpper ljudkortet);
  *   2. holders: de som fortfarande håller kortets pcm och som får dödas (appar som skalet
@@ -48,6 +55,9 @@
 #define PK_AUDIO_EXEC_MS 15000 /* längsta väntan på modprobe och alsactl */
 #define PK_AUDIO_CARD_MS 10000
 #define PK_AUDIO_CARD_STEP_MS 200
+#define PK_AUDIO_BACKOFF1_MS 30000
+#define PK_AUDIO_BACKOFF2_MS 120000
+#define PK_AUDIO_AUTO_MAX 3 /* misslyckade omstarter i rad: sedan ingen automatik */
 #define PK_AUDIO_MIXER_RETRY_MS 30000 /* mixern gick inte att öppna efter omstarten: försök igen */
 #define PK_AUDIO_PCMS 8
 #define PK_AUDIO_HELD 16 /* hållare som följs under omstarten */
@@ -86,8 +96,9 @@ struct pk_audio_ops {
 	/* Starta argv (argv[0] söks i PATH) utan att vänta: pid, -1 vid fel. */
 	pid_t (*spawn)(void *data, char *const argv[]);
 	bool (*card_ready)(void *data);
-	/* Hänget upptäckt (inte medan en omstart pågår). */
-	void (*hung)(void *data, uint64_t now_us);
+	/* Hänget upptäckt, och en automatisk omstart får göras (inte medan en omstart pågår, inte
+	 * under backoff). first: det första försöket i rad (notisen visas bara då). */
+	void (*hung)(void *data, uint64_t now_us, bool first);
 };
 
 struct pk_audio_pcm {
@@ -118,6 +129,11 @@ struct pk_audio {
 	struct pk_audio_holder held[PK_AUDIO_HELD]; /* från stegets skanning; de som lever */
 	int nheld;
 	int failed;        /* steg som gick fel i den här omstarten */
+	int fails;          /* misslyckade omstarter i rad */
+	bool unproven;      /* omstarten gick, men inget har spelat efter den än */
+	bool auto_off;      /* PK_AUDIO_AUTO_MAX misslyckade: ingen automatik */
+	uint64_t auto_after; /* backoff: ingen automatisk omstart före */
+	bool in_hung;       /* ops->hung körs: omstarten är automatisk */
 	uint64_t mixer_retry; /* mixern öppnas igen då (eller när en pcm öppnas), 0 = den är öppen */
 };
 

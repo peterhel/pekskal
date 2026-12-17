@@ -1009,6 +1009,8 @@ static struct {
 	int hold_term; /* så många finns kvar efter SIGTERM (resten gick) */
 	int scans;     /* skanningar av /proc */
 	bool mixer_fail; /* mixern går inte att öppna */
+	int first;       /* hung med first */
+	struct pk_audio *restart; /* hung startar om den här */
 	bool ready;
 	pid_t next_pid;
 	int hung;
@@ -1054,7 +1056,15 @@ static pid_t f_spawn(void *d, char *const argv[])
 	return F.next_pid ? F.next_pid++ : -1;
 }
 static bool f_card_ready(void *d) { (void)d; return F.ready; }
-static void f_hung(void *d, uint64_t now) { (void)d, (void)now; F.hung++; }
+/* Som main: hänget startar om ljudet om F.restart pekar på vakten. */
+static void f_hung(void *d, uint64_t now, bool first)
+{
+	(void)d;
+	F.hung++;
+	F.first += first;
+	if (F.restart)
+		pk_audio_restart(F.restart, now);
+}
 
 static const struct pk_audio_ops fake_ops = { .mixer_close = f_mixer_close, .mixer_open = f_mixer_open,
 					     .release = f_release, .holders = f_holders, .signal = f_signal,
@@ -1417,6 +1427,129 @@ static void test_audio_module(void)
 	CHECK_EQ(system(cmd), 0);
 }
 
+/* Kör en pågående omstart till slut: ingen håller kortet, barnen avslutas med status 0. */
+static uint64_t finish_restart(struct pk_audio *a, uint64_t t)
+{
+	pk_audio_tick(a, t + PK_AUDIO_STEP_MS * MS);
+	for (int i = 0; i < 3 && a->child; i++)
+		CHECK(pk_audio_child(a, a->child, 0, t + (i + 2) * PK_AUDIO_STEP_MS * MS));
+	CHECK(!pk_audio_busy(a));
+	return t + 5 * PK_AUDIO_STEP_MS * MS;
+}
+
+/* Läs var sekund tills vakten anropat hung (högst max s). Tiden efteråt. */
+static uint64_t until_hung(struct pk_audio *a, uint64_t t, int max)
+{
+	int before = F.hung;
+	for (int i = 0; i < max && F.hung == before; i++) {
+		t += 1000 * MS;
+		pk_audio_tick(a, t);
+	}
+	return t;
+}
+
+/* Tak och backoff: hänger det kvar efter omstarten väntar nästa 30 s, sedan 2 min, och efter tre
+ * misslyckade ingen automatik förrän något spelat eller ljudet startats om för hand. */
+static void test_audio_backoff(void)
+{
+	char root[] = "backoff_XXXXXX", path[128];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(path, sizeof(path), "%s/pcm0p", root);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/pcm0p/sub0", root);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/pcm0p/sub0/status", root);
+	status(path, "RUNNING", 4096);
+
+	memset(&F, 0, sizeof(F));
+	struct pk_audio a;
+	FILE *log = fopen("/dev/null", "w");
+	pk_audio_init(&a, &fake_ops, NULL, log);
+	F.restart = &a;
+	F.ready = true;
+	F.next_pid = 100;
+	uint64_t t = 1000 * MS;
+	pk_audio_set_card(&a, root, t);
+
+	/* Första hänget: notisen (first), omstart. */
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(F.hung, 1);
+	CHECK_EQ(F.first, 1);
+	CHECK(pk_audio_busy(&a));
+	t = finish_restart(&a, t);
+	CHECK(a.unproven);
+
+	/* Hänger kvar: misslyckad, ingen omstart på 30 s. */
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(F.hung, 1);
+	CHECK_EQ(a.fails, 1);
+	CHECK(!pk_audio_busy(&a));
+	uint64_t after = a.auto_after;
+	CHECK(after > t && after <= t + PK_AUDIO_BACKOFF1_MS * MS);
+	while (t + 1000 * MS < after) {
+		t += 1000 * MS;
+		pk_audio_tick(&a, t);
+	}
+	CHECK_EQ(F.hung, 1);
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(F.hung, 2);
+	CHECK_EQ(F.first, 1); /* ingen notis igen */
+	t = finish_restart(&a, t);
+
+	/* Hänger kvar igen: 2 min. */
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(a.fails, 2);
+	CHECK_EQ(F.hung, 2);
+	CHECK(a.auto_after > t + (PK_AUDIO_BACKOFF2_MS - 15000) * MS); /* hänget kom några s före t */
+	t = until_hung(&a, t, PK_AUDIO_BACKOFF1_MS / 1000 + 10);
+	CHECK_EQ(F.hung, 2); /* 30 s räcker inte längre */
+	t = until_hung(&a, t, PK_AUDIO_BACKOFF2_MS / 1000);
+	CHECK_EQ(F.hung, 3);
+	t = finish_restart(&a, t);
+
+	/* Tredje misslyckade: ingen automatik, inte ens efter 10 min. */
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(a.fails, 3);
+	CHECK(a.auto_off);
+	t = until_hung(&a, t, 700);
+	CHECK_EQ(F.hung, 3);
+
+	/* Något spelar (hw_ptr rör sig): automatiken på igen, nästa häng är ett första. */
+	status(path, "RUNNING", 8192);
+	t += 1000 * MS;
+	pk_audio_tick(&a, t);
+	CHECK(!a.auto_off);
+	CHECK_EQ(a.fails, 0);
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(F.hung, 4);
+	CHECK_EQ(F.first, 2);
+	t = finish_restart(&a, t);
+
+	/* En omstart där ett steg går fel räknas direkt; för hand nollställer. */
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(a.fails, 1);
+	F.next_pid = 0; /* modprobe går inte att starta */
+	a.fails = 2;
+	a.auto_after = 0;
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(F.hung, 5);
+	t = finish_restart(&a, t);
+	CHECK(a.auto_off);
+	F.restart = NULL;
+	CHECK_EQ(pk_audio_restart(&a, t), 0); /* för hand */
+	CHECK(!a.auto_off);
+	CHECK_EQ(a.fails, 0);
+	F.next_pid = 300;
+	t = finish_restart(&a, t);
+	CHECK_EQ(a.fails, 0);
+	CHECK(a.unproven);
+
+	fclose(log);
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
 static void fake_proc2(const char *root, int pid, const char *comm, int pgrp, int sid, const char *fd_target);
 static void fake_proc(const char *root, int pid, const char *comm, int sid, const char *fd_target)
 {
@@ -1530,6 +1663,7 @@ int main(void)
 	test_audio_parse();
 	test_audio_detect();
 	test_audio_restart();
+	test_audio_backoff();
 	test_audio_holders();
 	test_audio_module();
 	test_audio_spawn();

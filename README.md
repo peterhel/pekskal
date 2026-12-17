@@ -144,9 +144,10 @@ Startar om ljudet …', bara om skärmen är på) och ljudet startas om. Starta 
 `pkctl restart-audio` gör samma sak för hand:
 
 1. skalet släpper mixern och skickar `release` till pkspelare;
-2. de som fortfarande håller `/dev/snd/pcm*` och som skalet får röra (appar det startat, hela
-   deras grupp, och pkspelare; aldrig skalet själv, andra loggas) får SIGTERM efter 0,5 s och
-   SIGKILL efter ytterligare 1 s;
+2. de som fortfarande håller kortets pcm och som skalet får röra (processer i en apps session,
+   med sin processgrupp, och pkspelare; aldrig skalet själv, andra loggas) får SIGTERM efter
+   0,5 s och SIGKILL efter ytterligare 1 s. `/proc` skannas en gång per steg, däremellan följs
+   bara de kända pid:arna;
 3. `modprobe -r MODUL`, `modprobe MODUL`. MODUL är ljudprocessorns drivrutin: `--audio-module
    NAMN`, annars härledd ur sysfs (kortets enhet `/sys/class/sound/cardN/device` är
    maskindrivrutinens, och dess förälder är ljudprocessorn: förälderns `driver/module`, t.ex.
@@ -157,8 +158,17 @@ Startar om ljudet …', bara om skärmen är på) och ljudet startas om. Starta 
 
 Allt går i loopen: modprobe och alsactl är barnprocesser (fork + exec, ingen shell) vars slut kommer
 via SIGCHLD; ett barn som inte svarat på 15 s lämnas och nästa steg tas ändå. Går ett steg fel
-loggas det och resten körs, så mixern öppnas alltid igen. Menyn stängs när det är klart; under
-tiden går skärmen att släcka och tända med strömknappen.
+loggas det och resten körs, så mixern öppnas alltid igen; går den ändå inte att öppna försöker
+skalet igen var 30 s och när en pcm öppnas. Menyn stängs när det är klart; under tiden går
+skärmen att släcka och tända med strömknappen.
+
+En omstart har misslyckats om ett steg gick fel eller om ljudet hänger sig igen innan något
+spelat efter den. Då väntar nästa automatiska omstart 30 s, efter två misslyckade i rad 2 min,
+och efter tre i rad görs ingen automatisk omstart alls förrän något spelat igen (`hw_ptr` rör sig)
+eller ljudet startats om för hand (menyn, `pkctl restart-audio`). Notisen och den utförliga
+loggraden kommer bara vid första försöket. Bara hållare av det kort som laddas om dödas, och
+pkspelare bara om den kör som appanvändaren. Modulen som laddas om måste heta `snd_sof_*` eller
+`snd_intel_sst*`, annars används standardmodulen.
 
 Under last (tar/gzip mot eMMC, swap) ska skalet inte stanna: det går med nice `--nice` (-10) och
 ioprio best-effort 0, och apparna det startar får nice 0 och vanlig ioprio. Efter start låses

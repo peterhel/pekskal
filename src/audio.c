@@ -133,30 +133,59 @@ static enum pk_audio_pcm_state read_status(const char *path, unsigned long *hw)
 	return pk_audio_parse_status(buf, hw);
 }
 
-/* Läs alla status-filer. true om någon har stått RUNNING med samma hw_ptr för länge. */
-static bool read_all(struct pk_audio *a, uint64_t now_us)
+/* Något spelar (hw_ptr rör sig): den senaste omstarten hjälpte, räkningen börjar om. */
+static void playing(struct pk_audio *a)
+{
+	if ((a->fails || a->auto_off) && a->log)
+		fprintf(a->log, "pekskal: ljudet spelar igen, automatisk omstart på igen\n");
+	a->fails = 0;
+	a->auto_off = a->unproven = false;
+	a->auto_after = 0;
+}
+
+/* En omstart hjälpte inte: backoff, eller ingen automatik efter PK_AUDIO_AUTO_MAX i rad. */
+static void failure(struct pk_audio *a, uint64_t now_us)
+{
+	a->unproven = false;
+	if (++a->fails >= PK_AUDIO_AUTO_MAX) {
+		a->auto_off = true;
+		if (a->log)
+			fprintf(a->log, "pekskal: ljudet: %d misslyckade omstarter i rad, ingen automatisk omstart förrän "
+					"något spelat eller restart-audio\n", a->fails);
+		return;
+	}
+	int ms = a->fails == 1 ? PK_AUDIO_BACKOFF1_MS : PK_AUDIO_BACKOFF2_MS;
+	a->auto_after = now_us + ms * MS;
+	if (a->log)
+		fprintf(a->log, "pekskal: ljudet: omstarten hjälpte inte (%d i rad), nästa automatiska tidigast om %d s\n",
+			a->fails, ms / 1000);
+}
+
+/* Läs alla status-filer. Den som stått RUNNING med samma hw_ptr för länge, annars -1. */
+static int read_all(struct pk_audio *a, uint64_t now_us)
 {
 	glob_t g;
 	struct pk_audio_pcm pcm[PK_AUDIO_PCMS];
-	int n = 0;
-	bool any = false, hung = false;
+	int n = 0, hung = -1;
+	bool any = false;
 	if (glob(a->glob, 0, NULL, &g) == 0) {
 		for (size_t i = 0; i < g.gl_pathc && n < PK_AUDIO_PCMS; i++) {
 			struct pk_audio_pcm *p = &pcm[n++];
 			snprintf(p->path, sizeof(p->path), "%s", g.gl_pathv[i]);
 			p->state = read_status(p->path, &p->hw);
 			p->since = now_us;
-			for (int j = 0; j < a->npcm; j++)
-				if (!strcmp(a->pcm[j].path, p->path) && a->pcm[j].state == PK_PCM_RUNNING &&
-				    p->state == PK_PCM_RUNNING && a->pcm[j].hw == p->hw)
+			for (int j = 0; j < a->npcm; j++) {
+				if (strcmp(a->pcm[j].path, p->path) || a->pcm[j].state != PK_PCM_RUNNING ||
+				    p->state != PK_PCM_RUNNING)
+					continue;
+				if (a->pcm[j].hw == p->hw)
 					p->since = a->pcm[j].since;
-			any |= p->state != PK_PCM_CLOSED;
-			if (p->state == PK_PCM_RUNNING && now_us - p->since > PK_AUDIO_HANG_MS * MS) {
-				if (a->log)
-					fprintf(a->log, "pekskal: ljudet har hängt sig: %s RUNNING, hw_ptr %lu stilla i %llu ms\n",
-						p->path, p->hw, (unsigned long long)((now_us - p->since) / MS));
-				hung = true;
+				else
+					playing(a);
 			}
+			any |= p->state != PK_PCM_CLOSED;
+			if (p->state == PK_PCM_RUNNING && now_us - p->since > PK_AUDIO_HANG_MS * MS && hung < 0)
+				hung = n - 1;
 		}
 		globfree(&g);
 	}
@@ -264,6 +293,10 @@ static void step(struct pk_audio *a, enum pk_audio_step s, uint64_t now_us)
 		a->next_read = now_us + PK_AUDIO_POLL_MS * MS;
 		if (a->log)
 			fprintf(a->log, "pekskal: ljudet omstartat%s\n", a->failed ? " (med fel, se ovan)" : "");
+		if (a->failed)
+			failure(a, now_us);
+		else
+			a->unproven = true;
 		return;
 	}
 }
@@ -273,7 +306,13 @@ int pk_audio_restart(struct pk_audio *a, uint64_t now_us)
 	if (a->step != PK_AUDIO_IDLE)
 		return -1;
 	if (a->log)
-		fprintf(a->log, "pekskal: startar om ljudet\n");
+		fprintf(a->log, "pekskal: startar om ljudet%s\n", a->in_hung ? "" : " (för hand)");
+	if (!a->in_hung) {
+		/* För hand: räkningen börjar om, och automatiken är på igen. */
+		a->fails = 0;
+		a->auto_off = false;
+		a->auto_after = 0;
+	}
 	a->failed = 0;
 	a->ops->mixer_close(a->data);
 	a->ops->release(a->data);
@@ -324,12 +363,25 @@ void pk_audio_tick(struct pk_audio *a, uint64_t now_us)
 		}
 		if (!a->glob[0] || now_us < a->next_read || (!a->active && rewatch(a)))
 			return;
-		bool hung = read_all(a, now_us);
+		int h = read_all(a, now_us);
 		a->next_read = now_us + (a->active ? PK_AUDIO_POLL_MS : PK_AUDIO_IDLE_MS) * MS;
-		if (hung) {
-			a->npcm = 0; /* inte samma häng igen direkt om omstarten inte blir av */
-			a->ops->hung(a->data, now_us);
-		}
+		if (h < 0)
+			return;
+		struct pk_audio_pcm p = a->pcm[h];
+		a->npcm = 0; /* inte samma häng igen direkt om omstarten inte blir av */
+		if (a->unproven)
+			failure(a, now_us); /* hängt igen utan att något spelat sedan omstarten */
+		if (a->auto_off || now_us < a->auto_after)
+			return;
+		bool first = !a->fails;
+		if (a->log && first)
+			fprintf(a->log, "pekskal: ljudet har hängt sig: %s RUNNING, hw_ptr %lu stilla i %llu ms\n", p.path,
+				p.hw, (unsigned long long)((now_us - p.since) / MS));
+		else if (a->log)
+			fprintf(a->log, "pekskal: ljudet har hängt sig igen, försök %d\n", a->fails + 1);
+		a->in_hung = true;
+		a->ops->hung(a->data, now_us, first);
+		a->in_hung = false;
 		return;
 	case PK_AUDIO_RELEASE:
 	case PK_AUDIO_TERM:

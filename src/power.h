@@ -16,8 +16,9 @@
  * - Starta om skalet: apparna får close på samma sätt, sedan quit (main avslutar loopen, städar,
  *   återställer CRTC och avslutar med PK_POWER_RESTART_STATUS; systemd startar det igen).
  * - Starta om ljudet: pk_audio_restart (audio.h); menyn visar vad som händer tills det är klart.
- *   Har ljudet hängt sig (pk_power_restart_audio med hung) visas samma meny som notis, med
- *   'Ljudet hängde sig' överst, om skärmen är på; är den av startas ljudet om i mörkret.
+ *   Har ljudet hängt sig (pk_power_restart_audio med PK_POWER_AUDIO_NOTICE) visas samma meny som
+ *   notis, med 'Ljudet hängde sig' överst, om skärmen är på; är den av startas ljudet om i
+ *   mörkret. Ljudvaktens senare försök (PK_POWER_AUDIO_QUIET) visar ingenting.
  * Ingen klocka här inne: tiderna kommer utifrån; main väcker pk_power_tick vid pk_power_deadline.
  */
 #ifndef PK_POWER_H
@@ -101,11 +102,13 @@ void pk_power_action(struct pk_power *p, enum pk_power_action a, uint64_t now_us
  * ett val redan pågår. */
 int pk_power_restart_shell(struct pk_power *p, uint64_t now_us);
 /*
- * Som Starta om ljudet i menyn (pkctl restart-audio): skärmen tänds och menyn visar vad som
- * händer. hung: ljudvakten såg ett häng; då tänds inte skärmen, och menyn är en notis bara om den
- * redan är på. -1 om ett val redan pågår eller ljudet inte går att starta om.
+ * Starta om ljudet. MANUAL: som valet i menyn (pkctl restart-audio), skärmen tänds och menyn visar
+ * vad som händer. NOTICE: ljudvakten såg ett häng; skärmen tänds inte, och menyn är en notis bara
+ * om den redan är på. QUIET: ljudvaktens senare försök, ingen meny. -1 om ett val redan pågår
+ * eller ljudet inte går att starta om.
  */
-int pk_power_restart_audio(struct pk_power *p, uint64_t now_us, bool hung);
+enum pk_power_audio_how { PK_POWER_AUDIO_MANUAL, PK_POWER_AUDIO_NOTICE, PK_POWER_AUDIO_QUIET };
+int pk_power_restart_audio(struct pk_power *p, uint64_t now_us, enum pk_power_audio_how how);
 /* En händelse från knappens enhet. */
 void pk_power_input(struct pk_power *p, const struct input_event *ev, uint64_t now_us);
 /* Pekhändelse före allt annat: true om den inte ska vidare (menyn tog den, eller skärmen är av). */

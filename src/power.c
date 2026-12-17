@@ -219,16 +219,16 @@ int pk_power_restart_shell(struct pk_power *p, uint64_t now_us)
 	return 0;
 }
 
-int pk_power_restart_audio(struct pk_power *p, uint64_t now_us, bool hung)
+int pk_power_restart_audio(struct pk_power *p, uint64_t now_us, enum pk_power_audio_how how)
 {
 	if (p->chosen >= 0 || !p->audio || pk_audio_busy(p->audio))
 		return -1;
-	if (!hung)
+	if (how == PK_POWER_AUDIO_MANUAL)
 		screen(p, true);
-	bool shown = !p->off && !p->menu;
+	bool shown = how != PK_POWER_AUDIO_QUIET && !p->off && !p->menu;
 	if (shown)
 		show_menu(p, true);
-	if (start_audio(p, now_us, hung)) {
+	if (start_audio(p, now_us, how != PK_POWER_AUDIO_MANUAL)) {
 		if (shown)
 			show_menu(p, false);
 		return -1;

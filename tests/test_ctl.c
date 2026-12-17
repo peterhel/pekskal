@@ -632,7 +632,7 @@ static bool a_open(void *d) { (void)d; return true; }
 static int a_holders(void *d, struct pk_audio_holder *h, int max) { (void)d, (void)h, (void)max; return 0; }
 static pid_t a_spawn(void *d, char *const argv[]) { (void)d, (void)argv; return 1000; }
 static bool a_ready(void *d) { (void)d; return true; }
-static void a_hung(void *d, uint64_t now) { (void)d, (void)now; }
+static void a_hung(void *d, uint64_t now, bool first) { (void)d, (void)now, (void)first; }
 static const struct pk_audio_ops audio_ops = { .mixer_close = a_nop, .mixer_open = a_open, .release = a_nop,
 					       .holders = a_holders, .spawn = a_spawn, .card_ready = a_ready,
 					       .hung = a_hung };

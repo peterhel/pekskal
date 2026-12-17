@@ -510,10 +510,10 @@ static bool audio_card_ready(void *data)
 	return pk_mixer_find(s->card_id, false, NULL) >= 0;
 }
 
-static void audio_hung(void *data, uint64_t now_us)
+static void audio_hung(void *data, uint64_t now_us, bool first)
 {
 	struct shell *s = data;
-	if (pk_power_restart_audio(&s->power, now_us, true))
+	if (pk_power_restart_audio(&s->power, now_us, first ? PK_POWER_AUDIO_NOTICE : PK_POWER_AUDIO_QUIET))
 		fprintf(stderr, "pekskal: ljudet hängde sig, men ett val i strömmenyn pågår\n");
 }
 
