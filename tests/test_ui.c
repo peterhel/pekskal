@@ -1346,7 +1346,7 @@ static void test_applist(void)
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, icon=…, kat=… eller push=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, utantgb, icon=…, kat=… eller push=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
@@ -1365,6 +1365,16 @@ static void test_applist(void)
 	CHECK(l.a[0].portrait && !l.a[0].landscape && l.a[0].color == 0x102030);
 	CHECK(strstr(errbuf, "s.conf:2: landscape och stående samtidigt"));
 	CHECK(strstr(errbuf, "s.conf:3: fälten"));
+	free(errbuf);
+
+	/* utantgb: en stående app startar utan tangentbord; bara gemener. */
+	l.n = 0;
+	errbuf = NULL;
+	err = open_memstream(&errbuf, &errlen);
+	CHECK_EQ(pk_applist_parse(&l, "Karta|campeur|utantgb\nTerm|foot\nFel|f|UtanTgb\n", "u.conf", err), 2);
+	fclose(err);
+	CHECK(l.a[0].no_kbd && !l.a[1].no_kbd);
+	CHECK(strstr(errbuf, "u.conf:3: fälten"));
 	free(errbuf);
 
 	/* push=APPID: pkpush:s id, bara tecken som inte behöver citeras. */

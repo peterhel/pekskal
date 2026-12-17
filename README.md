@@ -50,12 +50,13 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|vaken][|väck][|icon=VÄRDE][|kat=TEXT][|push=APPID]
+    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|vaken][|väck][|utantgb][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
     Chatt|chatt|push=org.example.chatt
     Telefon|linphone|bakgrund|vaken|väck
+    Karta|campeur|utantgb
 
 `push=APPID` är appens id hos pkpush (`apps/pkpush`): ett push-meddelande till appen väcker den
 (`wake APPID`), eller startar den om den inte kör.
@@ -133,7 +134,11 @@ Vägen tillbaka är Windows-knappen. Medan en app visas tar den fram raden `< He
 ett tryck på Esc, Meny eller Tgb räknar om tiden. `< Hem` och `×` gör som i textraden, `Esc` skickar Esc
 och `Meny` Ctrl+F5 till appen (ScummVM: hoppa över intro, menyn). `Tgb` tar fram tangentbordet i en
 liggande app (ScummVM:s spara-dialog), längst ned över appen utan att appytan ändras, och gömmer det
-igen; det göms också vid Hem och appbyte. En stående app har det alltid under sig. Ett andra tryck på
+igen; det göms också vid Hem och appbyte. I en stående app döljer `Tgb` tangentbordet (t.ex. i
+webbläsaren) och appen får hela höjden ned till skärmens nederkant (ny storlek och configure);
+`Tgb` igen visar det och ger samma yta som förut. Läget hör till appen och står kvar när man byter
+app och går tillbaka. En start börjar med tangentbordet synligt, eller dolt med `|utantgb` i
+listan (Campeur, kartan). Ett andra tryck på
 Windows-knappen medan raden syns går Hem. På hemmet gör den inget. Själva tangenten går aldrig till appen. Skalet tar den från pekskärmens ström (Goodix
 annonserar KEY_LEFTMETA som hemknapp) och från den första andra enheten med KEY_LEFTMETA som inte
 är pekskärmen, volymknapparna eller strömknappen (på plattan `gpio-keys`); den enheten tas med

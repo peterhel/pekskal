@@ -2777,8 +2777,8 @@ static void test_apps_landscape(void)
 /*
  * Tgb i raden över en liggande app: tangentbordet läggs över appytans nederkant, utan ny yta eller
  * configure. Tangenterna går till appen som tangenter, pek på tangentbordet når inte appen, pek
- * ovanför gör det. Tgb igen gömmer det; Hem och att visa appen igen likaså. I en stående app gör
- * Tgb inget (tangentbordet står redan under den).
+ * ovanför gör det. Tgb igen gömmer det; Hem och att visa appen igen likaså. I en stående app döljer
+ * Tgb det (test_apps_portrait_kbd).
  */
 static void test_apps_landscape_kbd(void)
 {
@@ -2861,16 +2861,124 @@ static void test_apps_landscape_kbd(void)
 	RUN_UNTIL(S.app.cur == 1, 3000);
 	CHECK_EQ(S.app.cur, 1);
 	CHECK(S.comp.rot == 0 && kbd->visible); /* under den stående appen */
-	/* Tgb i den stående gör inget. */
+	/* Tgb i den stående döljer det; den liggande är fortfarande utan. */
 	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
 	tap_bar(S.app.bar.kbd);
-	CHECK(kbd->visible && S.app.cur == 1);
+	CHECK(!kbd->visible && S.app.cur == 1);
 	pk_app_show(&S.app, 0);
 	CHECK(S.comp.rot == 1 && !kbd->visible);
 	CHECK(app->rect.w == r0.w && app->rect.h == r0.h);
 
 	S.app.close_ms = 200;
 	S.app.term_ms = 200;
+	pk_app_close(&S.app, 0);
+	pk_app_close(&S.app, 1);
+	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[1].pid, 2000);
+	CHECK(!S.app.e[0].pid && !S.app.e[1].pid);
+	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
+	app_rig_close();
+	unlink(rep);
+	unlink(rep2);
+}
+
+/*
+ * Tgb i en stående app: tangentbordet döljs och appytan går till skärmens nederkant (ny yta och
+ * configure), pek där går till appen; Tgb igen ger samma yta som förut. Läget hör till appen: kvar
+ * efter appbyte och Hem, och i en vriden skärm. En app med '|utantgb' startar dold, en ny start
+ * börjar om från listans läge.
+ */
+static void test_apps_portrait_kbd(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], rep[128], rep2[128], conf[1024], want[64], full[32], part[32];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/app-webb-kbd.txt", rundir);
+	snprintf(rep2, sizeof(rep2), "%s/app-karta-kbd.txt", rundir);
+	snprintf(conf, sizeof(conf), "Webb|exec %s/launch_client -i -c 00ff00 %s\nKarta|exec %s/launch_client -i -c 0000ff %s|utantgb\n",
+		 cwd, rep, cwd, rep2);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	pump(NULL, NULL);
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP], *kbd = &S.comp.surf[PK_SURF_KBD];
+	snprintf(full, sizeof(full), "configure %d %d", SCREEN_W, SCREEN_H);
+	snprintf(part, sizeof(part), "configure %d %d", SCREEN_W, S.ui.kbd.rect.y);
+
+	/* Webb: som förut, tangentbordet under. */
+	tap_tile(0);
+	RUN_UNTIL(S.app.cur == 0 && count_lines(rep, part) > 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(kbd->visible && app->rect.y == 0 && app->rect.h == S.ui.kbd.rect.y);
+	CHECK_EQ(count_lines(rep, full), 0);
+
+	/* Tgb: dolt, appytan hela höjden, configure i den storleken. Pek längst ned är appens. */
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	tap_bar(S.app.bar.kbd);
+	CHECK(!kbd->visible && S.app.bar.hide_at);
+	CHECK(app->visible && app->rect.x == 0 && app->rect.y == 0 && app->rect.w == SCREEN_W && app->rect.h == SCREEN_H);
+	RUN_UNTIL(count_lines(rep, full) == 1, 1000);
+	CHECK_EQ(count_lines(rep, full), 1);
+	tap_at(10, SCREEN_H - 10);
+	snprintf(want, sizeof(want), "touch %d %d", 10, SCREEN_H - 10);
+	RUN_UNTIL(count_lines(rep, want) == 1, 1000);
+	CHECK_EQ(count_lines(rep, want), 1);
+
+	/* Hem och tillbaka: fortfarande dolt, ingen ny configure. */
+	tap_bar(S.app.bar.home);
+	CHECK(S.app.cur == -1 && !kbd->visible);
+	tap_tile(0);
+	CHECK(S.app.cur == 0 && !kbd->visible && app->rect.h == SCREEN_H);
+
+	/* Karta (|utantgb) startar dold; byte till Webb och tillbaka behåller båda lägena. */
+	pk_app_show(&S.app, -1);
+	tap_tile(1);
+	RUN_UNTIL(S.app.cur == 1 && count_lines(rep2, full) > 0, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(!kbd->visible && app->rect.h == SCREEN_H);
+	CHECK_EQ(count_lines(rep2, part), 0);
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	tap_bar(S.app.bar.kbd); /* Karta: visat */
+	CHECK(kbd->visible && app->rect.h == S.ui.kbd.rect.y);
+	RUN_UNTIL(count_lines(rep2, part) == 1, 1000);
+	CHECK_EQ(count_lines(rep2, part), 1);
+	pk_app_show(&S.app, 0);
+	CHECK(!kbd->visible && app->rect.h == SCREEN_H);
+	pk_app_show(&S.app, 1);
+	CHECK(kbd->visible && app->rect.h == S.ui.kbd.rect.y);
+
+	/* Tgb igen i Webb: samma yta som förut. */
+	pk_app_show(&S.app, 0);
+	int part0 = count_lines(rep, part);
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	tap_bar(S.app.bar.kbd);
+	CHECK(kbd->visible && app->rect.y == 0 && app->rect.h == S.ui.kbd.rect.y);
+	RUN_UNTIL(count_lines(rep, part) > part0, 1000);
+	CHECK(count_lines(rep, part) > part0);
+
+	/* Vriden skärm: Webb dold får hela den liggande skärmen, utan tangentbord. */
+	tap_bar(S.app.bar.kbd);
+	CHECK(!kbd->visible);
+	pk_app_set_device_rot(&S.app, 1);
+	CHECK(S.comp.rot == 1 && !kbd->visible && app->rect.w == SCREEN_H && app->rect.h == SCREEN_W);
+	snprintf(want, sizeof(want), "configure %d %d", SCREEN_H, SCREEN_W);
+	RUN_UNTIL(count_lines(rep, want) == 1, 1000);
+	CHECK_EQ(count_lines(rep, want), 1);
+	pk_app_set_device_rot(&S.app, 0);
+	CHECK(S.comp.rot == 0 && !kbd->visible && app->rect.h == SCREEN_H);
+
+	/* Karta stängd och startad igen: dold, som listan säger. */
+	S.app.close_ms = 200;
+	S.app.term_ms = 200;
+	pk_app_close(&S.app, 1);
+	RUN_UNTIL(!S.app.e[1].pid && !S.app.e[1].client, 2000);
+	CHECK(!S.app.e[1].pid && !S.app.e[1].client);
+	pk_app_show(&S.app, -1);
+	tap_tile(1);
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK(S.app.cur == 1 && !kbd->visible && app->rect.h == SCREEN_H);
+
 	pk_app_close(&S.app, 0);
 	pk_app_close(&S.app, 1);
 	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[1].pid, 2000);
@@ -4040,6 +4148,7 @@ int main(void)
 	test_apps();
 	test_apps_landscape();
 	test_apps_landscape_kbd();
+	test_apps_portrait_kbd();
 	test_apps_rotate();
 	test_apps_audio();
 	test_apps_switch();
