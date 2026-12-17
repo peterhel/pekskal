@@ -1393,7 +1393,7 @@ static void test_audio_parse(void)
 	CHECK_EQ(pk_audio_parse_status("access: RW_INTERLEAVED\n", &hw), PK_PCM_OPEN);
 }
 
-/* Upptäckten: RUNNING med samma hw_ptr i mer än 2 s, lästa var 1 s medan något är öppet. */
+/* Upptäckten: RUNNING med samma hw_ptr i mer än 2 s, lästa var 1 s medan något spelar. */
 static void test_audio_detect(void)
 {
 	char root[] = "audio_XXXXXX", dir[64], path[128];
@@ -1442,13 +1442,16 @@ static void test_audio_detect(void)
 	pk_audio_tick(&a, t + 4000 * MS);
 	CHECK_EQ(F.hung, 1); /* börjar räkna om */
 
-	/* Still men inte RUNNING (paus): inget häng. */
+	/* Still men inte RUNNING (paus): inget häng, och läses var 5 s i stället för var 1 s. */
 	t += 10000 * MS;
 	status(path, "PAUSED", 500);
-	for (int i = 0; i < 5; i++)
+	for (int i = 0; i < 5; i++) {
 		pk_audio_tick(&a, t + i * 1000 * MS);
+		CHECK_EQ(pk_audio_deadline(&a), t + PK_AUDIO_IDLE_MS * MS);
+	}
 	CHECK_EQ(F.hung, 1);
 	CHECK(a.active);
+	CHECK(!pk_audio_playing(&a));
 
 	/* Stängd: vila igen. */
 	t += 10000 * MS;
@@ -1478,6 +1481,7 @@ static void test_audio_detect(void)
 	status(path, "RUNNING", 1);
 	pk_audio_tick(&a, t + 1000 * MS);
 	CHECK(a.active);
+	CHECK(pk_audio_playing(&a));
 	CHECK_EQ(pk_audio_deadline(&a), t + 2000 * MS);
 	close(fd);
 	write_file(path, "closed\n");
@@ -1546,6 +1550,7 @@ static void test_audio_params_log(void)
 		status(path, "SETUP", 0); /* öppen, inga parametrar än */
 		t += PK_AUDIO_IDLE_MS * MS;
 		pk_audio_tick(&a, t);
+		t += (PK_AUDIO_IDLE_MS - 1000) * MS; /* öppen utan att spela: nästa läsning efter 5 s */
 		write_file(params, "access: MMAP_INTERLEAVED\nformat: S16_LE\nsubformat: STD\nchannels: 2\n"
 				   "rate: 48000 (48000/1)\nperiod_size: 960\nbuffer_size: 7680\n");
 		for (int i = 1; i <= 3; i++) {
@@ -2250,6 +2255,25 @@ static void test_battery(void)
 	t += 30000 * MS;
 	pk_battery_tick(&b, t);
 	CHECK(pk_note_visible(&b.note));
+
+	/* Skärmen av: en synlig notis göms, och den nya tänder inget och har ingen timer; bara
+	 * 30 s-läsningen. Den visas när skärmen tänds. */
+	pk_battery_set_asleep(&b, true, t);
+	CHECK(!pk_note_visible(&b.note));
+	CHECK_EQ(pk_battery_deadline(&b), t + 30000 * MS);
+	supply(root, "axp288_charger", "online", "1\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	supply(root, "axp288_charger", "online", "0\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(b.warned, PK_BAT_CRIT);
+	CHECK(!pk_note_visible(&b.note));
+	CHECK_EQ(pk_battery_deadline(&b), t + 30000 * MS);
+	pk_battery_set_asleep(&b, false, t + 1000 * MS);
+	CHECK(pk_note_visible(&b.note));
+	CHECK_EQ(pk_battery_deadline(&b), t + 1000 * MS + PK_NOTE_SHOW_US);
+	CHECK(b.held[0] == 0);
 
 	/* capacity går inte att läsa: fältet försvinner. */
 	supply_rm(root, "axp288_fuel_gauge", "capacity");

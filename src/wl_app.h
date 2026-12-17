@@ -36,7 +36,10 @@
  *   tillbaka. Skalet väntar inte på svaret; ett fel (ingen pkspelare) blir en rad på stderr;
  * - varje app som visas (inte en okänd) hamnar först i senast-listan (recent.h), som hemmet visar
  *   under 'Senast använda'. Med pk_app_set_recent_path läses listan vid start och sparas högst var
- *   recent_ms och i pk_app_finish; utan sökväg sparas inget.
+ *   recent_ms och i pk_app_finish; utan sökväg sparas inget;
+ * - med cgroups (pk_app.cg) startas varje app i en egen cgroup (cgroup.h), och pk_app_freeze
+ *   fryser dem när skärmen släcks, utom appar med '|bakgrund'. En klient som skalet inte startat
+ *   fryses inte (en rad på stderr). En app som stängs tinas först.
  */
 #ifndef PK_WL_APP_H
 #define PK_WL_APP_H
@@ -44,6 +47,7 @@
 #include <stdbool.h>
 
 #include "applist.h"
+#include "cgroup.h"
 #include "recent.h"
 #include "timelog.h"
 #include "ui_bar.h"
@@ -75,10 +79,13 @@ struct pk_app_entry {
 	bool landscape;           /* '|landscape' i applistan */
 	bool audio;               /* '|ljud' i applistan */
 	bool mouse;               /* '|mus' i applistan */
+	bool background;          /* '|bakgrund' i applistan: fryses inte när skärmen släcks */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */
 	bool launching;           /* startad, lever och har inte visat något än */
 	int closing;              /* 0 = nej, 1 = close skickad, 2 = SIGTERM skickad */
+	bool in_cg;               /* startad i en egen cgroup (pk_app.cg) */
+	bool frozen;              /* dess cgroup är fryst */
 	struct wl_event_source *launch_timer, *close_timer;
 };
 
@@ -98,6 +105,7 @@ struct pk_app {
 	int launch_ms, close_ms, term_ms, remap_ms, fail_ms; /* PK_APP_*_MS; tester kortar dem */
 	struct wl_event_source *remap_timer; /* den visade har avkartats: Hem när den löper ut */
 	const char *audio_sock; /* PK_APP_AUDIO_SOCK; NULL = skicka inget */
+	struct pk_cgroup *cg;   /* apparnas cgroups, NULL = inga (fryses inte) */
 	/* Ett dött barn som inte är någon app (pk_app_reap), NULL = inget */
 	void (*reap_cb)(void *data, pid_t pid, int status);
 	void *reap_data;
@@ -149,6 +157,9 @@ void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev);
 /* Windows-knappen trycktes ned: visa raden (liggande app eller laddare), gå Hem (raden syns redan,
  * eller en stående app eller laddare) eller inget (hemmet). Vad som hände. */
 enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us);
+/* Frys (skärmen av) eller tina alla appar som skalet startat i en cgroup, utom '|bakgrund'.
+ * Antalet frysta efteråt. */
+int pk_app_freeze(struct pk_app *a, bool frozen);
 /* Klockan har gått: göm raden om dess tid är ute, och nästa steg i laddarens ring. */
 void pk_app_tick(struct pk_app *a, uint64_t now_us);
 /* När pk_app_tick ska köras härnäst, 0 = aldrig. */

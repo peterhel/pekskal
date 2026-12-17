@@ -106,7 +106,10 @@ static void warn(struct pk_battery *b, int level, uint64_t now_us)
 	snprintf(t, sizeof(t), "Batteriet: %s%d %% – %s", b->est >= 0 ? "~" : "", b->pct,
 		 level == PK_BAT_CRIT ? "snart slut, sätt i laddaren" : "sätt i laddaren");
 	b->warned = level;
-	pk_note_show(&b->note, t, now_us);
+	if (b->asleep)
+		snprintf(b->held, sizeof(b->held), "%s", t);
+	else
+		pk_note_show(&b->note, t, now_us);
 	if (b->log)
 		fprintf(b->log, "pekskal: %s\n", t);
 }
@@ -182,6 +185,19 @@ int pk_battery_init(struct pk_battery *b, struct pk_ui *ui, const char *root, FI
 	if (b->dir[0])
 		pk_battery_tick(b, now_us);
 	return 0;
+}
+
+void pk_battery_set_asleep(struct pk_battery *b, bool asleep, uint64_t now_us)
+{
+	if (b->asleep == asleep)
+		return;
+	b->asleep = asleep;
+	if (asleep && pk_note_visible(&b->note))
+		pk_note_tick(&b->note, b->note.hide_at); /* göms nu: ingen timer för den medan skärmen är av */
+	if (!asleep && b->held[0]) {
+		pk_note_show(&b->note, b->held, now_us);
+		b->held[0] = 0;
+	}
 }
 
 bool pk_battery_touch(struct pk_battery *b, const struct pk_touch_event *ev)

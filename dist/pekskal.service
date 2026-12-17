@@ -14,6 +14,8 @@ OnFailure=lightdm.service
 
 [Service]
 Environment=XDG_RUNTIME_DIR=/run/pekskal-rt
+# Skalet lägger varje app i en egen cgroup under sin egen (app-<ruta>) och fryser dem med skärmen av.
+Delegate=yes
 ExecStartPre=/bin/mkdir -p -m 0755 /run/pekskal-rt
 ExecStart=/usr/local/bin/pekskal --verbose --socket pk-labb --log /var/log/pekskal.log
 # Labbets socket ska nås av phablet.
