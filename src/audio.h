@@ -3,8 +3,8 @@
  * står då som RUNNING i /proc/asound/cardN/pcmXp/subY/status, men hw_ptr rör sig inte (en ton
  * loopar ur högtalaren och volymen verkar inte). Det som hjälper är att ladda om drivrutinen.
  *
- * Upptäcka: status-filerna läses var PK_AUDIO_POLL_MS bara medan någon pcm är öppen. Att en
- * öppnas syns som IN_OPEN på /dev/snd/pcmCxDyp (inotify på katalogen, pk_audio_watch); utan inotify
+ * Upptäcka: status-filerna läses var PK_AUDIO_POLL_MS medan någon pcm spelar (RUNNING), och var
+ * PK_AUDIO_IDLE_MS medan någon är öppen utan att spela. Att en öppnas syns som IN_OPEN på /dev/snd/pcmCxDyp (inotify på katalogen, pk_audio_watch); utan inotify
  * läses de var PK_AUDIO_IDLE_MS även i vila. Står en pcm RUNNING med samma hw_ptr i mer än
  * PK_AUDIO_HANG_MS har ljudet hängt sig: en rad i loggen och ops->hung (main: strömmenyn visar
  * en notis och startar om ljudet).
@@ -185,6 +185,8 @@ int pk_audio_restart(struct pk_audio *a, uint64_t now_us);
 bool pk_audio_busy(const struct pk_audio *a);
 /* Ett barn har avslutats (SIGCHLD). true om det var omstartens. */
 bool pk_audio_child(struct pk_audio *a, pid_t pid, int status, uint64_t now_us);
+/* Någon pcm stod RUNNING vid senaste läsningen. */
+bool pk_audio_playing(const struct pk_audio *a);
 /* När pk_audio_tick ska köras härnäst, 0 = aldrig. */
 uint64_t pk_audio_deadline(const struct pk_audio *a);
 void pk_audio_tick(struct pk_audio *a, uint64_t now_us);
