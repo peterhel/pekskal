@@ -39,7 +39,7 @@ läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|icon=VÄRDE]
+    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|icon=VÄRDE][|kat=TEXT]
     Terminal|foot|icon=foot
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape

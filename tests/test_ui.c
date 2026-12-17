@@ -1034,10 +1034,20 @@ static void test_applist(void)
 			   "Ikon4|ikon4|icon\n"
 			   "Alla|alla|icon=alla|ljud|#010203|landscape\n"
 			   "Mus|mus| mus |landscape\n"
-			   "Mus2|mus2|Mus";
-	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 11);
+			   "Mus2|mus2|Mus\n"
+			   "Kat|kat| kat=spel |#123456|landscape\n"
+			   "Kat2|kat2|icon=x|kat= Verktyg för text |ljud\n"
+			   "Kat3|kat3|kat=\n"
+			   "Kat4|kat4|Kat=spel\n"
+			   "Kat5|kat5|kat=0123456789012345678901234567890123";
+	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 13);
 	fclose(err);
-	CHECK_EQ(l.n, 11);
+	CHECK_EQ(l.n, 13);
+	/* kat= i valfri ordning bland de andra fälten, trimmad; utan kat= tom (Övrigt). */
+	CHECK(!strcmp(l.a[11].cat, "spel") && l.a[11].landscape && l.a[11].color == 0x123456);
+	CHECK(!strcmp(l.a[12].cat, "Verktyg för text") && l.a[12].audio && !strcmp(l.a[12].icon, "x"));
+	for (int i = 0; i < 11; i++)
+		CHECK(!l.a[i].cat[0]);
 	CHECK(l.a[10].mouse && l.a[10].landscape && !l.a[10].audio && !strcmp(l.a[10].cmd, "mus"));
 	for (int i = 0; i < 10; i++)
 		CHECK(!l.a[i].mouse);
@@ -1059,11 +1069,14 @@ static void test_applist(void)
 	int lines = 0;
 	for (size_t i = 0; i < errlen; i++)
 		lines += errbuf[i] == '\n';
-	CHECK_EQ(lines, 11);
+	CHECK_EQ(lines, 14);
+	CHECK(strstr(errbuf, "test.conf:27: tom kategori"));
+	CHECK(strstr(errbuf, "test.conf:28: fälten"));
+	CHECK(strstr(errbuf, "test.conf:29: för lång kategori"));
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus eller icon=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus, icon=… eller kat=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
@@ -1075,9 +1088,9 @@ static void test_applist(void)
 
 	/* Användarens fil efter systemets: samma namn ersätts på sin plats, nya sist. */
 	CHECK_EQ(pk_applist_parse(&l, "Webb|firefox\nNy|ny|#ffffff\n", "user.conf", NULL), 2);
-	CHECK_EQ(l.n, 12);
+	CHECK_EQ(l.n, 14);
 	CHECK(!strcmp(l.a[1].name, "Webb") && !strcmp(l.a[1].cmd, "firefox") && !l.a[1].has_color);
-	CHECK(!strcmp(l.a[11].name, "Ny"));
+	CHECK(!strcmp(l.a[13].name, "Ny"));
 
 	/* För långa fält, och en full lista. */
 	char longline[400];
