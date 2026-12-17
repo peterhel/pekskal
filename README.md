@@ -50,11 +50,12 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|icon=VÄRDE][|kat=TEXT][|push=APPID]
+    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|vaken][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
     Chatt|chatt|push=org.example.chatt
+    Telefon|linphone|bakgrund|vaken
 
 `push=APPID` är appens id hos pkpush (`apps/pkpush`): ett push-meddelande till appen väcker den
 (`wake APPID`), eller startar den om den inte kör.
@@ -214,7 +215,12 @@ Med skärmen av ska bara musiken (pkspelare, en egen tjänst) kosta batteri:
 - Har ingen pcm spelat (`RUNNING`) på 2 min (`--suspend-s S`, `0` = aldrig) med skärmen av:
   suspend till s2idle (`freeze` till `/sys/power/state`). Spelar något blir det ingen suspend,
   och inte heller medan någon är inloggad över SSH (en process `sshd-session`, eller `sshd: …@…`
-  i äldre OpenSSH): plattan vore annars onåbar tills knappen trycks. Går det inte, eller hålls
+  i äldre OpenSSH): plattan vore annars onåbar tills knappen trycks. En app med `|vaken` i listan
+  håller också plattan vaken medan den kör (process eller ansluten klient), t.ex. en telefon som
+  ska hålla SIP-registreringen och ta emot samtal. Skärmen släcks ändå som vanligt, och appen
+  fryses om den inte också har `|bakgrund`. Loggen säger en gång per släckning varför:
+  `ingen suspend: app Telefon; nytt försök om 120 s` (och igen om skälet byts), och
+  `pkctl sleep-state` visar `suspend=hålls (app Telefon)`. Går det inte, eller hålls
   den vaken, försöker skalet igen efter 2 min. Strömknappen väcker plattan (skalet ser till att
   knappens `power/wakeup` är `enabled` vid start), och efter väckningen tänds skärmen som vid
   ett kort tryck; trycket som väckte plattan släcker den inte igen.

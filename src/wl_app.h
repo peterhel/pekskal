@@ -93,6 +93,7 @@ struct pk_app_entry {
 	bool audio;               /* '|ljud' i applistan */
 	bool mouse;               /* '|mus' i applistan */
 	bool background;          /* '|bakgrund' i applistan: fryses inte när skärmen släcks */
+	bool awake;               /* '|vaken' i applistan: ingen suspend medan den kör */
 	char push[PK_APP_PUSH_MAX]; /* '|push=APPID' i applistan, "" = ingen */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */
@@ -191,6 +192,8 @@ void pk_app_set_device_rot(struct pk_app *a, int q);
 int pk_app_freeze(struct pk_app *a, bool frozen);
 /* Tina en app (wake från pkpush): den kör tills skärmen släcks nästa gång. */
 void pk_app_thaw(struct pk_app *a, int i);
+/* Namnet på en app med '|vaken' som kör (process eller klient), NULL = ingen (sleep.h: ops->hold). */
+const char *pk_app_awake(const struct pk_app *a);
 /* Klockan har gått: göm raden om dess tid är ute, och nästa steg i laddarens ring. */
 void pk_app_tick(struct pk_app *a, uint64_t now_us);
 /* När pk_app_tick ska köras härnäst, 0 = aldrig. */

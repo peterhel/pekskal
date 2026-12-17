@@ -385,6 +385,14 @@ void pk_app_thaw(struct pk_app *a, int i)
 		thaw(&a->e[i]);
 }
 
+const char *pk_app_awake(const struct pk_app *a)
+{
+	for (int i = 0; i < PK_APP_MAX; i++)
+		if (a->e[i].used && a->e[i].awake && (a->e[i].pid || a->e[i].client))
+			return a->e[i].name;
+	return NULL;
+}
+
 void pk_app_close(struct pk_app *a, int i)
 {
 	if (i < 0 || i >= PK_APP_MAX || !a->e[i].used)
@@ -685,6 +693,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->audio = d->audio;
 	e->mouse = d->mouse;
 	e->background = d->background;
+	e->awake = d->awake;
 	if (e->client)
 		pk_wl_set_mouse(a->wl, e->client, e->mouse);
 	if (same)

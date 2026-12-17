@@ -1202,6 +1202,78 @@ static void test_sleep_suspend(void)
 	fclose(log);
 }
 
+/* '|vaken': en app som kör (process eller klient) håller plattan vaken, en som inte kör gör det inte;
+ * '|bakgrund' och '|vaken' är var för sig. */
+static void test_app_awake(void)
+{
+	static struct pk_app a;
+	memset(&a, 0, sizeof(a));
+	struct pk_app_entry *e = a.e;
+	CHECK(pk_app_awake(&a) == NULL);
+	for (int i = 0; i < 3; i++) {
+		e[i].used = true;
+		snprintf(e[i].name, sizeof(e[i].name), "app%d", i);
+	}
+	snprintf(e[2].name, sizeof(e[2].name), "Telefon");
+	e[0].pid = 100000; /* kör men utan '|vaken' */
+	e[1].awake = true; /* '|vaken' men kör inte */
+	e[2].awake = e[2].background = true;
+	CHECK(pk_app_awake(&a) == NULL);
+	e[2].pid = 100002;
+	CHECK(pk_app_awake(&a) && !strcmp(pk_app_awake(&a), "Telefon"));
+	e[2].pid = 0;
+	e[2].client = (struct wl_client *)&a; /* bara icke-NULL */
+	CHECK(pk_app_awake(&a) && !strcmp(pk_app_awake(&a), "Telefon"));
+	e[2].client = NULL;
+	e[1].pid = 100001;
+	CHECK(pk_app_awake(&a) && !strcmp(pk_app_awake(&a), "app1"));
+	e[1].used = false;
+	CHECK(pk_app_awake(&a) == NULL);
+}
+
+/* Skälet att hålla plattan vaken loggas när det kommer och när det byts, inte vid varje försök;
+ * efter att skärmen varit tänd loggas det igen. */
+static void test_sleep_hold(void)
+{
+	memset(&Z, 0, sizeof(Z));
+	struct pk_sleep sl;
+	char *text = NULL, buf[256];
+	size_t len = 0;
+	FILE *log = open_memstream(&text, &len);
+	pk_sleep_init(&sl, &z_ops, NULL, log);
+	uint64_t t = 1000 * MS, sus = PK_SLEEP_SUSPEND_MS * MS;
+	char why[PK_SLEEP_HELD_MAX];
+	snprintf(why, sizeof(why), "app Telefon");
+	Z.hold = why;
+	pk_sleep_screen(&sl, false, t);
+	pk_sleep_describe(&sl, t, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=hålls (app Telefon)") != NULL);
+	CHECK(!pk_sleep_tick(&sl, t + sus));
+	CHECK(!pk_sleep_tick(&sl, t + 2 * sus));
+	CHECK_EQ(Z.suspends, 0);
+	fflush(log);
+	CHECK(strstr(text, "pekskal: ingen suspend: app Telefon; nytt försök om 120 s\n") != NULL);
+	CHECK(strstr(strstr(text, "app Telefon") + 1, "app Telefon") == NULL); /* en gång */
+	/* Samma buffert, en annan app: loggas. */
+	snprintf(why, sizeof(why), "app Radio");
+	CHECK(!pk_sleep_tick(&sl, t + 3 * sus));
+	fflush(log);
+	CHECK(strstr(text, "ingen suspend: app Radio;") != NULL);
+	/* Skärmen på och av igen: samma skäl loggas en gång till. */
+	size_t before = len;
+	pk_sleep_screen(&sl, true, t + 3 * sus);
+	pk_sleep_screen(&sl, false, t + 3 * sus);
+	CHECK(!pk_sleep_tick(&sl, t + 4 * sus));
+	fflush(log);
+	CHECK(strstr(text + before, "ingen suspend: app Radio;") != NULL);
+	/* Appen har gått: suspend. */
+	Z.hold = NULL;
+	CHECK(pk_sleep_tick(&sl, t + 5 * sus));
+	CHECK_EQ(Z.suspends, 1);
+	fclose(log);
+	free(text);
+}
+
 /* Labbläget: ingen suspend (ingen tid ens), sparas och läses om; en saknad fil är på. Stängs det
  * av med skärmen av räknas tystnaden från då. */
 static void test_sleep_lab(void)
@@ -1702,6 +1774,8 @@ int main(void)
 	test_app_freeze();
 	test_sleep_governor();
 	test_sleep_suspend();
+	test_sleep_hold();
+	test_app_awake();
 	test_sleep_lab();
 	test_menu_lab();
 	test_menu_rot();

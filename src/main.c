@@ -635,11 +635,19 @@ static int sleep_suspend(void *data)
 	return pk_sleep_suspend_default(PK_SLEEP_POWER_STATE, stderr);
 }
 
-/* Ingen suspend medan någon är inloggad över SSH: plattan vore onåbar tills knappen trycks. */
+/* Ingen suspend medan någon är inloggad över SSH (plattan vore onåbar tills knappen trycks) eller
+ * medan en app med '|vaken' kör (t.ex. en telefon som ska ta emot samtal). */
 static const char *sleep_hold(void *data)
 {
-	(void)data;
-	return pk_sleep_ssh_sessions("/proc") ? "ssh" : NULL;
+	struct shell *s = data;
+	static char why[PK_SLEEP_HELD_MAX];
+	if (pk_sleep_ssh_sessions("/proc"))
+		return "ssh";
+	const char *app = pk_app_awake(&s->app);
+	if (!app)
+		return NULL;
+	snprintf(why, sizeof(why), "app %s", app);
+	return why;
 }
 
 /* wake från pkpush: appens cgroup tinas (viloläget fryser apparna när skärmen släcks). */
