@@ -561,8 +561,8 @@ static void close_window(struct tc *c)
 
 #define APP_PX() screen_px(10, app_rect.y + 10)
 
-/* Två klienter samtidigt: bara den visade ritas och får tangenter och pek; den dolda får ingen
- * kopia (bufferten sparas osläppt) och sina frame-callbacks strypta; byte ger leave/enter och
+/* Två klienter samtidigt: bara den visade ritas och får tangenter och pek; den dolda behåller sin
+ * bild, men ritar den dolt sparas bufferten osläppt i stället, och frame-callbacks stryps; byte ger leave/enter och
  * configure med/utan ACTIVATED; close går till klientens toplevels. */
 static void test_multi(void)
 {
@@ -657,13 +657,16 @@ static void test_multi(void)
 	CHECK_EQ(APP_PX(), 0);
 	CHECK_EQ(pk_wl_send_utf8(S.wl, "a"), -1);
 	CHECK_EQ(sa.leaves, 2);
-	/* Visas igen utan sparad buffert: svart tills klienten ritar efter sin configure. */
-	int cfg = sa.configures;
+	/* Visas igen utan att ha ritat medan den var dold (ScummVM som står still): bilden från förra
+	 * gången syns direkt, utan ny commit. */
+	int cfg = sa.configures, rel2 = sa.releases;
 	pk_wl_show(S.wl, wa);
 	pump(a, NULL);
 	CHECK(sa.configures > cfg);
-	CHECK_EQ(APP_PX(), 0);
-	tc_draw(a, app_rect.w, app_rect.h, 0xffffff00, 0, 0, 1, 1);
+	CHECK_EQ(APP_PX(), 0x0000ff);
+	CHECK_EQ(screen_px(400, app_rect.y + 400), 0x0000ff);
+	CHECK_EQ(sa.releases, rel2);
+	tc_draw(a, app_rect.w, app_rect.h, 0xffffff00, 0, 0, app_rect.w, app_rect.h);
 	pump(a, NULL);
 	CHECK_EQ(APP_PX(), 0xffff00);
 	CHECK_EQ(tc_error(a), 0);

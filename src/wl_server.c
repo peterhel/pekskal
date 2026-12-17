@@ -46,8 +46,9 @@ struct cl {
 /*
  * En wl_surface. Den visade klientens ytor har en egen kopia av sin senaste bild (px), och
  * appytan ritas ihop ur den aktiva toplevelns träd: undre underytor, ytan själv, övre underytor.
- * En dold klients ytor har ingen kopia: bara en referens till den senaste bufferten (held), som
- * kopieras när klienten visas igen.
+ * En dold klients ytor behåller kopian från när de visades, så att en klient som står still syns
+ * direkt igen. Committar den medan den är dold släpps kopian, och bara en referens till den senaste
+ * bufferten (held) sparas och kopieras när klienten visas igen. Kopian släpps när ytan försvinner.
  */
 struct surf {
 	struct pk_wl *wl;
@@ -71,7 +72,7 @@ struct surf {
 	bool configured;
 	bool fullscreen; /* xdg_toplevel.set_fullscreen (och inte unset_fullscreen sedan) */
 	bool has_content; /* har en bild (en buffert har committats och inte tagits bort med NULL) */
-	struct pk_fb px;  /* ytans bild, XRGB; px.px NULL = ingen (alltid för en dold klient) */
+	struct pk_fb px;  /* ytans bild, XRGB; px.px NULL = ingen (dold klient som committat sedan) */
 	struct wl_resource *held; /* dold klient: senaste bufferten, inte släppt */
 	struct wl_listener held_destroy;
 };
@@ -1708,17 +1709,15 @@ void pk_wl_show(struct pk_wl *wl, struct wl_client *c)
 		return;
 	struct surf *s;
 	if (o) {
-		/* Den gamla: leave, inga fingrar kvar, ingen bild sparad, inte längre ACTIVATED. */
+		/* Den gamla: leave, inga fingrar kvar, inte längre ACTIVATED. Bilden står kvar. */
 		focus(wl, false);
 		cancel_touches(wl);
 		wl->shown = NULL;
-		wl_list_for_each(s, &o->surfaces, clink)
-			free_px(s);
 		configure_all(o);
 	}
 	wl->shown = n;
 	if (n) {
-		/* Det den committat medan den var dold kopieras nu; resten ritar den efter configure. */
+		/* Det den committat medan den var dold kopieras nu; annars syns bilden från förra gången. */
 		wl_list_for_each(s, &n->surfaces, clink) {
 			struct wl_resource *b = s->held;
 			struct pk_damage d;
