@@ -42,6 +42,10 @@ typedef void (*pk_wl_map_cb)(void *data, struct wl_client *c, bool mapped);
 /* En klient anslöt (connected; via socketen eller pk_wl_add_client_fd, innan den returnerar)
  * eller gick. */
 typedef void (*pk_wl_client_cb)(void *data, struct wl_client *c, bool connected);
+/* Klienten satte titel eller app_id (xdg_toplevel.set_title/set_app_id, på någon av sina
+ * toplevels; den senaste gäller). Båda som de är nu, "" = inte satt; högst PK_WL_TITLE_MAX - 1 byte. */
+#define PK_WL_TITLE_MAX 128
+typedef void (*pk_wl_title_cb)(void *data, struct wl_client *c, const char *title, const char *app_id);
 /* Klientens fönster fick en ny bild i appytan (t_us = CLOCK_MONOTONIC). */
 typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us);
 
@@ -77,6 +81,7 @@ void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data);
 /* Bara för den visade klienten. */
 void pk_wl_set_commit_cb(struct pk_wl *wl, pk_wl_commit_cb cb, void *data);
 void pk_wl_set_client_cb(struct pk_wl *wl, pk_wl_client_cb cb, void *data);
+void pk_wl_set_title_cb(struct pk_wl *wl, pk_wl_title_cb cb, void *data);
 /* Är någon klient ansluten (med eller utan fönster)? */
 bool pk_wl_has_client(const struct pk_wl *wl);
 /* Visa klienten c i appytan (NULL = ingen): den gamla får leave och en configure utan
