@@ -13,7 +13,7 @@
  *                            den visade appen: esc, f1 … f12, enter, tab, backspace, delete,
  *                            up, down, left, right eller ett tecken, med ctrl+ och/eller shift+
  *                            före (\{esc}, \{ctrl+f5}, \{ctrl+c}).
- *   key-meta                 som Windows-knappen: raden över en liggande app, eller Hem. Svar
+ *   key-meta                 som Windows-knappen: raden över appen, eller Hem. Svar
  *                            'ok rad', 'ok hem' eller 'ok inget' (hemmet visas).
  *   vol N                    volymen i procent (0 = tyst).
  *   back                     Hem.

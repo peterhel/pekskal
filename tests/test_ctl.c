@@ -558,7 +558,10 @@ static void test_shell(void)
 	CHECK_EQ(st.key[2].mods, PK_MOD_CTRL);
 	CHECK_EQ(st.key[4].key, KEY_X);
 	CHECK_EQ(st.key[4].mods, 0);
-	/* key-meta: en stående app → Hem; på hemmet inget. */
+	/* key-meta: en stående app → raden överst, igen → Hem; på hemmet inget. */
+	CHECK_STR(cmd(fd, "key-meta", c), "ok rad");
+	CHECK(S.comp.surf[PK_SURF_BAR].visible && !S.comp.surf[PK_SURF_BAR].rot);
+	CHECK_EQ(S.app.cur, 0);
 	CHECK_STR(cmd(fd, "key-meta", c), "ok hem");
 	CHECK_EQ(S.app.cur, -1);
 	CHECK_STR(cmd(fd, "key-meta", c), "ok inget");

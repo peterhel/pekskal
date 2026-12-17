@@ -1,7 +1,7 @@
 /*
- * Raden över en liggande app i helskärm (PK_SURF_BAR): '< Hem  Esc  Meny  namn  ×' i en egen yta
- * längs skärmens högra långsida, vriden som appen, så att den ligger överst när plattan hålls
- * liggande (vriden moturs). Den visas på begäran (Windows-knappen) och göms efter
+ * Raden över en app (PK_SURF_BAR): '< Hem  Esc  Meny  namn  ×' i en egen yta. Över en liggande
+ * app ligger den längs skärmens högra långsida, vriden som appen, så att den ligger överst när
+ * plattan hålls liggande (vriden moturs); över en stående app ligger den överst. Den visas på begäran (Windows-knappen) och göms efter
  * PK_BAR_SHOW_US; ett tryck på Esc eller Meny räknar om tiden. Klockan kommer utifrån, så testerna
  * kör med falsk klocka; main väcks vid pk_bar_deadline.
  */
@@ -27,7 +27,8 @@ struct pk_font;
 struct pk_bar {
 	struct pk_comp *comp;
 	struct pk_font *font;
-	struct pk_metrics m;   /* liggande: bredd och höjd bytta */
+	struct pk_metrics port; /* skärmen, stående */
+	struct pk_metrics m;   /* radens: liggande med bredd och höjd bytta */
 	struct pk_zones zones; /* id = enum pk_bar_action, i radens (liggande) koordinater */
 	struct pk_rect home, esc, menu, close, name; /* radens koordinater */
 	int text_px;
@@ -38,8 +39,9 @@ struct pk_bar {
 
 /* Ytan längs högra långsidan av skärmen m (stående), gömd. -1 vid fel. */
 int pk_bar_init(struct pk_bar *b, struct pk_comp *comp, struct pk_font *font, const struct pk_metrics *m);
-/* Visa raden med appens namn i PK_BAR_SHOW_US från now_us. */
-void pk_bar_show(struct pk_bar *b, const char *name, uint64_t now_us);
+/* Visa raden med appens namn i PK_BAR_SHOW_US från now_us, liggande eller överst (stående).
+ * Byter den läge får ytan en ny buffert; -1 utan minne (raden syns inte). */
+int pk_bar_show(struct pk_bar *b, const char *name, bool landscape, uint64_t now_us);
 void pk_bar_hide(struct pk_bar *b);
 bool pk_bar_visible(const struct pk_bar *b);
 /* Klockan har gått: göm raden om tiden är ute. */

@@ -68,7 +68,7 @@ struct shell {
 	int keys_fd, jack_fd; /* volymknapparna och hörlursuttaget, -1 = inga */
 	bool keys_dropped, jack_dropped; /* SYN_DROPPED: vänta på SYN_REPORT */
 	int vfd;              /* knapparnas timer: volymens upprepning, listen göms, strömknappens långa
-			       * tryck, raden över en liggande app göms */
+			       * tryck, raden över appen göms */
 	uint64_t vol_armed;   /* vfd:s tid, 0 = inte armerad */
 	struct pk_power power;
 	int power_fd;         /* strömknappen (tagen från logind), -1 = ingen */

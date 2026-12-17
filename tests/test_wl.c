@@ -1731,6 +1731,39 @@ static void tap_key(const char *utf8)
 	tap_at(z.x + z.w / 2, z.y + z.h / 2);
 }
 
+/* Mitten av zonen r i raden över appen, på skärmen (liggande: vriden). */
+static void tap_bar(struct pk_rect r)
+{
+	const struct pk_surface *s = &S.comp.surf[PK_SURF_BAR];
+	if (s->rot)
+		tap_at(s->rect.x + s->rect.w - 1 - (r.y + r.h / 2), s->rect.y + r.x + r.w / 2);
+	else
+		tap_at(s->rect.x + r.x + r.w / 2, s->rect.y + r.y + r.h / 2);
+}
+
+/* Hem: för en app Windows-knappen och '< Hem' i raden, annars textraden (laddaren). */
+static void tap_home(void)
+{
+	if (S.app.cur >= 0) {
+		CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+		tap_bar(S.app.bar.home);
+		return;
+	}
+	tap_at(10, S.ui.home.line.y + 5);
+}
+
+/* ×: för en app Windows-knappen och × i raden, annars textraden (laddaren). */
+static void tap_close(void)
+{
+	if (S.app.cur >= 0) {
+		CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+		tap_bar(S.app.bar.close);
+		return;
+	}
+	struct pk_rect x = S.ui.home.close;
+	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+}
+
 static void test_integration(void)
 {
 	memset(&S, 0, sizeof(S));
@@ -1755,6 +1788,9 @@ static void test_integration(void)
 	struct pk_rect area = pk_ui_app_area(&S.ui);
 	CHECK(pk_rect_contains(S.comp.surf[PK_SURF_APP].rect, area) &&
 	      pk_rect_contains(area, S.comp.surf[PK_SURF_APP].rect));
+	/* Stående app: från skärmens överkant (över textraden) till tangentbordet. */
+	CHECK_EQ(area.y, 0);
+	CHECK_EQ(area.y + area.h, S.ui.kbd.rect.y);
 
 	/* Utan klient: hemmet visas utan tangentbord, dashboarden till skärmens kant; en tangent (som
 	 * från kontrollsocketen) skriver i hemmets textrad. */
@@ -1775,6 +1811,7 @@ static void test_integration(void)
 	pump(c, NULL);
 	CHECK_EQ(st.cfg_w, area.w);
 	CHECK_EQ(st.cfg_h, area.h);
+	CHECK(st.mode_w == area.w && st.mode_h == area.h); /* wl_output: appytan, ned från överkanten */
 	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, area.w, area.h);
 	pump(c, NULL);
 	CHECK(S.app.cur >= 0);
@@ -1815,10 +1852,40 @@ static void test_integration(void)
 	fflush(lf);
 	CHECK(loglen > log0 && strstr(logbuf + log0, "touch x=100") && strstr(logbuf + log0, "(klient: commit="));
 
-	/* Hem-zonen i textraden (minst 8 mm hög) döljer appen; då skriver tangenterna i hemmet. */
+	/* Textraden ligger under appen: ett tryck där '< Hem' står går till appen. */
 	struct pk_rect line = S.ui.home.line;
-	CHECK(line.h >= pk_mm_to_px_y(&m, 8));
-	tap_at(line.x + line.w / 2, line.y + line.h / 2);
+	tap_at(line.x + 10, line.y + line.h / 2);
+	pump(c, NULL);
+	CHECK(S.app.cur >= 0);
+	CHECK_EQ(st.ntouch, 8);
+	CHECK_EQ(st.touch[4].y, line.y + line.h / 2);
+	CHECK(!S.comp.surf[PK_SURF_BAR].visible);
+
+	/* Windows-knappen: raden överst (rak, hela bredden, minst 8 mm hög) i 4 s; ett tryck på den
+	 * går inte till appen. Tiden går ut: raden göms, appen står kvar. */
+	const struct pk_surface *bar = &S.comp.surf[PK_SURF_BAR];
+	uint64_t tm = pk_now_us();
+	CHECK_EQ(pk_app_meta(&S.app, tm), PK_APP_META_BAR);
+	CHECK(bar->visible && !bar->rot);
+	CHECK(bar->rect.x == 0 && bar->rect.y == 0 && bar->rect.w == SCREEN_W);
+	CHECK(bar->rect.h >= pk_mm_to_px_y(&m, 8));
+	CHECK(!strcmp(S.app.bar.app_name, "test"));
+	pump(c, NULL);
+	CHECK_EQ(screen_px(SCREEN_W / 2, 2), 0xf4f4f0); /* radens bakgrund över appen */
+	tap_bar(S.app.bar.name);
+	pump(c, NULL);
+	CHECK_EQ(st.ntouch, 8);
+	CHECK(S.app.cur >= 0);
+	CHECK_EQ(pk_app_deadline(&S.app), tm + PK_BAR_SHOW_US);
+	pk_app_tick(&S.app, tm + PK_BAR_SHOW_US);
+	CHECK(!bar->visible && S.app.cur >= 0);
+	pump(c, NULL);
+	CHECK_EQ(screen_px(SCREEN_W / 2, 2), 0x336699);
+
+	/* Windows-knappen två gånger: raden, sedan Hem; då skriver tangenterna i hemmet. */
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_HOME);
+	CHECK(!bar->visible);
 	pump(c, NULL);
 	CHECK(S.app.cur < 0);
 	CHECK(!S.comp.surf[PK_SURF_APP].visible);
@@ -1826,7 +1893,7 @@ static void test_integration(void)
 	CHECK(pk_wl_client_mapped(S.wl, last_client));
 	CHECK(!st.activated);
 	CHECK_EQ(st.leaves, 1);
-	CHECK_EQ(st.ntouch, 4);
+	CHECK_EQ(st.ntouch, 8);
 	CHECK(!S.comp.surf[PK_SURF_KBD].visible);
 	pk_kbd_send(&S.ui.kbd, "ä");
 	pump(c, NULL);
@@ -2019,7 +2086,7 @@ static void test_launch(void)
 		fprintf(stderr, "launch_client såg: %s", rep);
 
 	/* Ett andra tryck på rutan startar inget nytt, det visar appen. */
-	tap_at(area.x + 10, S.ui.home.line.y + 5); /* Hem */
+	tap_home(); /* Hem */
 	CHECK(S.app.cur < 0);
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
 	CHECK(S.app.cur >= 0);
@@ -2085,24 +2152,6 @@ static void tap_tile(int i)
 {
 	struct pk_rect t = S.ui.home.tile[i].r;
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
-}
-
-/* Mitten av zonen r i raden över den liggande appen, på skärmen. */
-static void tap_bar(struct pk_rect r)
-{
-	const struct pk_surface *s = &S.comp.surf[PK_SURF_BAR];
-	tap_at(s->rect.x + s->rect.w - 1 - (r.y + r.h / 2), s->rect.y + r.x + r.w / 2);
-}
-
-/* Hem: textraden, eller för en liggande app Windows-knappen och '< Hem' i raden. */
-static void tap_home(void)
-{
-	if (S.app.cur >= 0 && S.comp.surf[PK_SURF_APP].rot) {
-		CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
-		tap_bar(S.app.bar.home);
-		return;
-	}
-	tap_at(pk_ui_app_area(&S.ui).x + 10, S.ui.home.line.y + 5);
 }
 
 /*
@@ -2182,7 +2231,7 @@ static void test_apps(void)
 		CHECK(!strcmp(S.ui.home.app_name, names[i]));
 		pump(NULL, NULL);
 		CHECK_EQ(screen_px(10, area.y + 10), colors[i]);
-		tap_at(area.x + 10, S.ui.home.line.y + 5); /* Hem */
+		tap_home(); /* Hem */
 		CHECK_EQ(S.app.cur, -1);
 		CHECK(!S.comp.surf[PK_SURF_APP].visible);
 	}
@@ -2207,7 +2256,7 @@ static void test_apps(void)
 	CHECK_EQ(count_lines(rep[0], "key"), 0);
 	CHECK_EQ(count_lines(rep[2], "key"), 0);
 	/* Röd direkt från Grön via Hem: Grön får leave, Röd enter. */
-	tap_at(area.x + 10, S.ui.home.line.y + 5);
+	tap_home();
 	tap_tile(0);
 	CHECK_EQ(S.app.cur, 0);
 	RUN_UNTIL(screen_px(10, area.y + 10) == colors[0] && count_lines(rep[0], "enter") == 2, 1000);
@@ -2221,9 +2270,8 @@ static void test_apps(void)
 
 	/* × på Röd (lyder close): hemmet visas, appen avslutar själv, ingen signal behövs. */
 	S.app.close_ms = 5000;
-	struct pk_rect x = S.ui.home.close;
 	CHECK(S.ui.home.app_shown);
-	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+	tap_close();
 	CHECK_EQ(S.app.cur, -1);
 	CHECK(!S.ui.home.app_shown);
 	RUN_UNTIL(!S.app.e[0].pid, 2000);
@@ -2239,7 +2287,7 @@ static void test_apps(void)
 	S.app.term_ms = 200;
 	tap_tile(1);
 	CHECK_EQ(S.app.cur, 1);
-	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+	tap_close();
 	CHECK_EQ(S.app.cur, -1);
 	CHECK(S.app.e[1].closing);
 	tap_tile(1);
@@ -2251,7 +2299,7 @@ static void test_apps(void)
 
 	/* × på Grön (struntar i close): SIGTERM efter close_ms. */
 	uint64_t t0 = pk_now_us();
-	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+	tap_close();
 	RUN_UNTIL(!S.app.e[1].pid, 2000);
 	CHECK_EQ(S.app.e[1].pid, 0);
 	CHECK(pk_now_us() - t0 >= 200000);
@@ -2261,7 +2309,7 @@ static void test_apps(void)
 	tap_tile(2);
 	CHECK_EQ(S.app.cur, 2);
 	t0 = pk_now_us();
-	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+	tap_close();
 	RUN_UNTIL(!S.app.e[2].pid, 3000);
 	CHECK_EQ(S.app.e[2].pid, 0);
 	CHECK(pk_now_us() - t0 >= 400000);
@@ -2417,11 +2465,14 @@ static void test_apps_landscape(void)
 	CHECK_EQ(S.app.cur, -1);
 	CHECK(!bar->visible);
 
-	/* En stående app: Windows-knappen = Hem direkt, ingen rad. */
+	/* En stående app: Windows-knappen visar raden rak överst, andra trycket = Hem. */
 	tap_tile(1);
 	RUN_UNTIL(S.app.cur == 1, 3000);
 	CHECK_EQ(S.app.cur, 1);
 	CHECK(!app->rot);
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	CHECK(bar->visible && !bar->rot && bar->rect.y == 0 && bar->rect.w == SCREEN_W);
+	CHECK_EQ(S.app.cur, 1);
 	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_HOME);
 	CHECK_EQ(S.app.cur, -1);
 	CHECK(!bar->visible);
@@ -2433,6 +2484,7 @@ static void test_apps_landscape(void)
 	tap_tile(0);
 	CHECK_EQ(S.app.cur, 0);
 	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	CHECK(bar->visible && bar->rot && bar->rect.h == SCREEN_H); /* liggande igen */
 	tap_bar(S.app.bar.close);
 	CHECK_EQ(S.app.cur, -1);
 	CHECK(!bar->visible);
@@ -2507,7 +2559,7 @@ static void test_apps_audio(void)
 		fake_spelare_got(lfd, got, sizeof(got));
 		CHECK(!strcmp(got, "")); /* ingen '|ljud': pkspelare får inget */
 	}
-	tap_at(pk_ui_app_area(&S.ui).x + 10, S.ui.home.line.y + 5); /* Hem */
+	tap_home(); /* Hem */
 	tap_tile(1);
 	if (lfd >= 0) {
 		fake_spelare_got(lfd, got, sizeof(got));
@@ -2516,7 +2568,7 @@ static void test_apps_audio(void)
 	RUN_UNTIL(S.app.cur == 1, 3000);
 	CHECK_EQ(S.app.cur, 1);
 	/* Visas igen när den redan kör: ingen ny release. */
-	tap_at(pk_ui_app_area(&S.ui).x + 10, S.ui.home.line.y + 5);
+	tap_home();
 	tap_tile(1);
 	CHECK_EQ(S.app.cur, 1);
 	if (lfd >= 0) {
@@ -2661,7 +2713,7 @@ static void check_loading(int i, const char *name, bool land)
 	if (land)
 		CHECK(ld->rect.x == 0 && ld->rect.y == 0 && ld->rect.w == SCREEN_W && ld->rect.h == SCREEN_H);
 	else
-		CHECK(ld->rect.y == pk_ui_app_area(&S.ui).y && ld->rect.y + ld->rect.h == SCREEN_H);
+		CHECK(ld->rect.y == S.ui.home.line.y + S.ui.home.line.h && ld->rect.y + ld->rect.h == SCREEN_H);
 }
 
 static void check_home(void)
@@ -2939,8 +2991,7 @@ static void test_orphan_process(void)
 	CHECK_EQ(S.app.cur, 0);
 	/* Städa: × stänger den (struntar inte i close: -e avslutar på close). */
 	S.app.close_ms = 200;
-	struct pk_rect x = S.ui.home.close;
-	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+	tap_close();
 	RUN_UNTIL(!S.app.e[0].pid, 2000);
 	CHECK_EQ(S.app.e[0].pid, 0);
 	CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
@@ -3021,7 +3072,7 @@ static void test_apps_reload(void)
 	CHECK(green > 0);
 	RUN_UNTIL(S.app.cur == 1, 3000);
 	CHECK_EQ(S.app.cur, 1);
-	tap_at(area.x + 10, line.y + 5);
+	tap_home();
 	CHECK_EQ(S.app.cur, -1);
 
 	/* Grön bort, Blå först: Grön står kvar på sin ruta som okänd, Blå och Röd på de lediga. */
@@ -3036,7 +3087,7 @@ static void test_apps_reload(void)
 	/* Den går fortfarande att visa. */
 	tap_tile(1);
 	CHECK_EQ(S.app.cur, 1);
-	tap_at(area.x + 10, line.y + 5);
+	tap_home();
 
 	/* Flaggor ändras på Blå (som inte kör): färg, landscape, ljud, mus. */
 	reload_write("B+R");
@@ -3069,7 +3120,7 @@ static void test_apps_reload(void)
 	pid_t red = S.app.e[1].pid;
 	CHECK(red > 0);
 	RUN_UNTIL(S.app.cur == 1, 3000);
-	tap_at(area.x + 10, line.y + 5);
+	tap_home();
 	CHECK(file_has(reload_rep[0], "caps 7\n")); /* pekare, tangentbord, pek */
 	reload_write("BR+");
 	reload(&w);

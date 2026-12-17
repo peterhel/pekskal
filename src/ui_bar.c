@@ -17,6 +17,10 @@
 #define MENU_W_MM 22.0
 #define GAP_MM 2.0
 #define CLOSE_W_MM 12.0
+/* Stående är raden bara skärmens bredd: smalare knappar, så att namnet ryms. */
+#define PORT_HOME_W_MM 23.0
+#define PORT_ESC_W_MM 13.0
+#define PORT_MENU_W_MM 17.0
 
 static int baseline(struct pk_bar *b, struct pk_rect r)
 {
@@ -56,31 +60,50 @@ static int add(struct pk_bar *b, enum pk_bar_action id, double x, double w, stru
 	return pk_zones_add(&b->zones, &b->m, id, x, 0, w, PK_BAR_H_MM);
 }
 
+/* Zonerna och ytan för raden liggande (längs högra långsidan) eller stående (överst). */
+static int layout(struct pk_bar *b, bool landscape)
+{
+	const struct pk_metrics *m = &b->port;
+	b->m = landscape ? (struct pk_metrics){ m->h_px, m->w_px, m->h_mm, m->w_mm } : *m;
+	b->text_px = pk_mm_to_px_y(&b->m, TEXT_MM);
+	pk_zones_clear(&b->zones);
+	double home_w = landscape ? HOME_W_MM : PORT_HOME_W_MM, esc_w = landscape ? ESC_W_MM : PORT_ESC_W_MM,
+	       menu_w = landscape ? MENU_W_MM : PORT_MENU_W_MM;
+	double w = b->m.w_mm, esc = home_w + GAP_MM, menu = esc + esc_w + GAP_MM;
+	if (add(b, PK_BAR_HOME, 0, home_w, &b->home) || add(b, PK_BAR_ESC, esc, esc_w, &b->esc) ||
+	    add(b, PK_BAR_MENU, menu, menu_w, &b->menu) ||
+	    add(b, PK_BAR_CLOSE, w - CLOSE_W_MM, CLOSE_W_MM, &b->close))
+		return -1;
+	double name = menu + menu_w + GAP_MM;
+	b->name = pk_mm_rect(&b->m, name, 0, w - CLOSE_W_MM - GAP_MM - name, PK_BAR_H_MM);
+	/* Liggande: en remsa längs högra kanten, radens överkant mot skärmens kant. Stående: överst. */
+	int h = b->home.h;
+	if (landscape)
+		return pk_surface_alloc_rot(b->comp, PK_SURF_BAR, m->w_px - h, 0, h, m->h_px, true);
+	return pk_surface_alloc(b->comp, PK_SURF_BAR, 0, 0, m->w_px, h);
+}
+
 int pk_bar_init(struct pk_bar *b, struct pk_comp *comp, struct pk_font *font, const struct pk_metrics *m)
 {
 	memset(b, 0, sizeof(*b));
 	b->comp = comp;
 	b->font = font;
-	b->m = (struct pk_metrics){ m->h_px, m->w_px, m->h_mm, m->w_mm };
-	b->text_px = pk_mm_to_px_y(&b->m, TEXT_MM);
-	double w = b->m.w_mm, esc = HOME_W_MM + GAP_MM, menu = esc + ESC_W_MM + GAP_MM;
-	if (add(b, PK_BAR_HOME, 0, HOME_W_MM, &b->home) || add(b, PK_BAR_ESC, esc, ESC_W_MM, &b->esc) ||
-	    add(b, PK_BAR_MENU, menu, MENU_W_MM, &b->menu) ||
-	    add(b, PK_BAR_CLOSE, w - CLOSE_W_MM, CLOSE_W_MM, &b->close))
-		return -1;
-	double name = menu + MENU_W_MM + GAP_MM;
-	b->name = pk_mm_rect(&b->m, name, 0, w - CLOSE_W_MM - GAP_MM - name, PK_BAR_H_MM);
-	/* På skärmen: en remsa längs högra kanten; radens överkant ligger mot skärmens kant. */
-	int h = b->home.h;
-	return pk_surface_alloc_rot(comp, PK_SURF_BAR, m->w_px - h, 0, h, m->h_px, true);
+	b->port = *m;
+	return layout(b, true);
 }
 
-void pk_bar_show(struct pk_bar *b, const char *name, uint64_t now_us)
+int pk_bar_show(struct pk_bar *b, const char *name, bool landscape, uint64_t now_us)
 {
+	if (b->comp->surf[PK_SURF_BAR].rot != landscape) {
+		pk_bar_hide(b);
+		if (layout(b, landscape))
+			return -1;
+	}
 	snprintf(b->app_name, sizeof(b->app_name), "%s", name ? name : "");
 	b->hide_at = now_us + PK_BAR_SHOW_US;
 	draw(b);
 	pk_surface_set_visible(b->comp, PK_SURF_BAR, true);
+	return 0;
 }
 
 void pk_bar_hide(struct pk_bar *b)
