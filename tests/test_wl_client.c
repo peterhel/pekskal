@@ -12,6 +12,7 @@
 #include <wayland-client.h>
 
 #include "linux-dmabuf-v1-client-protocol.h"
+#include "text-input-unstable-v3-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
@@ -47,6 +48,8 @@ struct tc {
 	struct wl_buffer *last; /* senast ritade bufferten, NULL när den släppts */
 	struct zwp_linux_dmabuf_v1 *dmabuf;
 	struct tc_dmabuf pending; /* create: ritas när created kommer */
+	struct zwp_text_input_manager_v3 *text_manager;
+	struct zwp_text_input_v3 *text;
 };
 
 static void nop() {}
@@ -406,6 +409,9 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 		c->st->dmabuf_version = (int)version < v ? (int)version : v;
 		c->dmabuf = wl_registry_bind(r, name, &zwp_linux_dmabuf_v1_interface, c->st->dmabuf_version);
 		zwp_linux_dmabuf_v1_add_listener(c->dmabuf, &dmabuf_listener, c);
+	} else if (!strcmp(iface, zwp_text_input_manager_v3_interface.name)) {
+		c->text_manager = wl_registry_bind(r, name, &zwp_text_input_manager_v3_interface, 1);
+		c->st->text_manager = true;
 	} else if (!strcmp(iface, wl_output_interface.name)) {
 		c->out = wl_registry_bind(r, name, &wl_output_interface, 3);
 		wl_output_add_listener(c->out, &out_listener, c);
@@ -644,6 +650,47 @@ void tc_get_token(struct tc *c, bool twice)
 void tc_activate(struct tc *c, const char *token)
 {
 	xdg_activation_v1_activate(c->activation, token, c->win[c->cur].surf);
+}
+
+static void text_enter(void *d, struct zwp_text_input_v3 *t, struct wl_surface *s)
+{
+	(void)t, (void)s;
+	((struct tc *)d)->st->text_enters++;
+}
+
+static void text_leave(void *d, struct zwp_text_input_v3 *t, struct wl_surface *s)
+{
+	(void)t, (void)s;
+	((struct tc *)d)->st->text_leaves++;
+}
+
+static const struct zwp_text_input_v3_listener text_listener = {
+	.enter = text_enter,
+	.leave = text_leave,
+	.preedit_string = nop,
+	.commit_string = nop,
+	.delete_surrounding_text = nop,
+	.done = nop,
+};
+
+void tc_text_input(struct tc *c)
+{
+	c->text = zwp_text_input_manager_v3_get_text_input(c->text_manager, c->seat);
+	zwp_text_input_v3_add_listener(c->text, &text_listener, c);
+}
+
+void tc_text_enable(struct tc *c, uint32_t purpose)
+{
+	zwp_text_input_v3_enable(c->text);
+	zwp_text_input_v3_set_content_type(c->text, 0, purpose);
+	zwp_text_input_v3_set_cursor_rectangle(c->text, 0, 0, 10, 10);
+	zwp_text_input_v3_commit(c->text);
+}
+
+void tc_text_disable(struct tc *c)
+{
+	zwp_text_input_v3_disable(c->text);
+	zwp_text_input_v3_commit(c->text);
 }
 
 void tc_use_clipboard(struct tc *c)

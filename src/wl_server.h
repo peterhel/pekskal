@@ -1,7 +1,7 @@
 /*
  * Wayland-server i samma process för appytan (PK_SURF_APP). wl_compositor, wl_shm
  * (ARGB8888/XRGB8888), wl_output, xdg_wm_base med toplevels som alltid får appytans storlek
- * (MAXIMIZED, eller FULLSCREEN efter set_fullscreen),
+ * (MAXIMIZED, eller FULLSCREEN efter set_fullscreen), zwp_text_input_v3 (pk_wl_set_text_cb),
  * wl_seat med wl_touch, wl_keyboard och wl_pointer (bara för klienter utan wl_touch: ett finger
  * blir vänster musknapp, med enter före och leave efter varje tryck; i musläge, pk_wl_set_mouse,
  * klick, högerklick och drag), xdg_activation_v1 (pk_wl_set_activate_cb) och zwp_linux_dmabuf_v1
@@ -57,6 +57,15 @@ typedef void (*pk_wl_title_cb)(void *data, struct wl_client *c, const char *titl
 #define PK_WL_TOKEN_MS 10000
 #define PK_WL_TOKEN_LEN 32
 typedef bool (*pk_wl_activate_cb)(void *data, struct wl_client *c, bool trusted);
+/*
+ * zwp_text_input_v3: klienten c har skapat ett textfält (NEW, purpose 0), eller ett textfält i den
+ * visade klienten har fått fokus (ON, enable + commit; purpose = content_type, 0 = normal) eller
+ * tappat det (OFF, disable + commit). Varje committad enable och disable räknas, också en som inte
+ * ändrar något; en content_type utan enable räknas inte. Textfältet får enter och leave med
+ * tangentbordets fokus; en dold klients enable och disable går inte vidare.
+ */
+enum pk_wl_text { PK_WL_TEXT_NEW, PK_WL_TEXT_ON, PK_WL_TEXT_OFF };
+typedef void (*pk_wl_text_cb)(void *data, struct wl_client *c, enum pk_wl_text ev, uint32_t purpose);
 /* Klientens fönster fick en ny bild i appytan (t_us = CLOCK_MONOTONIC). */
 typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us);
 
@@ -94,6 +103,7 @@ void pk_wl_set_commit_cb(struct pk_wl *wl, pk_wl_commit_cb cb, void *data);
 void pk_wl_set_client_cb(struct pk_wl *wl, pk_wl_client_cb cb, void *data);
 void pk_wl_set_title_cb(struct pk_wl *wl, pk_wl_title_cb cb, void *data);
 void pk_wl_set_activate_cb(struct pk_wl *wl, pk_wl_activate_cb cb, void *data);
+void pk_wl_set_text_cb(struct pk_wl *wl, pk_wl_text_cb cb, void *data);
 /* Är någon klient ansluten (med eller utan fönster)? */
 bool pk_wl_has_client(const struct pk_wl *wl);
 /* Visa klienten c i appytan (NULL = ingen): den gamla får leave och en configure utan

@@ -17,6 +17,7 @@
 #include "xdg-activation-v1-server-protocol.h"
 #include "xdg-decoration-unstable-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
+#include "text-input-unstable-v3-server-protocol.h"
 
 #define COMPOSITOR_VERSION 4
 #define OUTPUT_VERSION 3
@@ -90,6 +91,7 @@ struct pk_wl {
 	struct wl_list clients; /* struct cl.link */
 	struct cl *shown;       /* den som ritas i appytan, NULL = ingen */
 	struct wl_list keyboards, touches, pointers, outputs, seats; /* alla klienters */
+	struct wl_list text_inputs; /* struct ti.link */
 	/* Frame-callbacks: next skickas vid nästa flip, later vid flippen därefter. */
 	struct wl_list frames_next, frames_later;
 	/* Blir det ingen flip skickas next ändå, högst en gång per FRAME_MS. */
@@ -125,6 +127,8 @@ struct pk_wl {
 	void *title_data;
 	pk_wl_activate_cb activate_cb;
 	void *activate_data;
+	pk_wl_text_cb text_cb;
+	void *text_data;
 	/* Utdelade aktiveringstoken, äldst skrivs över först. */
 	struct token {
 		char s[PK_WL_TOKEN_LEN + 1]; /* "" = ledig */
@@ -443,10 +447,15 @@ static void send_enter(struct pk_wl *wl, struct wl_resource *kbd)
 }
 
 /* Tangentbordsfokus till den visade klientens aktiva toplevel (enter) eller från den (leave). */
+static void text_focus(struct pk_wl *wl, struct surf *t, bool enter);
+
 static void focus(struct pk_wl *wl, bool enter)
 {
 	struct surf *t = shown_top(wl);
-	if (!t || dying(t->res))
+	if (!t)
+		return;
+	text_focus(wl, t, enter);
+	if (dying(t->res))
 		return;
 	struct wl_resource *r;
 	wl_resource_for_each(r, &wl->keyboards) {
@@ -1325,6 +1334,149 @@ static void bind_activation(struct wl_client *c, void *data, uint32_t version, u
 	wl_resource_set_implementation(r, &activation_impl, data, NULL);
 }
 
+/* ---- zwp_text_input_v3 ---- */
+
+/*
+ * Ett textfält per klient och säte. Bara den visade klientens har enter (följer tangentbordets
+ * fokus); enable och disable gäller från commit och går till text_cb medan den har det. Inga
+ * preedit- eller commit_string-händelser: tangenterna går via wl_keyboard.
+ */
+enum { TI_NONE, TI_ENABLE, TI_DISABLE };
+
+struct ti {
+	struct pk_wl *wl;
+	struct wl_resource *res;
+	struct wl_list link; /* i wl->text_inputs */
+	bool entered;        /* har fått enter och inte leave */
+	int pend;            /* TI_*: senaste enable eller disable sedan commit */
+	uint32_t pend_purpose;
+};
+
+/* enter (t = den visade toplevel) eller leave till den visade klientens textfält. */
+static void text_focus(struct pk_wl *wl, struct surf *t, bool enter)
+{
+	struct ti *ti;
+	wl_list_for_each(ti, &wl->text_inputs, link) {
+		if (!of_shown(wl, ti->res) || ti->entered == enter)
+			continue;
+		ti->entered = enter;
+		ti->pend = TI_NONE;
+		if (dying(ti->res) || dying(t->res))
+			continue;
+		if (enter)
+			zwp_text_input_v3_send_enter(ti->res, t->res);
+		else
+			zwp_text_input_v3_send_leave(ti->res, t->res);
+	}
+}
+
+static void ti_enable(struct wl_client *c, struct wl_resource *r)
+{
+	(void)c;
+	struct ti *ti = wl_resource_get_user_data(r);
+	ti->pend = TI_ENABLE;
+	ti->pend_purpose = ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL; /* enable nollställer */
+}
+
+static void ti_disable(struct wl_client *c, struct wl_resource *r)
+{
+	(void)c;
+	struct ti *ti = wl_resource_get_user_data(r);
+	ti->pend = TI_DISABLE;
+}
+
+static void ti_set_content_type(struct wl_client *c, struct wl_resource *r, uint32_t hint, uint32_t purpose)
+{
+	(void)c, (void)hint;
+	struct ti *ti = wl_resource_get_user_data(r);
+	ti->pend_purpose = purpose;
+}
+
+static void ti_commit(struct wl_client *c, struct wl_resource *r)
+{
+	struct ti *ti = wl_resource_get_user_data(r);
+	struct pk_wl *wl = ti->wl;
+	int p = ti->pend;
+	ti->pend = TI_NONE;
+	if (p == TI_NONE || !ti->entered || !wl->text_cb)
+		return;
+	wl->text_cb(wl->text_data, c, p == TI_ENABLE ? PK_WL_TEXT_ON : PK_WL_TEXT_OFF, ti->pend_purpose);
+}
+
+static void ti_set_surrounding_text(struct wl_client *c, struct wl_resource *r, const char *text, int32_t cursor,
+				    int32_t anchor)
+{
+	(void)c, (void)r, (void)text, (void)cursor, (void)anchor;
+}
+
+static void ti_set_text_change_cause(struct wl_client *c, struct wl_resource *r, uint32_t cause)
+{
+	(void)c, (void)r, (void)cause;
+}
+
+static void ti_set_cursor_rectangle(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y, int32_t w,
+				    int32_t h)
+{
+	(void)c, (void)r, (void)x, (void)y, (void)w, (void)h;
+}
+
+static const struct zwp_text_input_v3_interface ti_impl = {
+	.destroy = destroy_res,
+	.enable = ti_enable,
+	.disable = ti_disable,
+	.set_surrounding_text = ti_set_surrounding_text,
+	.set_text_change_cause = ti_set_text_change_cause,
+	.set_content_type = ti_set_content_type,
+	.set_cursor_rectangle = ti_set_cursor_rectangle,
+	.commit = ti_commit,
+};
+
+static void ti_destroy(struct wl_resource *r)
+{
+	struct ti *ti = wl_resource_get_user_data(r);
+	wl_list_remove(&ti->link);
+	free(ti);
+}
+
+static void text_manager_get(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *seat)
+{
+	(void)seat;
+	struct pk_wl *wl = wl_resource_get_user_data(r);
+	struct ti *ti = calloc(1, sizeof(*ti));
+	struct wl_resource *t = ti ? wl_resource_create(c, &zwp_text_input_v3_interface, 1, id) : NULL;
+	if (!t) {
+		free(ti);
+		wl_client_post_no_memory(c);
+		return;
+	}
+	ti->wl = wl;
+	ti->res = t;
+	wl_list_insert(&wl->text_inputs, &ti->link);
+	wl_resource_set_implementation(t, &ti_impl, ti, ti_destroy);
+	if (wl->text_cb)
+		wl->text_cb(wl->text_data, c, PK_WL_TEXT_NEW, 0);
+	struct surf *top = shown_top(wl);
+	if (of_shown(wl, t) && top && !dying(top->res)) {
+		ti->entered = true;
+		zwp_text_input_v3_send_enter(t, top->res);
+	}
+}
+
+static const struct zwp_text_input_manager_v3_interface text_manager_impl = {
+	.destroy = destroy_res,
+	.get_text_input = text_manager_get,
+};
+
+static void bind_text_manager(struct wl_client *c, void *data, uint32_t version, uint32_t id)
+{
+	struct wl_resource *r = wl_resource_create(c, &zwp_text_input_manager_v3_interface, version, id);
+	if (!r) {
+		wl_client_post_no_memory(c);
+		return;
+	}
+	wl_resource_set_implementation(r, &text_manager_impl, data, NULL);
+}
+
 /* ---- wl_output ---- */
 
 static void bind_output(struct wl_client *c, void *data, uint32_t version, uint32_t id)
@@ -1699,6 +1851,7 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	wl_list_init(&wl->pointers);
 	wl_list_init(&wl->outputs);
 	wl_list_init(&wl->seats);
+	wl_list_init(&wl->text_inputs);
 	wl_list_init(&wl->frames_next);
 	wl_list_init(&wl->frames_later);
 	wl_list_init(&wl->clients);
@@ -1722,7 +1875,8 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	    !wl_global_create(wl->dpy, &wl_subcompositor_interface, 1, wl, bind_subcompositor) ||
 	    !wl_global_create(wl->dpy, &wl_data_device_manager_interface, DDM_VERSION, wl, bind_ddm) ||
 	    !wl_global_create(wl->dpy, &zxdg_decoration_manager_v1_interface, 1, wl, bind_decoman) ||
-	    !wl_global_create(wl->dpy, &xdg_activation_v1_interface, 1, wl, bind_activation))
+	    !wl_global_create(wl->dpy, &xdg_activation_v1_interface, 1, wl, bind_activation) ||
+	    !wl_global_create(wl->dpy, &zwp_text_input_manager_v3_interface, 1, wl, bind_text_manager))
 		goto fail;
 	wl->client_created.notify = on_client_created;
 	wl_display_add_client_created_listener(wl->dpy, &wl->client_created);
@@ -1891,6 +2045,12 @@ void pk_wl_set_activate_cb(struct pk_wl *wl, pk_wl_activate_cb cb, void *data)
 {
 	wl->activate_cb = cb;
 	wl->activate_data = data;
+}
+
+void pk_wl_set_text_cb(struct pk_wl *wl, pk_wl_text_cb cb, void *data)
+{
+	wl->text_cb = cb;
+	wl->text_data = data;
 }
 
 void pk_wl_set_title_cb(struct pk_wl *wl, pk_wl_title_cb cb, void *data)
