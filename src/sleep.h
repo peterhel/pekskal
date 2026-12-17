@@ -10,7 +10,8 @@
  *   (ops->suspend: 'freeze' till /sys/power/state, s2idle; skrivningen återvänder efter
  *   väckningen). pk_sleep_tick säger då att plattan har vaknat, och power.c tänder skärmen som
  *   vid ett kort tryck. Spelar något blir det ingen suspend; gick suspend inte räknas tiden om.
- *   Håller något annat plattan vaken (ops->hold, main: en SSH-session, pk_sleep_ssh_sessions)
+ *   Håller något annat plattan vaken (ops->hold, main: en SSH-session, pk_sleep_ssh_sessions,
+ *   eller en app med '|vaken' som kör, pk_app_awake)
  *   blir det ingen suspend heller: tiden räknas om, och pkctl sleep-state visar varför.
  * - labbläget (lab): aldrig suspend, så att plattan går att nå över SSH även när ingen session är
  *   öppen; allt annat sover som vanligt. Läget sparas i lab_path ('på' eller 'av'), och en
@@ -34,12 +35,14 @@
 #define PK_SLEEP_POLICIES 16
 #define PK_SLEEP_GOV_MAX 32
 #define PK_SLEEP_PATH_MAX 256
+#define PK_SLEEP_HELD_MAX 80
 
 struct pk_sleep_ops {
 	void (*freeze)(void *data, bool frozen);
 	bool (*playing)(void *data); /* någon pcm spelar (eller ljudet startas om) */
 	int (*suspend)(void *data);  /* 0 = plattan sov och har vaknat, -1 = gick inte */
-	/* Varför plattan ska hållas vaken (t.ex. "ssh"), NULL = inget; NULL-pekare = aldrig. */
+	/* Varför plattan ska hållas vaken (t.ex. "ssh" eller "app Telefon"), NULL = inget; NULL-pekare
+	 * = aldrig. Loggas när skälet byts. */
 	const char *(*hold)(void *data);
 };
 
@@ -60,7 +63,7 @@ struct pk_sleep {
 	char prev[PK_SLEEP_POLICIES][PK_SLEEP_GOV_MAX];
 	uint64_t quiet_since; /* skärmen av och inget spelar sedan dess, 0 = spelar eller skärmen på */
 	int suspends;         /* sedan start */
-	const char *held;     /* senaste skälet att inte göra suspend, NULL = inget */
+	char held[PK_SLEEP_HELD_MAX]; /* senaste skälet att inte göra suspend (loggat), "" = inget */
 };
 
 /* cpufreq, state och lab_path tomma, gov PK_SLEEP_GOVERNOR, suspend efter PK_SLEEP_SUSPEND_MS,

@@ -223,6 +223,7 @@ void pk_sleep_screen(struct pk_sleep *s, bool on, uint64_t now_us)
 	if (on) {
 		gov_restore(s);
 		s->quiet_since = 0;
+		s->held[0] = 0; /* nästa gång skärmen släcks loggas skälet igen */
 		return;
 	}
 	gov_set(s);
@@ -255,14 +256,14 @@ bool pk_sleep_tick(struct pk_sleep *s, uint64_t now_us)
 	}
 	const char *why = s->ops->hold ? s->ops->hold(s->data) : NULL;
 	if (why) {
-		if (s->log && why != s->held)
+		if (s->log && strcmp(why, s->held))
 			fprintf(s->log, "pekskal: ingen suspend: %s; nytt försök om %llu s\n", why,
 				(unsigned long long)(s->suspend_ms / 1000));
-		s->held = why;
+		snprintf(s->held, sizeof(s->held), "%s", why);
 		s->quiet_since = now_us;
 		return false;
 	}
-	s->held = NULL;
+	s->held[0] = 0;
 	if (s->log)
 		fprintf(s->log, "pekskal: inget har spelat på %llu s med skärmen av: suspend\n",
 			(unsigned long long)(s->suspend_ms / 1000));
@@ -289,7 +290,7 @@ void pk_sleep_finish(struct pk_sleep *s)
 
 void pk_sleep_describe(const struct pk_sleep *s, uint64_t now_us, char *out, size_t size)
 {
-	char gov[PK_SLEEP_POLICIES * (PK_SLEEP_GOV_MAX + 16)] = "", susp[64];
+	char gov[PK_SLEEP_POLICIES * (PK_SLEEP_GOV_MAX + 16)] = "", susp[PK_SLEEP_HELD_MAX + 16];
 	const char *why;
 	size_t n = 0;
 	for (int i = 0; i < s->npol && n < sizeof(gov); i++)
