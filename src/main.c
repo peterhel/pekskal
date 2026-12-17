@@ -1151,6 +1151,8 @@ int main(int argc, char **argv)
 		s.ctl.power = &s.power;
 		s.wake = (struct pk_wake){ .app = &s.app, .power = &s.power, .thaw = wake_thaw, .thaw_data = &s.app };
 		s.ctl.wake = &s.wake;
+		if (s.wifi_fd >= 0)
+			s.ctl.wifi = &s.wifi;
 		if (pk_ctl_listen(&s.ctl, ctl))
 			fprintf(stderr, "pekskal: ingen kontrollsocket\n");
 		else

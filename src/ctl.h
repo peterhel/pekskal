@@ -33,6 +33,8 @@
  *   sleep-state              vad som sover (sleep.h): 'ok skärm=på|av frysta=NAMN,…|- governor=…
  *                            suspend=om N s|spelar|hålls (ssh)|av (labbläge)|aldrig|- suspends=N
  *                            pek=avstängd|på|-'.
+ *   wifi-state               wifi-vakten (wifi.h): 'ok wifi=på svar=för N s sedan|- steg=-|radio|modul|vila
+ *                            tapp=N steg=N', eller 'ok wifi=av' utan vakt.
  *   lab on|off|state         labbläget (sleep.h: aldrig suspend), på eller av och sparat, eller
  *                            bara läst. Svar 'ok labbläge på|av', med ' (sparas inte)' efter om
  *                            filen inte gick att skriva; 'fel ingen sömn' utan sömn.
@@ -87,6 +89,7 @@ enum pk_ctl_op {
 	PK_CTL_META,
 	PK_CTL_RESTART_AUDIO,
 	PK_CTL_SLEEP_STATE,
+	PK_CTL_WIFI_STATE,
 	PK_CTL_WAKE,
 	PK_CTL_LAB,
 };
@@ -112,6 +115,7 @@ struct pk_app;
 struct pk_volume;
 struct pk_power;
 struct pk_wake;
+struct pk_wifi;
 
 struct pk_ctl {
 	struct pk_loop *loop;
@@ -119,6 +123,7 @@ struct pk_ctl {
 	struct pk_volume *vol; /* NULL = ingen volym */
 	struct pk_power *power; /* sätts efter pk_ctl_init; NULL = ingen strömknapp */
 	struct pk_wake *wake;   /* sätts efter pk_ctl_init; NULL = 'wake' går inte */
+	struct pk_wifi *wifi;   /* sätts efter pk_ctl_init; NULL = ingen wifi-vakt */
 	pk_touch_cb touch;     /* samma som pekskärmens */
 	void *touch_data;
 	FILE *log;

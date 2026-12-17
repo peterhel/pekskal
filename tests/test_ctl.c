@@ -29,6 +29,7 @@
 #include "timelog.h"
 #include "ui_shell.h"
 #include "wake.h"
+#include "wifi.h"
 #include "wl_app.h"
 #include "wl_keymap.h"
 #include "wl_client.h"
@@ -109,6 +110,8 @@ static void test_parse(void)
 	CHECK(c.op == PK_CTL_RESTART_AUDIO);
 	CHECK_EQ(pk_ctl_parse("sleep-state", &c, &err), 0);
 	CHECK(c.op == PK_CTL_SLEEP_STATE);
+	CHECK_EQ(pk_ctl_parse("wifi-state\n", &c, &err), 0);
+	CHECK(c.op == PK_CTL_WIFI_STATE);
 	CHECK_EQ(pk_ctl_parse("lab on\n", &c, &err), 0);
 	CHECK(c.op == PK_CTL_LAB && c.n[0] == 1);
 	CHECK_EQ(pk_ctl_parse("lab off", &c, &err), 0);
@@ -135,7 +138,7 @@ static void test_parse(void)
 		"drag 1 2 3 4 10001", "vol", "vol tio", "key", "key \\q", "show", "shot rel.png",
 		"shot /a /b", "shot -ppm rel.ppm", "back nu", "state x", "tap 1 99999999999",
 		"power", "power kort", "power short long", "screen on", "restart-shell nu",
-		"restart-audio nu", "sleep-state nu", "lab", "lab på", "lab on off",
+		"restart-audio nu", "sleep-state nu", "wifi-state nu", "lab", "lab på", "lab on off",
 		"key-meta nu", "key \\{", "key \\{esc", "key \\{}", "key \\{f13}", "key \\{f0}", "key \\{f05}",
 		"key \\{ctrl+}", "key \\{ctrl+ab}", "key \\{Esc}", "key \\{☺}", "key \x01",
 	};
@@ -674,6 +677,14 @@ static void test_power(void)
 		return;
 	CHECK_STR(cmd(fd, "screen", NULL), "ok on");
 	CHECK_STR(cmd(fd, "sleep-state", NULL), "ok skärm=på frysta=- governor=orörd suspend=- suspends=0 pek=-");
+	CHECK_STR(cmd(fd, "wifi-state", NULL), "ok wifi=av");
+	struct pk_wifi wf;
+	pk_wifi_init(&wf, NULL, NULL, NULL, pk_now_us());
+	S.ctl.wifi = &wf;
+	CHECK_STR(cmd(fd, "wifi-state", NULL), "ok wifi=på svar=- steg=- tapp=0 steg=0");
+	pk_wifi_answer(&wf, pk_now_us());
+	CHECK_STR(cmd(fd, "wifi-state", NULL), "ok wifi=på svar=för 0 s sedan steg=- tapp=0 steg=0");
+	S.ctl.wifi = NULL;
 	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm av");
 	CHECK_STR(cmd(fd, "screen", NULL), "ok off");
 	CHECK_STR(cmd(fd, "sleep-state", NULL), "ok skärm=av frysta=- governor=orörd suspend=- suspends=0 pek=-");
