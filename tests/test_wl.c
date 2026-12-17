@@ -2658,6 +2658,113 @@ static void test_apps_landscape(void)
 	unlink(rep2);
 }
 
+/*
+ * Tgb i raden över en liggande app: tangentbordet läggs över appytans nederkant, utan ny yta eller
+ * configure. Tangenterna går till appen som tangenter, pek på tangentbordet når inte appen, pek
+ * ovanför gör det. Tgb igen gömmer det; Hem och att visa appen igen likaså. I en stående app gör
+ * Tgb inget (tangentbordet står redan under den).
+ */
+static void test_apps_landscape_kbd(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], rep[128], rep2[128], conf[1024], want[64];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/app-land-kbd.txt", rundir);
+	snprintf(rep2, sizeof(rep2), "%s/app-stand-kbd.txt", rundir);
+	snprintf(conf, sizeof(conf), "Spel|exec %s/launch_client -i -c 00ff00 %s|landscape\nStå|exec %s/launch_client -i -c 0000ff %s\n",
+		 cwd, rep, cwd, rep2);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	pump(NULL, NULL);
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP], *kbd = &S.comp.surf[PK_SURF_KBD];
+
+	tap_tile(0);
+	RUN_UNTIL(S.app.cur == 0 && count_lines(rep, "configure 1280 800") > 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(S.comp.rot == 1 && !kbd->visible);
+	struct pk_rect r0 = app->rect;
+	pump(NULL, NULL);
+	int conf0 = count_lines(rep, "configure 1280 800");
+
+	/* Tgb: tangentbordet längst ned på den liggande skärmen, appytan som förut. */
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	tap_bar(S.app.bar.kbd);
+	CHECK(kbd->visible && S.app.bar.hide_at);
+	CHECK(kbd->rect.w == SCREEN_H && kbd->rect.y + kbd->rect.h == SCREEN_W);
+	CHECK(app->visible && app->rect.x == r0.x && app->rect.y == r0.y && app->rect.w == r0.w && app->rect.h == r0.h);
+	pump(NULL, NULL);
+	pump(NULL, NULL);
+	CHECK_EQ(count_lines(rep, "configure 1280 800"), conf0);
+
+	/* 'a' blir en tangent i appen, och inget pek. */
+	int k = pk_kbd_find(&S.ui.kbd, "a");
+	char ktouch[64] = "";
+	CHECK(k >= 0);
+	if (k >= 0) {
+		struct pk_rect z = S.ui.kbd.zones.z[k].px;
+		CHECK(pk_rect_contains(kbd->rect, z));
+		tap_at(z.x + z.w / 2, z.y + z.h / 2);
+		snprintf(ktouch, sizeof(ktouch), "touch %d %d", z.x + z.w / 2, z.y + z.h / 2);
+	}
+	snprintf(want, sizeof(want), "keycode %d mods 0", KEY_A);
+	RUN_UNTIL(count_lines(rep, want) == 1, 1000);
+	CHECK_EQ(count_lines(rep, want), 1);
+	/* Ovanför tangentbordet: appens. */
+	int y = kbd->rect.y - 10;
+	snprintf(want, sizeof(want), "touch %d %d", 10, y);
+	tap_at(10, y);
+	RUN_UNTIL(count_lines(rep, want) == 1, 1000);
+	CHECK_EQ(count_lines(rep, want), 1);
+	CHECK_EQ(count_lines(rep, ktouch), 0); /* trycket på 'a' kom aldrig till appen */
+	CHECK_EQ(count_lines(rep, "configure 1280 800"), conf0);
+
+	/* Tgb igen: borta. */
+	CHECK(pk_bar_visible(&S.app.bar));
+	tap_bar(S.app.bar.kbd);
+	CHECK(!kbd->visible);
+
+	/* På igen, sedan Hem: borta, och borta när appen visas igen. */
+	tap_bar(S.app.bar.kbd);
+	CHECK(kbd->visible);
+	tap_bar(S.app.bar.home);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(!kbd->visible);
+	tap_tile(0);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(S.comp.rot == 1 && !kbd->visible);
+
+	/* Appbyte: på, sedan den stående appen; tillbaka till den liggande utan tangentbord. */
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	tap_bar(S.app.bar.kbd);
+	CHECK(kbd->visible);
+	pk_app_show(&S.app, -1);
+	tap_tile(1);
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(S.comp.rot == 0 && kbd->visible); /* under den stående appen */
+	/* Tgb i den stående gör inget. */
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	tap_bar(S.app.bar.kbd);
+	CHECK(kbd->visible && S.app.cur == 1);
+	pk_app_show(&S.app, 0);
+	CHECK(S.comp.rot == 1 && !kbd->visible);
+	CHECK(app->rect.w == r0.w && app->rect.h == r0.h);
+
+	S.app.close_ms = 200;
+	S.app.term_ms = 200;
+	pk_app_close(&S.app, 0);
+	pk_app_close(&S.app, 1);
+	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[1].pid, 2000);
+	CHECK(!S.app.e[0].pid && !S.app.e[1].pid);
+	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
+	app_rig_close();
+	unlink(rep);
+	unlink(rep2);
+}
+
 /* En app med '|ljud' får pkspelare att släppa ljudet när den startas: 'release' på audio_sock (här en
  * falsk pkspelare). En app utan '|ljud' skickar inget, och utan pkspelare startar appen ändå. */
 static int fake_spelare(const char *path)
@@ -3708,6 +3815,7 @@ int main(void)
 	test_launch();
 	test_apps();
 	test_apps_landscape();
+	test_apps_landscape_kbd();
 	test_apps_rotate();
 	test_apps_audio();
 	test_apps_switch();
