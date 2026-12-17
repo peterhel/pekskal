@@ -139,8 +139,21 @@ static void gov_restore(struct pk_sleep *s)
 	s->npol = 0;
 }
 
+static void inhibit(struct pk_sleep *s, bool on)
+{
+	if (!s->inhibit[0])
+		return;
+	if (write_str(s->inhibit, on ? "1" : "0")) {
+		if (s->log)
+			fprintf(s->log, "pekskal: %s: %s, pekskärmen stängs inte av\n", s->inhibit, strerror(errno));
+		s->inhibit[0] = 0;
+	}
+}
+
 int pk_sleep_recover(struct pk_sleep *s)
 {
+	/* Pekskärmen kan ha stängts av av ett skal som dog med skärmen av. */
+	inhibit(s, false);
 	if (!s->state[0] || !s->cpufreq[0])
 		return 0;
 	FILE *f = fopen(s->state, "re");
@@ -162,17 +175,6 @@ int pk_sleep_recover(struct pk_sleep *s)
 	gov_restore(s);
 	unlink(s->state);
 	return n;
-}
-
-static void inhibit(struct pk_sleep *s, bool on)
-{
-	if (!s->inhibit[0])
-		return;
-	if (write_str(s->inhibit, on ? "1" : "0")) {
-		if (s->log)
-			fprintf(s->log, "pekskal: %s: %s, pekskärmen stängs inte av\n", s->inhibit, strerror(errno));
-		s->inhibit[0] = 0;
-	}
 }
 
 void pk_sleep_screen(struct pk_sleep *s, bool on, uint64_t now_us)

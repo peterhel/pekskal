@@ -22,6 +22,7 @@
 
 #include "applist.h"
 #include "audio.h"
+#include "cgroup.h"
 #include "appwatch.h"
 #include "ctl.h"
 #include "display.h"
@@ -32,6 +33,7 @@
 #include "power.h"
 #include "prio.h"
 #include "repaint.h"
+#include "sleep.h"
 #include "surface.h"
 #include "timelog.h"
 #include "touch.h"
@@ -82,6 +84,8 @@ struct shell {
 	const char *card_id, *master, *keys, *jack; /* --card-id, --master, --keys, --jack: mixern öppnas igen
 						     * efter omstart */
 	const char *audio_module; /* --audio-module, NULL = härleds ur sysfs */
+	struct pk_cgroup cg;      /* apparnas cgroups: fryses med skärmen av */
+	struct pk_sleep sleep;    /* skärmen av = allt sover utom ljudet */
 };
 
 #define LOOP_STATS 100
@@ -168,6 +172,7 @@ static void on_vol_timer(void *data, int fd, short revents)
 		pk_power_tick(&s->power, pk_now_us());
 		pk_app_tick(&s->app, pk_now_us());
 		pk_audio_tick(&s->audio, pk_now_us());
+		pk_sleep_audio(&s->sleep, pk_audio_playing(&s->audio), pk_now_us());
 	}
 }
 
@@ -558,6 +563,69 @@ static void on_audio_inotify(void *data, int fd, short revents)
 	(void)revents;
 	struct shell *s = data;
 	pk_audio_inotify(&s->audio, pk_now_us());
+	pk_sleep_audio(&s->sleep, pk_audio_playing(&s->audio), pk_now_us());
+}
+
+/* ---- Skärmen av: apparna fryses, suspend när inget spelar ---- */
+
+static void sleep_freeze(void *data, bool frozen)
+{
+	struct shell *s = data;
+	pk_app_freeze(&s->app, frozen);
+}
+
+static bool sleep_playing(void *data)
+{
+	struct shell *s = data;
+	return pk_audio_playing(&s->audio) || pk_audio_busy(&s->audio);
+}
+
+/* Loggen ut först: skrivningen till /sys/power/state återvänder först efter väckningen. */
+static int sleep_suspend(void *data)
+{
+	struct shell *s = data;
+	pk_logbuf_flush(&s->errb, pk_now_us());
+	pk_logbuf_flush(&s->fileb, pk_now_us());
+	return pk_sleep_suspend_default(PK_SLEEP_POWER_STATE, stderr);
+}
+
+static const struct pk_sleep_ops sleep_ops = {
+	.freeze = sleep_freeze,
+	.playing = sleep_playing,
+	.suspend = sleep_suspend,
+};
+
+/* Sömnen: governor, pekskärmens inhibited, strömknappen som väckningskälla. */
+static void setup_sleep(struct shell *s, const char *governor, int suspend_s, bool inhibit)
+{
+	struct pk_sleep *z = &s->sleep;
+	pk_sleep_init(z, &sleep_ops, s, stderr);
+	snprintf(z->gov, sizeof(z->gov), "%s", governor);
+	if (*governor)
+		snprintf(z->cpufreq, sizeof(z->cpufreq), "%s", PK_SLEEP_CPUFREQ);
+	snprintf(z->state, sizeof(z->state), "%s", PK_SLEEP_STATE);
+	z->suspend_ms = (uint64_t)suspend_s * 1000;
+	if (inhibit && pk_sleep_input_sysfs(s->touch.fd, "device/inhibited", z->inhibit, sizeof(z->inhibit)) == 0 &&
+	    access(z->inhibit, W_OK)) {
+		fprintf(stderr, "pekskal: %s: %s\n", z->inhibit, strerror(errno));
+		z->inhibit[0] = 0;
+	}
+	pk_sleep_recover(z);
+	char wake[128];
+	if (s->power_fd >= 0 && suspend_s) {
+		/* Knappens plattformsenhet (axp20x-pek) bär power/wakeup; annars inputN:s egen. */
+		if (pk_sleep_input_sysfs(s->power_fd, "device/device/power/wakeup", wake, sizeof(wake)) ||
+		    access(wake, F_OK))
+			pk_sleep_input_sysfs(s->power_fd, "device/power/wakeup", wake, sizeof(wake));
+		pk_sleep_wakeup(wake, stderr);
+	} else if (suspend_s) {
+		fprintf(stderr, "pekskal: ingen strömknapp att väcka plattan med: ingen suspend\n");
+		z->suspend_ms = 0;
+	}
+	fprintf(stderr, "pekskal: med skärmen av: governor %s, suspend %s, pekskärmen %s\n",
+		*governor ? governor : "orörd", z->suspend_ms ? "efter tystnad" : "aldrig",
+		z->inhibit[0] ? "avstängd (inhibited)" : "läses och kastas");
+	s->power.sleep = z;
 }
 
 static void on_signal(void *data, int fd, short revents)
@@ -622,7 +690,10 @@ static void usage(void)
 			"                [--card-id ID (rt5640)] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose]\n"
 			"                [--nice N (-10)] [--ctl SÖKVÄG (/run/pekskal/ctl, \"\" = av)]\n"
 			"                [--power DEV (\"\" = rör inte strömknappen)]\n"
-			"                [--audio-module NAMN (ljudprocessorns, ur sysfs; annars " PK_AUDIO_MODULE ")]\n");
+			"                [--audio-module NAMN (ljudprocessorns, ur sysfs; annars " PK_AUDIO_MODULE ")]\n"
+			"                [--cgroup KATALOG (skalets egen, \"\" = frys inga appar)]\n"
+			"                [--sleep-governor NAMN (" PK_SLEEP_GOVERNOR ", \"\" = rör inte)]\n"
+			"                [--suspend-s S (120, 0 = aldrig)] [--no-inhibit]\n");
 }
 
 /* Appanvändarens lista: som root i dess hem, annars i vårt eget. false om sökvägen inte finns. */
@@ -697,6 +768,9 @@ int main(int argc, char **argv)
 	int flag_w_mm = 0, flag_h_mm = 0;
 	unsigned touch_flags = 0;
 	const char *card_id = PK_MIXER_CARD_ID, *master = NULL, *keys = NULL, *jack = NULL, *power = NULL, *audio_module = NULL;
+	const char *cgroup = NULL, *governor = PK_SLEEP_GOVERNOR;
+	int suspend_s = PK_SLEEP_SUSPEND_MS / 1000;
+	bool inhibit = true;
 	bool verbose = false;
 	int nice = PK_PRIO_DEFAULT_NICE;
 	const char *ctl = PK_CTL_DEFAULT;
@@ -723,6 +797,10 @@ int main(int argc, char **argv)
 		{ "ctl", required_argument, NULL, 'S' },
 		{ "power", required_argument, NULL, 'P' },
 		{ "audio-module", required_argument, NULL, 'M' },
+		{ "cgroup", required_argument, NULL, 'G' },
+		{ "sleep-governor", required_argument, NULL, 'g' },
+		{ "suspend-s", required_argument, NULL, 'z' },
+		{ "no-inhibit", no_argument, NULL, 'I' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
@@ -743,6 +821,21 @@ int main(int argc, char **argv)
 		case 'v': verbose = true; break;
 		case 'S': ctl = optarg; break;
 		case 'P': power = optarg; break;
+		case 'G': cgroup = optarg; break;
+		case 'I': inhibit = false; break;
+		case 'g':
+			if (strlen(optarg) >= PK_SLEEP_GOV_MAX || strspn(optarg, "abcdefghijklmnopqrstuvwxyz_") != strlen(optarg)) {
+				usage();
+				return 2;
+			}
+			governor = optarg;
+			break;
+		case 'z':
+			if (sscanf(optarg, "%d", &suspend_s) != 1 || suspend_s < 0 || suspend_s > 86400) {
+				usage();
+				return 2;
+			}
+			break;
 		case 'M':
 			/* Ett modulnamn, inget som modprobe kan läsa som en flagga eller sökväg. */
 			if (!*optarg || *optarg == '-' || strlen(optarg) >= PK_AUDIO_MODULE_MAX ||
@@ -875,6 +968,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "pekskal: WAYLAND_DISPLAY=%s\n", pk_wl_socket(s.wl));
 	if (pk_app_init(&s.app, &s.ui, s.wl, &s.log))
 		goto out;
+	if (!pk_cg_init(&s.cg, cgroup, stderr))
+		s.app.cg = &s.cg;
 	if (pk_volume_init(&s.vol, &s.ui, stderr))
 		goto out;
 	s.vfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
@@ -910,6 +1005,7 @@ int main(int argc, char **argv)
 	/* Windows-knappen: pekskärmens hemknapp i dess ström, och en egen enhet om det finns en. */
 	s.touch.key_cb = on_touch_key;
 	s.touch.key_data = &s;
+	setup_sleep(&s, governor, suspend_s, inhibit);
 	int meta_skip[] = { s.touch.fd, s.keys_fd, s.jack_fd, s.power_fd };
 	s.meta_fd = pk_metakey_open(NULL, meta_skip, 4, stderr);
 	static struct pk_applist apps_list;
@@ -970,7 +1066,9 @@ out:
 		close(s.meta_fd);
 	if (s.vfd >= 0)
 		close(s.vfd);
+	pk_sleep_finish(&s.sleep); /* governorn tillbaka, pekskärmen på */
 	pk_app_finish(&s.app);
+	pk_cg_finish(&s.cg); /* apparna tinas: de får sin HUP när servern går */
 	pk_wl_destroy(s.wl);
 	pk_touch_close(&s.touch);
 	pk_display_close(s.disp);

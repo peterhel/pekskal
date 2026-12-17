@@ -54,8 +54,8 @@ struct pk_sleep {
 
 /* cpufreq och state tomma, gov PK_SLEEP_GOVERNOR, suspend efter PK_SLEEP_SUSPEND_MS. */
 void pk_sleep_init(struct pk_sleep *s, const struct pk_sleep_ops *ops, void *data, FILE *log);
-/* Finns state (ett tidigare skal dog med skärmen av): skriv tillbaka governorerna i den, ta bort
- * den. Antalet återställda. */
+/* Efter ett tidigare skal som kan ha dött med skärmen av: pekskärmen på, och finns state skrivs
+ * governorerna i den tillbaka och den tas bort. Antalet återställda governorer. */
 int pk_sleep_recover(struct pk_sleep *s);
 /* Skärmen släcks eller tänds. */
 void pk_sleep_screen(struct pk_sleep *s, bool on, uint64_t now_us);

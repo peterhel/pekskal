@@ -1005,7 +1005,10 @@ static void test_sleep_governor(void)
 	pk_sleep_init(&next, &z_ops, NULL, log);
 	snprintf(next.cpufreq, sizeof(next.cpufreq), "%s", cpufreq);
 	snprintf(next.state, sizeof(next.state), "%s", state);
+	snprintf(next.inhibit, sizeof(next.inhibit), "%s", inh);
+	CHECK(!strcmp(got(inh), "1"));
 	CHECK_EQ(pk_sleep_recover(&next), 1);
+	CHECK(!strcmp(got(inh), "0")); /* pekskärmen på igen */
 	CHECK(!strcmp(gov_of(cpufreq, 0), "schedutil"));
 	CHECK(access(state, F_OK) != 0);
 
