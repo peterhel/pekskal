@@ -3728,6 +3728,8 @@ static void test_app_group(void)
 	CHECK(S.app.e[0].reaped && !S.app.e[0].client);
 	CHECK(S.app.e[0].launching);
 	CHECK(S.ui.home.tile[0].running);
+	CHECK_EQ(S.app.pending, 0); /* fortfarande vald: visas om en klient från gruppen mappar */
+	CHECK_EQ(S.app.loading, 0);
 	/* Ett nytt tryck: laddaren, ingen andra process. */
 	pk_app_show(&S.app, -1);
 	tap_tile(0);

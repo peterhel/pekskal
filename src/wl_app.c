@@ -684,7 +684,9 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 	/* Visad, eller laddaren för en som gjorde om sitt fönster (en start har sitt eget fel nedan). */
 	if (a->cur == index_of(a, e) || (a->loading == index_of(a, e) && !e->launching))
 		pk_app_show(a, -1);
-	if (a->pending == index_of(a, e))
+	/* Startar den fortfarande (processgruppen lever, en klient från den kan ansluta via socketen)
+	 * visas den när den mappar, som en vanlig start. */
+	if (a->pending == index_of(a, e) && !(e->launching && e->pid))
 		a->pending = -1;
 	if (e->closing && !e->pid)
 		stop_closing(e);
