@@ -897,6 +897,96 @@ static void test_home_field(void)
 	rig_close(&r);
 }
 
+/* Pixlar med färgen c i a på skärmen. */
+static int color_px(struct rig *r, struct pk_rect a, uint32_t c)
+{
+	int n = 0;
+	for (int y = a.y; y < a.y + a.h; y++)
+		for (int x = a.x; x < a.x + a.w; x++)
+			n += screen_px(r, x, y) == c;
+	return n;
+}
+
+/* Batterifältet: till vänster om volymen, längst till höger utan den; ritas bara vid ändring. */
+static void test_home_battery(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	struct pk_home *h = &r.ui.home;
+	int bw = h->bat.w;
+	CHECK_EQ(bw, pk_mm_rect(&r.m, 107 - 24 - 26, 0, 26, 12).w);
+	struct pk_rect right = { 800 - bw, h->line.y, bw, h->line.h };
+	CHECK_EQ(dark_px(&r, right), 0); /* inget batteri: inget fält */
+
+	/* Utan mixer: längst till höger. Bara textraden är skadad. */
+	pk_home_set_battery(h, 80, false, false, false);
+	CHECK_EQ(r.c.cur.n, 1);
+	CHECK(pk_rect_contains(h->line, r.c.cur.r[0]));
+	CHECK_EQ(h->bat.x, 800 - bw);
+	frame(&r);
+	int field = dark_px(&r, right);
+	CHECK(field > 50);
+	pk_home_set_battery(h, 80, false, false, false); /* samma: inget ritas */
+	CHECK(!pk_comp_has_damage(&r.c));
+
+	/* Med volymfältet: batteriet till vänster om det. */
+	pk_home_set_volume(h, 45, false);
+	CHECK_EQ(h->bat.x, h->vol.x - bw);
+	frame(&r);
+	struct pk_rect bat = h->bat;
+	CHECK_EQ(dark_px(&r, bat), field);
+	CHECK(dark_px(&r, h->vol) > 50);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri.ppm"), 0);
+
+	/* Uppskattat: '~' före procenten, fler mörka pixlar. */
+	pk_home_set_battery(h, 80, true, false, false);
+	frame(&r);
+	CHECK(dark_px(&r, bat) > field);
+	/* Laddar: en grön blixt. */
+	CHECK_EQ(color_px(&r, bat, 0x209030), 0);
+	pk_home_set_battery(h, 80, true, true, false);
+	frame(&r);
+	CHECK(color_px(&r, bat, 0x209030) > 10);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri-laddar.ppm"), 0);
+	/* Lågt: rött, inte svart. */
+	CHECK_EQ(color_px(&r, bat, 0xd01010), 0);
+	pk_home_set_battery(h, 7, false, false, true);
+	frame(&r);
+	CHECK(color_px(&r, bat, 0xd01010) > 50);
+	CHECK_EQ(color_px(&r, bat, 0x101010), 0);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri-lagt.ppm"), 0);
+
+	/* Lång text ritas inte in i batterifältet. */
+	for (int i = 0; i < 60; i++)
+		pk_home_type(h, "m", 'm');
+	pk_home_set_battery(h, 80, false, false, false);
+	frame(&r);
+	CHECK_EQ(dark_px(&r, bat), field);
+
+	/* Med en app visad: inget fält, och ingen ritning när nivån ändras. */
+	pk_home_set_app_shown(h, "Terminal");
+	frame(&r);
+	pk_home_set_battery(h, 60, false, false, false);
+	CHECK(!pk_comp_has_damage(&r.c));
+	pk_home_set_app_shown(h, NULL);
+	frame(&r);
+	CHECK(dark_px(&r, bat) > 50);
+
+	/* Tryck på batterifältet tar hemmet inte (det är inget). */
+	struct pk_touch_event ev = tev(PK_TOUCH_DOWN, 0, bat.x + bat.w / 2, bat.y + bat.h / 2);
+	CHECK(!pk_home_touch(h, &ev));
+
+	/* Borta: fältet försvinner, texten får platsen. */
+	pk_home_set_battery(h, -1, false, false, false);
+	frame(&r);
+	CHECK(dark_px(&r, bat) > 0); /* texten: m-en når hit */
+	pk_home_type(h, "", PK_KEY_RETURN);
+	frame(&r);
+	CHECK_EQ(dark_px(&r, bat), 0);
+	rig_close(&r);
+}
+
 /* ---- Allt ihop: knappar, uttag, list och fält mot det falska kortet ---- */
 
 static struct input_event iev(unsigned type, unsigned code, int value)
@@ -2025,6 +2115,7 @@ int main(void)
 	test_volkeys();
 	test_volbar();
 	test_home_field();
+	test_home_battery();
 	test_volume();
 	test_audio_parse();
 	test_audio_detect();

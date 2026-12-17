@@ -1,5 +1,6 @@
 #include "ui_home.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,8 @@
 #define MARGIN_MM 4.0
 #define HEAD_TEXT_MM 3.5
 #define HEAD_FG pk_rgb(0x90, 0xa4, 0xc0) /* rubrikerna: diskret mot HOME_BG */
+#define BAT_LOW_FG pk_rgb(0xd0, 0x10, 0x10)
+#define BAT_BOLT pk_rgb(0x20, 0x90, 0x30)
 
 static int baseline(struct pk_home *h, int size_px, struct pk_rect r)
 {
@@ -74,6 +77,57 @@ static void draw_volume(struct pk_home *h, struct pk_fb *fb)
 	pk_font_draw(h->font, h->text_px, fb, v, x, baseline(h, h->text_px, v), t, LINE_FG);
 }
 
+/* Triangeln (ax, ay), (bx, by), (cx, cy), radvis: mellan kanternas skärningar på varje rad. */
+static void fill_triangle(struct pk_fb *fb, double ax, double ay, double bx, double by, double cx, double cy,
+			  uint32_t color)
+{
+	double p[3][2] = { { ax, ay }, { bx, by }, { cx, cy } };
+	int y0 = (int)fmin(ay, fmin(by, cy)), y1 = (int)fmax(ay, fmax(by, cy));
+	for (int y = y0; y <= y1; y++) {
+		double yc = y + 0.5, lo = 1e9, hi = -1e9;
+		for (int e = 0; e < 3; e++) {
+			double *u = p[e], *v = p[(e + 1) % 3];
+			if ((yc < u[1]) == (yc < v[1])) /* raden skär inte kanten */
+				continue;
+			double x = u[0] + (yc - u[1]) * (v[0] - u[0]) / (v[1] - u[1]);
+			lo = fmin(lo, x);
+			hi = fmax(hi, x);
+		}
+		if (hi >= lo)
+			pk_fb_fill(fb, (struct pk_rect){ (int)lo, y, (int)(hi - lo) + 1, 1 }, color);
+	}
+}
+
+/* Blixten i rutan (x, y, w, h): två trianglar som möts på mitten. */
+static void draw_bolt(struct pk_fb *fb, int x, int y, int w, int h, uint32_t color)
+{
+	fill_triangle(fb, x + w * 0.65, y, x + w * 0.05, y + h * 0.6, x + w * 0.6, y + h * 0.6, color);
+	fill_triangle(fb, x + w * 0.4, y + h * 0.4, x + w * 0.95, y + h * 0.4, x + w * 0.35, y + h, color);
+}
+
+/* Batteriet liggande: ram, knopp till höger, fyllt efter nivån; blixten till vänster om det laddar. */
+static void draw_battery(struct pk_home *h, struct pk_fb *fb)
+{
+	struct pk_rect b = h->bat;
+	uint32_t fg = h->bat_low ? BAT_LOW_FG : LINE_FG;
+	int pad = pk_mm_to_px_x(&h->m, 1.0), s = h->text_px * 3 / 4, e = s / 12 > 1 ? s / 12 : 1;
+	int x = b.x + pad, cy = b.y + b.h / 2;
+	if (h->bat_charging) {
+		draw_bolt(fb, x, cy - s / 2, s / 2, s, BAT_BOLT);
+		x += s / 2 + pad / 2;
+	}
+	struct pk_rect body = { x, cy - s / 3, s, 2 * (s / 3) };
+	pk_fb_fill(fb, body, fg);
+	pk_fb_fill(fb, (struct pk_rect){ body.x + e, body.y + e, body.w - 2 * e, body.h - 2 * e }, LINE_BG);
+	pk_fb_fill(fb, (struct pk_rect){ body.x + body.w, cy - body.h / 4, 2 * e, body.h / 2 }, fg);
+	int inner = body.w - 4 * e, pct = h->bat_pct > 100 ? 100 : h->bat_pct;
+	pk_fb_fill(fb, (struct pk_rect){ body.x + 2 * e, body.y + 2 * e, inner * pct / 100, body.h - 4 * e }, fg);
+	char t[16];
+	snprintf(t, sizeof(t), "%s%d %%", h->bat_est ? "~" : "", h->bat_pct);
+	x = body.x + body.w + 2 * e + pad;
+	pk_font_draw(h->font, h->text_px, fb, b, x, baseline(h, h->text_px, b), t, fg);
+}
+
 static void draw_line(struct pk_home *h)
 {
 	struct pk_fb *fb = pk_surface_fb(h->comp, PK_SURF_BG);
@@ -94,6 +148,11 @@ static void draw_line(struct pk_home *h)
 		if (h->vol_pct >= 0) {
 			clip.w -= h->vol.w;
 			draw_volume(h, fb);
+		}
+		if (h->bat_pct >= 0) {
+			h->bat.x = clip.x + clip.w - h->bat.w;
+			clip.w -= h->bat.w;
+			draw_battery(h, fb);
 		}
 		int avail = clip.w - 2 * margin;
 		/* Ryms inte allt visas slutet: hoppa över tecken framifrån tills resten ryms. */
@@ -417,6 +476,8 @@ int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 	h->close = pk_mm_rect(m, m->w_mm - PK_HOME_CLOSE_MM, 0, PK_HOME_CLOSE_MM, LINE_H_MM);
 	h->vol = pk_mm_rect(m, m->w_mm - PK_HOME_VOL_MM, 0, PK_HOME_VOL_MM, LINE_H_MM);
 	h->vol_pct = -1;
+	h->bat = pk_mm_rect(m, m->w_mm - PK_HOME_VOL_MM - PK_HOME_BAT_MM, 0, PK_HOME_BAT_MM, LINE_H_MM);
+	h->bat_pct = -1;
 	set_view(h, pk_mm_rect(m, 0, m->h_mm - PK_KBD_H_MM, m->w_mm, PK_KBD_H_MM).y);
 	/* Minst en rad rutor ska rymmas ovanför tangentbordet, annars är panelen för liten. */
 	bool fits = columns(h, PK_HOME_TILE_MM) >= 1 &&
@@ -554,6 +615,20 @@ void pk_home_set_volume(struct pk_home *h, int pct, bool muted)
 		return;
 	h->vol_pct = pct;
 	h->vol_muted = muted;
+	if (!h->app_shown)
+		draw_line(h);
+}
+
+void pk_home_set_battery(struct pk_home *h, int pct, bool est, bool charging, bool low)
+{
+	if (pct < 0)
+		pct = -1;
+	if (h->bat_pct == pct && h->bat_est == est && h->bat_charging == charging && h->bat_low == low)
+		return;
+	h->bat_pct = pct;
+	h->bat_est = est;
+	h->bat_charging = charging;
+	h->bat_low = low;
 	if (!h->app_shown)
 		draw_line(h);
 }
