@@ -43,6 +43,7 @@
 #include "timelog.h"
 #include "touch.h"
 #include "ui_shell.h"
+#include "ui_wifi.h"
 #include "volume.h"
 #include "wl_app.h"
 #include "wl_dmabuf.h"
@@ -97,6 +98,7 @@ struct shell {
 	int wifi_fd;              /* ICMP-socketen för ekot till gatewayen */
 	const char *wifi_iface;
 	uint16_t wifi_seq;
+	struct pk_wifimenu wmenu; /* tryck på wifisymbolen */
 	struct pk_orient orient;  /* accelerometern och rotationslåset */
 };
 
@@ -110,6 +112,13 @@ static void on_touch(void *data, const struct pk_touch_event *pev)
 	pk_comp_from_phys(&s->comp, pev->x, pev->y, &e.x, &e.y);
 	if (pk_power_touch(&s->power, ev, pk_now_us())) /* strömmenyn överst; skärmen av: kastas */
 		return;
+	int choice;
+	if (pk_wifimenu_touch(&s->wmenu, ev, &choice)) { /* sedan wifimenyn */
+		if (choice >= PK_WIFIMENU_CONNECT && choice <= PK_WIFIMENU_MODULE &&
+		    pk_wifi_manual(&s->wifi, PK_WIFI_STEP_CONNECT + choice, pk_now_us()))
+			fprintf(stderr, "pekskal: wifi: steget för hand gick inte (ett steg kör redan?)\n");
+		return;
+	}
 	if (pk_volume_touch(&s->vol, ev, pk_now_us())) /* sedan volymlisten */
 		return;
 	if (pk_battery_touch(&s->bat, ev)) /* och batteriets notis */
@@ -132,7 +141,7 @@ static void on_rotated(void *data, const struct pk_metrics *m)
 	struct shell *s = data;
 	int y = s->ui.home.line.y + s->ui.home.line.h;
 	if (pk_volbar_set_metrics(&s->vol.bar, m, y) || pk_note_set_metrics(&s->bat.note, m, y) ||
-	    pk_power_set_metrics(&s->power, m))
+	    pk_power_set_metrics(&s->power, m) || pk_wifimenu_set_metrics(&s->wmenu, m))
 		fprintf(stderr, "pekskal: volymlisten, notisen eller menyn kunde inte läggas ut (slut på minne)\n");
 }
 
@@ -286,12 +295,15 @@ static void on_appwatch(void *data, int fd, short revents)
  * Skadat och ingen flip på väg: måla i repaint-fönstret före nästa vblank (timern), så att det
  * som kommer under tiden, t.ex. klientens commit efter ett tryck, följer med i samma flip.
  */
+static void show_wifi(struct shell *s);
+
 static void prepare(void *data)
 {
 	struct shell *s = data;
 	/* Skärmen av: ingen målning, och repaint-timern släpps. */
 	bool on = pk_power_prepare(&s->power, pk_now_us());
 	pk_home_set_lab(&s->ui.home, s->sleep.lab); /* menyn eller pkctl kan ha växlat */
+	show_wifi(s);
 	if (!on && s->timer_armed)
 		set_timer(s, 0);
 	if (!on)
@@ -596,7 +608,9 @@ static const struct pk_audio_ops audio_ops = {
 static void on_reap(void *data, pid_t pid, int status)
 {
 	struct shell *s = data;
-	if (!pk_wifi_child(&s->wifi, pid, status))
+	if (pk_wifi_child(&s->wifi, pid, status, pk_now_us()))
+		pk_wifi_refresh(&s->wifi); /* radion eller modulen kan ha gått och kommit */
+	else
 		pk_audio_child(&s->audio, pid, status, pk_now_us());
 }
 
@@ -711,6 +725,7 @@ static int wifi_probe(void *data)
 {
 	struct shell *s = data;
 	struct in_addr gw;
+	pk_wifi_refresh(&s->wifi);
 	if (pk_wifi_gateway(PK_WIFI_ROUTE, s->wifi_iface, &gw))
 		return -1;
 	if (pk_wifi_ping_send(s->wifi_fd, gw, ++s->wifi_seq)) {
@@ -738,19 +753,49 @@ static void on_wifi(void *data, int fd, short revents)
 		pk_wifi_answer(&s->wifi, pk_now_us());
 }
 
-/* Wifi-vakten för iface; finns inte gränssnittet eller ingen ICMP-socket: ingen vakt. */
+/* Wifisymbolen i textraden och, om den är öppen, menyns rader: efter vaktens läge. */
+static void show_wifi(struct shell *s)
+{
+	if (!s->wifi_iface || !*s->wifi_iface)
+		return;
+	struct pk_wifi *w = &s->wifi;
+	pk_home_set_wifi(&s->ui.home, pk_wifi_look(w), w->step, w->signal);
+	if (s->wmenu.open) {
+		char text[PK_WIFI_TEXT_MAX];
+		pk_wifi_menu_text(w, pk_now_us(), text, sizeof(text));
+		pk_wifimenu_set(&s->wmenu, text, w->child != 0);
+	}
+}
+
+/* Tryck på wifisymbolen: menyn med länken läst nyss. */
+static void on_wifi_field(void *data)
+{
+	struct shell *s = data;
+	char text[PK_WIFI_TEXT_MAX];
+	pk_wifi_refresh(&s->wifi);
+	pk_wifi_menu_text(&s->wifi, pk_now_us(), text, sizeof(text));
+	if (pk_wifimenu_show(&s->wmenu, text, s->wifi.child != 0))
+		fprintf(stderr, "pekskal: wifimenyn: slut på minne\n");
+}
+
+/* Wifi-vakten för iface; finns inte gränssnittet eller ingen ICMP-socket: ingen vakt, men symbolen
+ * och stegen för hand i menyn. */
 static void setup_wifi(struct shell *s, const char *iface)
 {
 	char path[64];
 	s->wifi_iface = iface;
 	pk_wifi_init(&s->wifi, &wifi_ops, s, stderr, iface, pk_now_us());
+	pk_wifimenu_init(&s->wmenu, s->ui.comp, s->ui.font, &s->ui.home.m);
 	if (!*iface)
 		return;
+	pk_wifi_refresh(&s->wifi);
+	pk_home_set_on_wifi(&s->ui.home, on_wifi_field, s);
 	if (strlen(iface) >= 16 || snprintf(path, sizeof(path), "/sys/class/net/%s", iface) < 0 || access(path, F_OK)) {
 		fprintf(stderr, "pekskal: inget %s: ingen wifi-vakt\n", iface);
 		return;
 	}
 	s->wifi_fd = pk_wifi_ping_open(stderr);
+	s->wifi.watching = s->wifi_fd >= 0;
 	if (s->wifi_fd >= 0)
 		fprintf(stderr, "pekskal: wifi-vakt på %s: eko till gatewayen var %d s\n", iface, PK_WIFI_POLL_MS / 1000);
 }
@@ -1196,7 +1241,7 @@ int main(int argc, char **argv)
 	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {
 		s.ctl.power = &s.power;
 		s.ctl.wake = &s.wake;
-		if (s.wifi_fd >= 0)
+		if (*s.wifi_iface)
 			s.ctl.wifi = &s.wifi;
 		if (pk_ctl_listen(&s.ctl, ctl))
 			fprintf(stderr, "pekskal: ingen kontrollsocket\n");
