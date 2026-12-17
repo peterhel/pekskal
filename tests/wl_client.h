@@ -93,8 +93,11 @@ int tc_read(struct tc *c);
 int tc_error(struct tc *c);
 /* Fönstret (0..TC_WINDOWS-1) som följande anrop gäller; 0 från början. */
 void tc_select(struct tc *c, int win);
-/* wl_surface + xdg_surface + xdg_toplevel, commit utan buffert. */
+/* wl_surface + xdg_surface + xdg_toplevel med titeln "test", commit utan buffert. */
 void tc_make_toplevel(struct tc *c);
+/* xdg_toplevel.set_title / set_app_id på fönstret. */
+void tc_set_title(struct tc *c, const char *title);
+void tc_set_app_id(struct tc *c, const char *app_id);
 /* Ny shm-buffert w x h fylld med argb; damage (x, y, dw, dh), frame-callback, commit. */
 void tc_draw(struct tc *c, int w, int h, uint32_t argb, int x, int y, int dw, int dh);
 /* Samma buffert som senaste tc_draw igen (den får inte ha släppts), commit. */

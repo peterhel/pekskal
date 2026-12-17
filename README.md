@@ -82,7 +82,9 @@ och startar inget. Laddaren står kvar så länge appen lever och ersätts när 
 bild. Dör den innan dess står `Kunde inte starta NAMN` i 3 s, sedan Hem. Bilden finns bara medan
 laddaren syns (4 MB). Dolda appar får inga bilder
 kopierade och frame-callbacks en gång per sekund. En klient som ansluter via socketen blir en
-egen app, 'okänd'. Avkartar den visade appen sitt fönster står den kvar (svart) i 1 s: gör
+egen app som heter som sin titel (`xdg_toplevel.set_title`); utan titel som appen i listan vars
+namn eller program är dess `app_id`, annars som sitt `app_id`, och utan båda 'okänd'. Rutan och
+raden överst följer med när titeln ändras. Avkartar den visade appen sitt fönster står den kvar (svart) i 1 s: gör
 den bara om fönstret (ScummVM, ny toplevel) visas den vidare, annars går skalet Hem. Går
 klienten går skalet Hem direkt.
 

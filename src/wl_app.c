@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -343,6 +344,67 @@ void pk_app_release_audio(const char *path)
 		close(fd);
 }
 
+/* Namnet på en ruta, högst size - 1 byte, kapat mellan två tecken. */
+static void copy_name(char *dst, size_t size, const char *src)
+{
+	size_t n = strlen(src);
+	if (n >= size) {
+		n = size - 1;
+		while (n > 0 && ((unsigned char)src[n] & 0xc0) == 0x80)
+			n--;
+	}
+	memcpy(dst, src, n);
+	dst[n] = 0;
+}
+
+/* En app i listan vars namn (utan hänsyn till skiftläge) eller kommandos program är app_id. */
+static const struct pk_app_entry *by_app_id(const struct pk_app *a, const char *app_id)
+{
+	for (int i = 0; i < PK_APP_MAX; i++) {
+		const struct pk_app_entry *e = &a->e[i];
+		if (!e->used || e->unknown)
+			continue;
+		if (!strcasecmp(e->name, app_id))
+			return e;
+		/* Programmet: första ordet som inte är exec, env eller VAR=värde. */
+		const char *cmd = e->cmd + strspn(e->cmd, " "), *end = cmd + strcspn(cmd, " ");
+		while (*cmd && (memchr(cmd, '=', end - cmd) || (end - cmd == 4 && !strncmp(cmd, "exec", 4)) ||
+				(end - cmd == 3 && !strncmp(cmd, "env", 3)))) {
+			cmd = end + strspn(end, " ");
+			end = cmd + strcspn(cmd, " ");
+		}
+		const char *prog = cmd;
+		for (const char *p = cmd; p < end; p++)
+			if (*p == '/')
+				prog = p + 1;
+		if (end > prog && (size_t)(end - prog) == strlen(app_id) && !strncmp(prog, app_id, end - prog))
+			return e;
+	}
+	return NULL;
+}
+
+/* En klient som skalet inte startat heter som sin titel, annars som appen i listan som dess app_id
+ * pekar ut, annars som sitt app_id; rutan och raden överst följer med. */
+static void on_title(void *data, struct wl_client *c, const char *title, const char *app_id)
+{
+	struct pk_app *a = data;
+	struct pk_app_entry *e = by_client(a, c);
+	if (!e || !e->foreign)
+		return;
+	const struct pk_app_entry *d = title[0] || !app_id[0] ? NULL : by_app_id(a, app_id);
+	const char *name = title[0] ? title : d ? d->name : app_id[0] ? app_id : PK_APP_UNKNOWN_NAME;
+	char buf[PK_APP_NAME_MAX];
+	copy_name(buf, sizeof(buf), name);
+	if (!strcmp(buf, e->name))
+		return;
+	memcpy(e->name, buf, sizeof(buf));
+	int i = index_of(a, e);
+	pk_home_set_tile(&a->ui->home, i, e->name, e->color);
+	update_tile(e);
+	if (a->cur == i)
+		pk_home_set_app_shown(&a->ui->home, e->name);
+}
+
 static bool running(const struct pk_app_entry *e);
 
 /* Starta appen. show: visas när den mappar (som ett tryck på rutan); annars i bakgrunden. */
@@ -476,7 +538,7 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 			wl_client_post_implementation_error(c, "pekskal: ingen ledig ruta på hemmet");
 			return;
 		}
-		e->used = e->unknown = true;
+		e->used = e->unknown = e->foreign = true;
 		snprintf(e->name, sizeof(e->name), "%s", PK_APP_UNKNOWN_NAME);
 		e->color = UNKNOWN_COLOR;
 		e->client = c;
@@ -557,7 +619,7 @@ void pk_app_update_apps(struct pk_app *a, const struct pk_applist *l)
 		if (!running(e))
 			continue;
 		keep[i] = true;
-		int k = find_def(l, e->name);
+		int k = e->foreign ? -1 : find_def(l, e->name); /* en titel är inte appen i listan */
 		if (k >= 0 && !placed[k]) {
 			set_def(e, &l->a[k]);
 			placed[k] = true;
@@ -642,6 +704,7 @@ void pk_app_finish(struct pk_app *a)
 	a->fail_timer = NULL;
 	pk_wl_set_map_cb(a->wl, NULL, NULL);
 	pk_wl_set_client_cb(a->wl, NULL, NULL);
+	pk_wl_set_title_cb(a->wl, NULL, NULL);
 	pk_wl_set_commit_cb(a->wl, NULL, NULL);
 }
 
@@ -708,6 +771,7 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	a->remap_timer = pk_wl_add_timer(wl, on_remap_timeout, a);
 	pk_wl_set_map_cb(wl, on_map, a);
 	pk_wl_set_client_cb(wl, on_client, a);
+	pk_wl_set_title_cb(wl, on_title, a);
 	pk_wl_set_commit_cb(wl, on_commit, a);
 	return 0;
 }
