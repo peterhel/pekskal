@@ -47,6 +47,7 @@ void pk_audio_set_card(struct pk_audio *a, const char *dir, uint64_t now_us)
 
 int pk_audio_watch(struct pk_audio *a, const char *dir)
 {
+	snprintf(a->snd_dir, sizeof(a->snd_dir), "%s", dir);
 	int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
 	if (fd < 0 || inotify_add_watch(fd, dir, IN_OPEN) < 0) {
 		if (a->log)
@@ -56,7 +57,19 @@ int pk_audio_watch(struct pk_audio *a, const char *dir)
 			close(fd);
 		return -1;
 	}
+	a->watching = true;
 	return a->ifd = fd;
+}
+
+/* Lägg tillbaka bevakningen om katalogen försvunnit och finns igen. true = den bevakas. */
+static bool rewatch(struct pk_audio *a)
+{
+	if (a->ifd < 0 || a->watching)
+		return a->watching;
+	a->watching = inotify_add_watch(a->ifd, a->snd_dir, IN_OPEN) >= 0;
+	if (a->watching && a->log)
+		fprintf(a->log, "pekskal: ljudet: %s bevakas igen\n", a->snd_dir);
+	return a->watching;
 }
 
 void pk_audio_inotify(struct pk_audio *a, uint64_t now_us)
@@ -67,6 +80,15 @@ void pk_audio_inotify(struct pk_audio *a, uint64_t now_us)
 		for (char *p = buf; p < buf + n;) {
 			const struct inotify_event *ev = (const struct inotify_event *)p;
 			size_t len = ev->len ? strlen(ev->name) : 0;
+			if (ev->mask & (IN_IGNORED | IN_Q_OVERFLOW)) {
+				/* Katalogen borta (kortet laddas ur) eller händelser tappade: läs allt nu. */
+				if (ev->mask & IN_IGNORED) {
+					a->watching = false;
+					rewatch(a);
+				}
+				a->active = a->glob[0];
+				a->next_read = now_us;
+			}
 			/* pcmC0D0p: uppspelning; pcmC0D0c (inspelning) och controlC0 väcker inget. */
 			if (len > 4 && !strncmp(ev->name, "pcm", 3) && ev->name[len - 1] == 'p' && !a->active) {
 				a->active = true;
@@ -277,14 +299,14 @@ uint64_t pk_audio_deadline(const struct pk_audio *a)
 		return a->wake;
 	if (!a->glob[0])
 		return 0;
-	return a->active || a->ifd < 0 ? a->next_read : 0;
+	return a->active || !a->watching ? a->next_read : 0;
 }
 
 void pk_audio_tick(struct pk_audio *a, uint64_t now_us)
 {
 	switch (a->step) {
 	case PK_AUDIO_IDLE:
-		if (!a->glob[0] || now_us < a->next_read || (!a->active && a->ifd >= 0))
+		if (!a->glob[0] || now_us < a->next_read || (!a->active && rewatch(a)))
 			return;
 		bool hung = read_all(a, now_us);
 		a->next_read = now_us + (a->active ? PK_AUDIO_POLL_MS : PK_AUDIO_IDLE_MS) * MS;

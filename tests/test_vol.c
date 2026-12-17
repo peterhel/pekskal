@@ -1165,6 +1165,25 @@ static void test_audio_detect(void)
 	pk_audio_tick(&a, t + 2000 * MS);
 	CHECK_EQ(pk_audio_deadline(&a), 0);
 
+	/* Katalogen försvinner (IN_IGNORED): läses direkt, sedan som utan inotify tills den finns
+	 * igen och bevakas på nytt. */
+	snprintf(node, sizeof(node), "rm -rf %s", snd);
+	CHECK_EQ(system(node), 0);
+	pk_audio_inotify(&a, t + 2200 * MS);
+	CHECK(!a.watching);
+	CHECK_EQ(pk_audio_deadline(&a), t + 2200 * MS);
+	pk_audio_tick(&a, t + 2200 * MS); /* inget öppet, katalogen finns inte: var 5 s */
+	CHECK_EQ(pk_audio_deadline(&a), t + 2200 * MS + PK_AUDIO_IDLE_MS * MS);
+	CHECK_EQ(mkdir(snd, 0700), 0);
+	pk_audio_tick(&a, t + 2200 * MS + PK_AUDIO_IDLE_MS * MS);
+	CHECK(a.watching);
+	CHECK_EQ(pk_audio_deadline(&a), 0);
+	snprintf(node, sizeof(node), "%s/pcmC0D0p", snd);
+	write_file(node, ""); /* öppnas: väcker */
+	pk_audio_inotify(&a, t + 8000 * MS);
+	CHECK_EQ(pk_audio_deadline(&a), t + 9000 * MS);
+	t += 10000 * MS;
+
 	/* Medan omstarten pågår läses inget: hänget räknas inte. */
 	status(path, "RUNNING", 1);
 	pk_audio_inotify(&a, t); /* inget nytt */

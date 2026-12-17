@@ -101,6 +101,9 @@ struct pk_audio {
 	char glob[PK_AUDIO_PATH_MAX]; /* status-filerna; "" = ingen vakt (inget kort) */
 	char module[PK_AUDIO_MODULE_MAX]; /* drivrutinen som laddas om; PK_AUDIO_MODULE från början */
 	int ifd;      /* inotify på /dev/snd, -1 = ingen: läs var PK_AUDIO_IDLE_MS */
+	bool watching; /* katalogen bevakas; försvann den (IN_IGNORED) läggs bevakningen tillbaka vid
+			* varje läsning, och under tiden läses det som utan inotify */
+	char snd_dir[PK_AUDIO_PATH_MAX];
 	bool active;  /* någon pcm var öppen vid senaste läsningen, eller har öppnats sedan */
 	uint64_t next_read;
 	struct pk_audio_pcm pcm[PK_AUDIO_PCMS];
@@ -121,7 +124,8 @@ void pk_audio_finish(struct pk_audio *a);
 void pk_audio_set_card(struct pk_audio *a, const char *dir, uint64_t now_us);
 /* inotify på dir (PK_AUDIO_SND_DIR): fd:n till loopen med pk_audio_inotify, -1 vid fel. */
 int pk_audio_watch(struct pk_audio *a, const char *dir);
-/* inotify-fd:n är läsbar: en pcm för uppspelning som öppnas väcker läsningen. */
+/* inotify-fd:n är läsbar: en pcm för uppspelning som öppnas väcker läsningen. Försvinner
+ * katalogen (IN_IGNORED) eller svämmar kön över (IN_Q_OVERFLOW) läses status-filerna direkt. */
 void pk_audio_inotify(struct pk_audio *a, uint64_t now_us);
 
 /*
