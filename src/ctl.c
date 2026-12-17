@@ -771,16 +771,16 @@ static void sleep_state(struct pk_ctl *c, int fd)
 	      rest);
 }
 
-/* Wifi-vaktens senaste svar och steg (wifi.h). */
+/* Wifi-vaktens senaste svar och steg, läget och länken (wifi.h). */
 static void wifi_state(struct pk_ctl *c, int fd)
 {
-	char rest[256];
+	char rest[PK_WIFI_TEXT_MAX];
 	if (!c->wifi) {
 		reply(fd, "ok wifi=av");
 		return;
 	}
 	pk_wifi_describe(c->wifi, pk_now_us(), rest, sizeof(rest));
-	reply(fd, "ok wifi=på %s", rest);
+	reply(fd, "ok wifi=%s %s", c->wifi->watching ? "på" : "av", rest);
 }
 
 /* Labbläget på (1), av (0) eller bara läst (2). */

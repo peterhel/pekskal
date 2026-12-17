@@ -596,7 +596,7 @@ static const struct pk_audio_ops audio_ops = {
 static void on_reap(void *data, pid_t pid, int status)
 {
 	struct shell *s = data;
-	if (!pk_wifi_child(&s->wifi, pid, status))
+	if (!pk_wifi_child(&s->wifi, pid, status, pk_now_us()))
 		pk_audio_child(&s->audio, pid, status, pk_now_us());
 }
 

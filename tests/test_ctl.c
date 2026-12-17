@@ -720,11 +720,15 @@ static void test_power(void)
 	CHECK_STR(cmd(fd, "sleep-state", NULL), "ok skärm=på frysta=- governor=orörd suspend=- suspends=0 pek=-");
 	CHECK_STR(cmd(fd, "wifi-state", NULL), "ok wifi=av");
 	struct pk_wifi wf;
-	pk_wifi_init(&wf, NULL, NULL, NULL, NULL, pk_now_us());
+	pk_wifi_init(&wf, NULL, NULL, NULL, "pk-test0", pk_now_us());
 	S.ctl.wifi = &wf;
-	CHECK_STR(cmd(fd, "wifi-state", NULL), "ok wifi=på svar=- steg=- tapp=0 steg=0");
+	CHECK_STR(cmd(fd, "wifi-state", NULL),
+		  "ok wifi=av svar=- steg=- tapp=0 steg=0 läge=nere adress=ingen signal=- fel=-");
+	wf.watching = wf.present = wf.up = true;
+	wf.signal = -61;
 	pk_wifi_answer(&wf, pk_now_us());
-	CHECK_STR(cmd(fd, "wifi-state", NULL), "ok wifi=på svar=för 0 s sedan steg=- tapp=0 steg=0");
+	CHECK_STR(cmd(fd, "wifi-state", NULL),
+		  "ok wifi=på svar=för 0 s sedan steg=- tapp=0 steg=0 läge=ok adress=ingen signal=-61 dBm fel=-");
 	S.ctl.wifi = NULL;
 	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm av");
 	CHECK_STR(cmd(fd, "screen", NULL), "ok off");
