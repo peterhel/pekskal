@@ -2,8 +2,9 @@
  * Applistan: en app per rad, 'Namn|kommando' med valfria fält efter, i valfri ordning: '|#rrggbb'
  * (rutans färg), '|landscape' (appen visas liggande, se pk_wl_set_landscape), '|ljud' (appen vill
  * ha ljudkortet: pkspelare släpps när den startas, se wl_app.h), '|mus' (pek blir mus, se
- * pk_wl_set_mouse) och '|icon=VÄRDE' (en PNG-sökväg
- * eller ett ikonnamn, se icon.h).
+ * pk_wl_set_mouse), '|icon=VÄRDE' (en PNG-sökväg eller ett ikonnamn, se icon.h) och '|push=APPID'
+ * (appens id hos pkpush, apps/pkpush: ett push-meddelande väcker eller startar appen, se wake.h;
+ * A-Z a-z 0-9 . _ -).
  * Tomma rader och rader som börjar med '#' hoppas över tyst; felaktiga rader hoppas över med en
  * rad på stderr. Läses från /etc/pekskal/apps.conf och sedan appanvändarens
  * ~/.config/pekskal/apps.conf (en app med samma namn ersätts på sin plats, nya läggs sist), eller
@@ -20,6 +21,7 @@
 #define PK_APP_NAME_MAX 48
 #define PK_APP_CMD_MAX 256
 #define PK_APP_ICON_MAX 256
+#define PK_APP_PUSH_MAX 64
 #define PK_APPLIST_FILE_MAX 65536
 #define PK_APPLIST_SYSTEM "/etc/pekskal/apps.conf"
 #define PK_APPLIST_USER ".config/pekskal/apps.conf" /* under appanvändarens hem */
@@ -33,6 +35,7 @@ struct pk_app_def {
 	bool audio; /* '|ljud' */
 	bool mouse; /* '|mus' */
 	char icon[PK_APP_ICON_MAX]; /* "" = ingen ikon */
+	char push[PK_APP_PUSH_MAX]; /* '|push=APPID', "" = ingen */
 };
 
 struct pk_applist {

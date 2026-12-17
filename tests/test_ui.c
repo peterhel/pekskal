@@ -1063,7 +1063,7 @@ static void test_applist(void)
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus eller icon=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus, icon=… eller push=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
@@ -1072,6 +1072,25 @@ static void test_applist(void)
 	CHECK(strstr(errbuf, "test.conf:20: tom ikon"));
 	CHECK(strstr(errbuf, "test.conf:21: fälten"));
 	free(errbuf);
+
+	/* push=APPID: pkpush:s id, bara tecken som inte behöver citeras. */
+	l.n = 0;
+	errbuf = NULL;
+	err = open_memstream(&errbuf, &errlen);
+	CHECK_EQ(pk_applist_parse(&l, "Chatt|chatt| push=org.ex.Chatt_1 |ljud\nP2|p|push=\nP3|p|push=a b\n"
+				      "P4|p|push=å\nP5|p\n", "push.conf", err), 2);
+	fclose(err);
+	CHECK(!strcmp(l.a[0].push, "org.ex.Chatt_1") && l.a[0].audio);
+	CHECK(!l.a[1].push[0]);
+	CHECK(strstr(errbuf, "push.conf:2: push= ska vara"));
+	CHECK(strstr(errbuf, "push.conf:3: push= ska vara"));
+	CHECK(strstr(errbuf, "push.conf:4: push= ska vara"));
+	free(errbuf);
+	char longpush[PK_APP_PUSH_MAX + 20];
+	snprintf(longpush, sizeof(longpush), "A|a|push=%0*d", PK_APP_PUSH_MAX, 0);
+	CHECK_EQ(pk_applist_parse(&l, longpush, "lång", NULL), 0);
+	l.n = 0;
+	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", NULL), 11);
 
 	/* Användarens fil efter systemets: samma namn ersätts på sin plats, nya sist. */
 	CHECK_EQ(pk_applist_parse(&l, "Webb|firefox\nNy|ny|#ffffff\n", "user.conf", NULL), 2);

@@ -30,6 +30,17 @@ static bool parse_color(const char *s, uint32_t *out)
 	return true;
 }
 
+/* push=: pkpush:s appid, utan tecken som behöver citeras i protokollet. */
+static bool push_id_ok(const char *s)
+{
+	if (!*s)
+		return false;
+	for (; *s; s++)
+		if (!isalnum((unsigned char)*s) && *s != '.' && *s != '_' && *s != '-')
+			return false;
+	return true;
+}
+
 /* Samma namn ersätts på sin plats, annars sist. false om listan är full. */
 static bool add(struct pk_applist *l, const struct pk_app_def *d)
 {
@@ -45,7 +56,7 @@ static bool add(struct pk_applist *l, const struct pk_app_def *d)
 	return true;
 }
 
-#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus eller icon=…"
+#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus, icon=… eller push=…"
 
 /* En rad (utan radslut). NULL = godtagen eller tyst överhoppad, annars orsaken. */
 static const char *parse_line(struct pk_applist *l, const char *s, const char *e, int *added)
@@ -68,8 +79,8 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 		return "för långt kommando";
 	if (!d.cmd[0])
 		return "tomt kommando";
-	/* Resten: fält med '|' emellan, en färg, 'landscape', 'ljud', 'mus' och 'icon=VÄRDE' i valfri
-	 * ordning. */
+	/* Resten: fält med '|' emellan, en färg, 'landscape', 'ljud', 'mus', 'icon=VÄRDE' och
+	 * 'push=APPID' i valfri ordning. */
 	for (const char *f = bar2; f;) {
 		const char *next = memchr(f + 1, '|', e - f - 1);
 		char opt[PK_APP_ICON_MAX + 8];
@@ -86,6 +97,9 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 				return "för lång ikon";
 			if (!d.icon[0])
 				return "tom ikon (icon=)";
+		} else if (!strncmp(opt, "push=", 5)) {
+			if (!copy_trimmed(d.push, sizeof(d.push), opt + 5, opt + strlen(opt)) || !push_id_ok(d.push))
+				return "push= ska vara 1-63 tecken A-Z a-z 0-9 . _ -";
 		} else if (parse_color(opt, &d.color)) {
 			d.has_color = true;
 		} else {

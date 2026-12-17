@@ -39,10 +39,14 @@ läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|icon=VÄRDE]
+    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|icon=VÄRDE][|push=APPID]
     Terminal|foot|icon=foot
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
+    Chatt|chatt|push=org.example.chatt
+
+`push=APPID` är appens id hos pkpush (`apps/pkpush`): ett push-meddelande till appen väcker den
+(`wake APPID`), eller startar den om den inte kör.
 
 Listan läses om medan skalet kör när någon av filerna skrivs, byts ut (rename) eller tas bort
 (inotify på katalogerna, 300 ms efter den senaste ändringen; en katalog som inte fanns vid start
