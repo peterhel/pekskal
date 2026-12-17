@@ -443,19 +443,22 @@ static void audio_mixer_close(void *data)
 	pk_volume_finish(&s->vol);
 }
 
-static void audio_mixer_open(void *data)
+static bool audio_mixer_open(void *data)
 {
 	struct shell *s = data;
 	int keys = s->keys_fd, jack = s->jack_fd;
 	open_volume(s, s->verbose);
-	if (!pk_volume_active(&s->vol))
-		return;
+	if (!pk_volume_active(&s->vol)) {
+		pk_audio_set_card(&s->audio, NULL, pk_now_us()); /* inget gammalt kortnummer */
+		return false;
+	}
 	pk_loop_add(&s->loop, s->vol.mx.fd, on_mixer, s);
 	if (s->keys_fd >= 0 && s->keys_fd != keys)
 		pk_loop_add(&s->loop, s->keys_fd, on_vol_input, s);
 	if (s->jack_fd >= 0 && s->jack_fd != jack)
 		pk_loop_add(&s->loop, s->jack_fd, on_vol_input, s);
 	set_audio_card(s);
+	return true;
 }
 
 static void audio_release(void *data)

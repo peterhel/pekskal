@@ -1008,6 +1008,7 @@ static struct {
 	int holders;   /* så många håller kortet: pid 1 … holders */
 	int hold_term; /* så många finns kvar efter SIGTERM (resten gick) */
 	int scans;     /* skanningar av /proc */
+	bool mixer_fail; /* mixern går inte att öppna */
 	bool ready;
 	pid_t next_pid;
 	int hung;
@@ -1020,7 +1021,7 @@ static void call(const char *w)
 }
 
 static void f_mixer_close(void *d) { (void)d; call("mixer-close"); }
-static void f_mixer_open(void *d) { (void)d; call("mixer-open"); }
+static bool f_mixer_open(void *d) { (void)d; call("mixer-open"); return !F.mixer_fail; }
 static void f_release(void *d) { (void)d; call("release"); }
 static int f_holders(void *d, struct pk_audio_holder *out, int max)
 {
@@ -1283,6 +1284,47 @@ static void test_audio_restart(void)
 	CHECK_EQ(a.failed, 4);
 	CHECK(!strcmp(F.calls, "mixer-close,release,modprobe -r " PK_AUDIO_MODULE ",modprobe " PK_AUDIO_MODULE
 			       ",alsactl restore,mixer-open"));
+	CHECK_EQ(pk_audio_deadline(&a), 0); /* ingen vakt (inget kort), mixern öppen */
+
+	/* Mixern går inte att öppna efter omstarten: nytt försök efter 30 s, och direkt när en pcm
+	 * öppnas. */
+	F.calls[0] = 0;
+	F.ready = true;
+	F.next_pid = 200;
+	F.mixer_fail = true;
+	t += 100000 * MS;
+	CHECK_EQ(pk_audio_restart(&a, t), 0);
+	pk_audio_tick(&a, t + PK_AUDIO_STEP_MS * MS);
+	CHECK(pk_audio_child(&a, a.child, 0, t + 200 * MS));
+	CHECK(pk_audio_child(&a, a.child, 0, t + 300 * MS));
+	CHECK(pk_audio_child(&a, a.child, 0, t + 400 * MS));
+	CHECK(!pk_audio_busy(&a));
+	CHECK_EQ(a.failed, 1);
+	t += 400 * MS;
+	CHECK_EQ(pk_audio_deadline(&a), t + PK_AUDIO_MIXER_RETRY_MS * MS);
+	F.calls[0] = 0;
+	pk_audio_tick(&a, t + PK_AUDIO_MIXER_RETRY_MS * MS - 1);
+	CHECK(!strcmp(F.calls, ""));
+	pk_audio_tick(&a, t + PK_AUDIO_MIXER_RETRY_MS * MS);
+	CHECK(!strcmp(F.calls, "mixer-open"));
+	t += PK_AUDIO_MIXER_RETRY_MS * MS;
+	CHECK_EQ(pk_audio_deadline(&a), t + PK_AUDIO_MIXER_RETRY_MS * MS);
+	/* En pcm öppnas (inotify): försök nu, och nu går det. */
+	char snd[] = "snd_XXXXXX", node[64];
+	CHECK(mkdtemp(snd) != NULL);
+	CHECK(pk_audio_watch(&a, snd) >= 0);
+	snprintf(node, sizeof(node), "%s/pcmC0D0p", snd);
+	write_file(node, "");
+	F.mixer_fail = false;
+	pk_audio_inotify(&a, t + 5000 * MS);
+	CHECK_EQ(pk_audio_deadline(&a), t + 5000 * MS);
+	pk_audio_tick(&a, t + 5000 * MS);
+	CHECK(!strcmp(F.calls, "mixer-open,mixer-open"));
+	CHECK_EQ(a.mixer_retry, 0);
+	CHECK_EQ(pk_audio_deadline(&a), 0);
+	pk_audio_finish(&a);
+	remove(node);
+	rmdir(snd);
 	fclose(log);
 }
 

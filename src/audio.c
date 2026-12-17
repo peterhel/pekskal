@@ -90,9 +90,13 @@ void pk_audio_inotify(struct pk_audio *a, uint64_t now_us)
 				a->next_read = now_us;
 			}
 			/* pcmC0D0p: uppspelning; pcmC0D0c (inspelning) och controlC0 väcker inget. */
-			if (len > 4 && !strncmp(ev->name, "pcm", 3) && ev->name[len - 1] == 'p' && !a->active) {
-				a->active = true;
-				a->next_read = now_us + PK_AUDIO_POLL_MS * MS;
+			if (len > 4 && !strncmp(ev->name, "pcm", 3) && ev->name[len - 1] == 'p') {
+				if (a->mixer_retry)
+					a->mixer_retry = now_us; /* kortet kan vara tillbaka: mixern nu */
+				if (!a->active) {
+					a->active = true;
+					a->next_read = now_us + PK_AUDIO_POLL_MS * MS;
+				}
 			}
 			p += sizeof(*ev) + ev->len;
 		}
@@ -247,7 +251,14 @@ static void step(struct pk_audio *a, enum pk_audio_step s, uint64_t now_us)
 	default:
 		/* Efter alsactl restore: mixern igen, och vakten börjar om från noll. */
 		a->step = PK_AUDIO_IDLE;
-		a->ops->mixer_open(a->data);
+		a->mixer_retry = 0;
+		if (!a->ops->mixer_open(a->data)) {
+			a->failed++;
+			a->mixer_retry = now_us + PK_AUDIO_MIXER_RETRY_MS * MS;
+			if (a->log)
+				fprintf(a->log, "pekskal: ljudet: mixern gick inte att öppna, försöker igen om %d s\n",
+					PK_AUDIO_MIXER_RETRY_MS / 1000);
+		}
 		a->npcm = 0;
 		a->active = a->glob[0];
 		a->next_read = now_us + PK_AUDIO_POLL_MS * MS;
@@ -297,15 +308,20 @@ uint64_t pk_audio_deadline(const struct pk_audio *a)
 {
 	if (a->step != PK_AUDIO_IDLE)
 		return a->wake;
-	if (!a->glob[0])
-		return 0;
-	return a->active || !a->watching ? a->next_read : 0;
+	uint64_t r = a->glob[0] && (a->active || !a->watching) ? a->next_read : 0;
+	return !r || (a->mixer_retry && a->mixer_retry < r) ? a->mixer_retry : r;
 }
 
 void pk_audio_tick(struct pk_audio *a, uint64_t now_us)
 {
 	switch (a->step) {
 	case PK_AUDIO_IDLE:
+		if (a->mixer_retry && now_us >= a->mixer_retry) {
+			bool ok = a->ops->mixer_open(a->data);
+			a->mixer_retry = ok ? 0 : now_us + PK_AUDIO_MIXER_RETRY_MS * MS;
+			if (a->log)
+				fprintf(a->log, "pekskal: ljudet: mixern %s\n", ok ? "öppen igen" : "går fortfarande inte att öppna");
+		}
 		if (!a->glob[0] || now_us < a->next_read || (!a->active && rewatch(a)))
 			return;
 		bool hung = read_all(a, now_us);

@@ -20,7 +20,8 @@
  *      annars härledd ur sysfs (pk_audio_find_module: SOF eller det äldre SST), annars
  *      PK_AUDIO_MODULE;
  *   4. vänta på kortet (card_ready), högst PK_AUDIO_CARD_MS;
- *   5. alsactl restore, sedan mixer_open.
+ *   5. alsactl restore, sedan mixer_open. Går mixern inte att öppna (kortet kom inte tillbaka)
+ *      försöker vakten igen var PK_AUDIO_MIXER_RETRY_MS, och direkt när en pcm öppnas.
  * Går ett steg fel loggas det och nästa tas ändå: mixern ska alltid öppnas igen på slutet.
  * Ingen klocka här inne: tiderna kommer utifrån; main väcker pk_audio_tick vid pk_audio_deadline.
  */
@@ -47,6 +48,7 @@
 #define PK_AUDIO_EXEC_MS 15000 /* längsta väntan på modprobe och alsactl */
 #define PK_AUDIO_CARD_MS 10000
 #define PK_AUDIO_CARD_STEP_MS 200
+#define PK_AUDIO_MIXER_RETRY_MS 30000 /* mixern gick inte att öppna efter omstarten: försök igen */
 #define PK_AUDIO_PCMS 8
 #define PK_AUDIO_HELD 16 /* hållare som följs under omstarten */
 #define PK_AUDIO_PATH_MAX 128
@@ -72,7 +74,8 @@ struct pk_audio_holder {
 
 struct pk_audio_ops {
 	void (*mixer_close)(void *data);
-	void (*mixer_open)(void *data);
+	/* Mixern igen (kortet söks på nytt via sitt id). false = gick inte: nytt försök senare. */
+	bool (*mixer_open)(void *data);
 	void (*release)(void *data);
 	/* De som håller ljudkortet och får dödas (en skanning av /proc): högst max i out, antalet. */
 	int (*holders)(void *data, struct pk_audio_holder *out, int max);
@@ -115,6 +118,7 @@ struct pk_audio {
 	struct pk_audio_holder held[PK_AUDIO_HELD]; /* från stegets skanning; de som lever */
 	int nheld;
 	int failed;        /* steg som gick fel i den här omstarten */
+	uint64_t mixer_retry; /* mixern öppnas igen då (eller när en pcm öppnas), 0 = den är öppen */
 };
 
 /* Ingen vakt än (pk_audio_set_card) och ingen inotify (pk_audio_watch). */

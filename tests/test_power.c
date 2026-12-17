@@ -532,7 +532,7 @@ static void test_restart_shell(void)
 /* Ljudet med falska steg: inga som håller kortet, barnen avslutas när testet säger det. */
 static int audio_spawns, audio_opens;
 static void a_nop(void *d) { (void)d; }
-static void a_open(void *d) { (void)d; audio_opens++; }
+static bool a_open(void *d) { (void)d; audio_opens++; return true; }
 static int a_holders(void *d, struct pk_audio_holder *h, int max) { (void)d, (void)h, (void)max; return 0; }
 static pid_t a_spawn(void *d, char *const argv[]) { (void)d, (void)argv; return 1000 + audio_spawns++; }
 static bool a_ready(void *d) { (void)d; return true; }
