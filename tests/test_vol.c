@@ -1196,6 +1196,14 @@ static pid_t f_spawn(void *d, char *const argv[])
 	call(w);
 	return F.next_pid ? F.next_pid++ : -1;
 }
+static pid_t f_write(void *d, const char *path, const char *text)
+{
+	(void)d;
+	char w[256];
+	snprintf(w, sizeof(w), "write %s %s", path, text);
+	call(w);
+	return F.next_pid ? F.next_pid++ : -1;
+}
 static bool f_card_ready(void *d) { (void)d; return F.ready; }
 /* Som main: hänget startar om ljudet om F.restart pekar på vakten. */
 static void f_hung(void *d, uint64_t now, bool first)
@@ -1209,7 +1217,7 @@ static void f_hung(void *d, uint64_t now, bool first)
 
 static const struct pk_audio_ops fake_ops = { .mixer_close = f_mixer_close, .mixer_open = f_mixer_open,
 					     .release = f_release, .holders = f_holders, .signal = f_signal,
-					     .alive = f_alive, .spawn = f_spawn, .card_ready = f_card_ready,
+					     .alive = f_alive, .spawn = f_spawn, .write = f_write, .card_ready = f_card_ready,
 					     .hung = f_hung };
 
 static void test_audio_parse(void)
@@ -1547,6 +1555,28 @@ static void test_audio_module(void)
 	snprintf(p, sizeof(p), "%s/class/sound/card0", root);
 	CHECK_EQ(pk_audio_find_module(p, mod, 5), -1); /* får inte plats */
 
+	/* SST: enheten, drivrutinens katalog (realpath) och maskindrivrutinen ur sysfs. */
+	char dev[PK_AUDIO_DEV_MAX] = "", dsp[PK_AUDIO_PATH_MAX] = "", mach[PK_AUDIO_MODULE_MAX] = "", want[256];
+	CHECK_EQ(pk_audio_find_sst(p, dev, sizeof(dev), dsp, sizeof(dsp), mach, sizeof(mach)), 0);
+	CHECK(!strcmp(dev, "80860F28:00"));
+	char *real = realpath(root, NULL);
+	snprintf(want, sizeof(want), "%s/drivers/intel_sst_acpi", real);
+	free(real);
+	CHECK(!strcmp(dsp, want));
+	CHECK(!strcmp(mach, "snd_soc_sst_bytcr_rt5640"));
+	CHECK_EQ(pk_audio_find_sst(p, dev, 5, dsp, sizeof(dsp), mach, sizeof(mach)), -1); /* får inte plats */
+	/* SOF, ingen förälder med drivrutin, ingen enhet: inte SST. */
+	for (int c = 1; c <= 5; c++) {
+		snprintf(p, sizeof(p), "%s/class/sound/card%d", root, c);
+		CHECK_EQ(pk_audio_find_sst(p, dev, sizeof(dev), dsp, sizeof(dsp), mach, sizeof(mach)), -1);
+	}
+	/* Maskindrivrutinen syns inte (inbyggd): SST ändå, utan modul. */
+	snprintf(p, sizeof(p), "%s/devices/80860F28:00/bytcr_rt5640/driver", root);
+	CHECK_EQ(unlink(p), 0);
+	snprintf(p, sizeof(p), "%s/class/sound/card0", root);
+	CHECK_EQ(pk_audio_find_sst(p, dev, sizeof(dev), dsp, sizeof(dsp), mach, sizeof(mach)), 0);
+	CHECK(!strcmp(mach, ""));
+
 	/* Omstarten laddar om den modul som står i a.module. */
 	memset(&F, 0, sizeof(F));
 	struct pk_audio a;
@@ -1562,6 +1592,48 @@ static void test_audio_module(void)
 	CHECK(pk_audio_child(&a, 102, 0, 1400 * MS));
 	CHECK(!strcmp(F.calls, "mixer-close,release,modprobe -r snd_intel_sst_acpi,modprobe snd_intel_sst_acpi,"
 			       "alsactl restore,mixer-open"));
+
+	/* SST: maskindrivrutinen ur, ljudprocessorn unbind och bind, maskindrivrutinen in. */
+	memset(&F, 0, sizeof(F));
+	pk_audio_init(&a, &fake_ops, NULL, NULL);
+	snprintf(a.module, sizeof(a.module), "snd_soc_sst_bytcr_rt5640");
+	snprintf(a.dsp_dev, sizeof(a.dsp_dev), "80860F28:00");
+	snprintf(a.dsp_drv, sizeof(a.dsp_drv), "/sys/bus/platform/drivers/intel_sst_acpi");
+	F.next_pid = 100;
+	F.ready = true;
+	CHECK_EQ(pk_audio_restart(&a, 1000 * MS), 0);
+	pk_audio_tick(&a, 1100 * MS);
+	CHECK_EQ(a.step, PK_AUDIO_RMMOD);
+	CHECK(pk_audio_child(&a, 100, 0, 1200 * MS));
+	CHECK_EQ(a.step, PK_AUDIO_UNBIND);
+	CHECK(pk_audio_child(&a, 101, 0, 1300 * MS));
+	CHECK_EQ(a.step, PK_AUDIO_BIND);
+	CHECK(pk_audio_child(&a, 102, 0, 1400 * MS));
+	CHECK(pk_audio_child(&a, 103, 0, 1500 * MS));
+	CHECK(pk_audio_child(&a, 104, 0, 1600 * MS));
+	CHECK(!pk_audio_busy(&a));
+	CHECK_EQ(a.failed, 0);
+	CHECK(!strcmp(F.calls, "mixer-close,release,modprobe -r snd_soc_sst_bytcr_rt5640,"
+			       "write /sys/bus/platform/drivers/intel_sst_acpi/unbind 80860F28:00,"
+			       "write /sys/bus/platform/drivers/intel_sst_acpi/bind 80860F28:00,"
+			       "modprobe snd_soc_sst_bytcr_rt5640,alsactl restore,mixer-open"));
+	/* Unbind går fel och bind hänger: räknas, nästa steg ändå. Utan maskindrivrutin: bara unbind/bind. */
+	memset(&F, 0, sizeof(F));
+	a.module[0] = 0;
+	F.next_pid = 200;
+	F.ready = true;
+	CHECK_EQ(pk_audio_restart(&a, 10000 * MS), 0);
+	pk_audio_tick(&a, 10100 * MS);
+	CHECK_EQ(a.step, PK_AUDIO_UNBIND);
+	CHECK(pk_audio_child(&a, 200, 1 << 8, 10200 * MS));
+	CHECK_EQ(a.step, PK_AUDIO_BIND);
+	pk_audio_tick(&a, 10200 * MS + PK_AUDIO_EXEC_MS * MS);
+	CHECK_EQ(a.step, PK_AUDIO_RESTORE);
+	CHECK(pk_audio_child(&a, a.child, 0, 30000 * MS));
+	CHECK(!pk_audio_busy(&a));
+	CHECK_EQ(a.failed, 2);
+	CHECK(!strcmp(F.calls, "mixer-close,release,write /sys/bus/platform/drivers/intel_sst_acpi/unbind 80860F28:00,"
+			       "write /sys/bus/platform/drivers/intel_sst_acpi/bind 80860F28:00,alsactl restore,mixer-open"));
 
 	char cmd[64];
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
@@ -1790,6 +1862,35 @@ static void test_audio_spawn(void)
 	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 127);
 }
 
+/* Riktig skrivning i ett barn: texten i filen, status 1 om den inte går att öppna. */
+static void test_audio_write(void)
+{
+	char path[] = "write_XXXXXX";
+	int fd = mkstemp(path);
+	CHECK(fd >= 0);
+	close(fd);
+	int st;
+	pid_t pid = pk_audio_write(path, "80860F28:00", NULL);
+	CHECK(pid > 0);
+	CHECK_EQ(waitpid(pid, &st, 0), pid);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	char buf[32] = "";
+	FILE *f = fopen(path, "r");
+	CHECK(f && fgets(buf, sizeof(buf), f));
+	if (f)
+		fclose(f);
+	CHECK(!strcmp(buf, "80860F28:00"));
+	remove(path);
+	int saved = dup(STDERR_FILENO), null = open("/dev/null", O_WRONLY);
+	dup2(null, STDERR_FILENO);
+	pid = pk_audio_write("finns_inte/unbind", "x", NULL);
+	CHECK_EQ(waitpid(pid, &st, 0), pid);
+	dup2(saved, STDERR_FILENO);
+	close(saved);
+	close(null);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1);
+}
+
 int main(void)
 {
 	test_metakey();
@@ -1811,6 +1912,7 @@ int main(void)
 	test_audio_holders();
 	test_audio_module();
 	test_audio_spawn();
+	test_audio_write();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;

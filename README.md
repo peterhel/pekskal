@@ -151,15 +151,21 @@ Startar om ljudet …', bara om skärmen är på) och ljudet startas om. Starta 
    med sin processgrupp, och pkspelare; aldrig skalet själv, andra loggas) får SIGTERM efter
    0,5 s och SIGKILL efter ytterligare 1 s. `/proc` skannas en gång per steg, däremellan följs
    bara de kända pid:arna;
-3. `modprobe -r MODUL`, `modprobe MODUL`. MODUL är ljudprocessorns drivrutin: `--audio-module
-   NAMN`, annars härledd ur sysfs (kortets enhet `/sys/class/sound/cardN/device` är
-   maskindrivrutinens, och dess förälder är ljudprocessorn: förälderns `driver/module`, t.ex.
-   `snd_sof_acpi_intel_byt` eller det äldre SST-lagrets `snd_intel_sst_acpi`), annars
-   `snd_sof_acpi_intel_byt`. Vilken det blev loggas vid start;
+3. drivrutinen startas om, efter vad kortet har i sysfs (kortets enhet
+   `/sys/class/sound/cardN/device` är maskindrivrutinens, och dess förälder är ljudprocessorn):
+   - SST (förälderns `driver/module` är `snd_intel_sst*`, som inte går att ladda ur):
+     `modprobe -r` maskindrivrutinen (kortets enhets egen modul, t.ex.
+     `snd_soc_sst_bytcr_rt5640`), ljudprocessorns enhet (`80860F28:00`) skrivs till `unbind` och
+     sedan `bind` i förälderns `driver` (t.ex. `/sys/bus/platform/drivers/intel_sst_acpi`), och
+     `modprobe` maskindrivrutinen;
+   - annars `modprobe -r MODUL`, `modprobe MODUL`: `--audio-module NAMN` (vinner alltid),
+     annars förälderns modul (t.ex. `snd_sof_acpi_intel_byt`), annars `snd_sof_acpi_intel_byt`.
+
+   Vilket det blev loggas vid start;
 4. skalet väntar på kortet (högst 10 s), kör `alsactl restore` och öppnar mixern, volymknapparna
    och hörlursuttaget igen.
 
-Allt går i loopen: modprobe och alsactl är barnprocesser (fork + exec, ingen shell) vars slut kommer
+Allt går i loopen: modprobe, alsactl och skrivningarna till sysfs är barnprocesser (fork, ingen shell) vars slut kommer
 via SIGCHLD; ett barn som inte svarat på 15 s lämnas och nästa steg tas ändå. Går ett steg fel
 loggas det och resten körs, så mixern öppnas alltid igen; går den ändå inte att öppna försöker
 skalet igen var 30 s och när en pcm öppnas. Menyn stängs när det är klart; under tiden går

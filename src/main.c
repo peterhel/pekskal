@@ -415,17 +415,26 @@ static void open_volume(struct shell *s, bool verbose)
 
 /* ---- Ljudvakten: omstartens steg mot skalets mixer, appar och barn ---- */
 
-/* Vakten på mixerns kort, och modulen som laddas om: --audio-module, annars kortets i sysfs. */
+/* Vakten på mixerns kort, och hur ljudet startas om: --audio-module (modprobe), annars efter kortets
+ * drivrutin i sysfs: SST unbind/bind, SOF modprobe. */
 static void set_audio_card(struct shell *s)
 {
 	char dir[48], mod[PK_AUDIO_MODULE_MAX];
+	struct pk_audio *a = &s->audio;
 	snprintf(dir, sizeof(dir), "/proc/asound/card%d", s->vol.mx.card);
-	pk_audio_set_card(&s->audio, dir, pk_now_us());
+	pk_audio_set_card(a, dir, pk_now_us());
+	a->dsp_dev[0] = a->dsp_drv[0] = 0;
 	const char *how = "--audio-module";
+	snprintf(dir, sizeof(dir), "/sys/class/sound/card%d", s->vol.mx.card);
 	if (s->audio_module) {
 		snprintf(mod, sizeof(mod), "%s", s->audio_module);
+	} else if (!pk_audio_find_sst(dir, a->dsp_dev, sizeof(a->dsp_dev), a->dsp_drv, sizeof(a->dsp_drv), mod,
+				      sizeof(mod))) {
+		snprintf(a->module, sizeof(a->module), "%s", mod);
+		fprintf(stderr, "pekskal: ljudvakten på kort %d, SST: unbind/bind av %s i %s, maskindrivrutin %s\n",
+			s->vol.mx.card, a->dsp_dev, a->dsp_drv, mod[0] ? mod : "(syns inte, laddas inte om)");
+		return;
 	} else {
-		snprintf(dir, sizeof(dir), "/sys/class/sound/card%d", s->vol.mx.card);
 		how = "kortets drivrutin";
 		if (pk_audio_find_module(dir, mod, sizeof(mod))) {
 			snprintf(mod, sizeof(mod), "%s", PK_AUDIO_MODULE);
@@ -505,6 +514,12 @@ static pid_t audio_spawn(void *data, char *const argv[])
 	return pk_audio_spawn(argv, stderr);
 }
 
+static pid_t audio_write(void *data, const char *path, const char *text)
+{
+	(void)data;
+	return pk_audio_write(path, text, stderr);
+}
+
 static bool audio_card_ready(void *data)
 {
 	struct shell *s = data;
@@ -526,6 +541,7 @@ static const struct pk_audio_ops audio_ops = {
 	.signal = audio_signal,
 	.alive = audio_alive,
 	.spawn = audio_spawn,
+	.write = audio_write,
 	.card_ready = audio_card_ready,
 	.hung = audio_hung,
 };
