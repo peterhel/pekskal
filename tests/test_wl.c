@@ -2030,15 +2030,17 @@ static void test_launch(void)
 	RUN_UNTIL(!S.app.e[0].pid, 2000);
 	CHECK_EQ(S.app.e[0].pid, 0);
 	CHECK(!S.app.e[0].launching);
+	tap_at(area.x + 10, S.ui.home.line.y + 5); /* Hem (laddaren visar felet) */
 
-	/* En app som aldrig visar något: startar inte längre efter launch_ms (här kort). */
+	/* En app som aldrig visar något: efter launch_ms (här kort) bara en rad; den startar
+	 * fortfarande och laddaren står kvar. */
 	S.app.launch_ms = 100;
 	pk_app_set_command(&S.app, "exec sleep 5", "phablet");
 	tap_at(t.x + t.w / 2, t.y + t.h / 2);
 	pid = S.app.e[0].pid;
 	CHECK(pid > 0 && S.app.e[0].launching);
-	RUN_UNTIL(!S.app.e[0].launching, 1000);
-	CHECK(!S.app.e[0].launching);
+	RUN_UNTIL(false, 300);
+	CHECK(S.app.e[0].launching && S.app.loading == 0);
 	if (pid > 0)
 		kill(pid, SIGTERM);
 	RUN_UNTIL(!S.app.e[0].pid, 1000);
@@ -2635,6 +2637,22 @@ static void check_shown(int i, const char *name, bool land, uint32_t color, cons
 }
 
 /* Hemmet visas: ingen app, inget tangentbord, stående appyta (dold). */
+/* Laddaren för app i visas i dess läge, i stället för appen som visades; tangentbordet syns inte. */
+static void check_loading(int i, const char *name, bool land)
+{
+	const struct pk_surface *ld = &S.comp.surf[PK_SURF_LOAD];
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_EQ(S.app.loading, i);
+	CHECK(S.app.e[i].launching);
+	CHECK(S.ui.home.app_shown && !strcmp(S.ui.home.app_name, name));
+	CHECK(ld->visible && ld->rot == land);
+	CHECK(!S.comp.surf[PK_SURF_APP].visible && !S.comp.surf[PK_SURF_KBD].visible);
+	if (land)
+		CHECK(ld->rect.x == 0 && ld->rect.y == 0 && ld->rect.w == SCREEN_W && ld->rect.h == SCREEN_H);
+	else
+		CHECK(ld->rect.y == pk_ui_app_area(&S.ui).y && ld->rect.y + ld->rect.h == SCREEN_H);
+}
+
 static void check_home(void)
 {
 	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
@@ -2646,8 +2664,9 @@ static void check_home(void)
 
 /*
  * Byte mellan stående och liggande appar åt alla håll, både till en app som kör och till en som
- * startas medan en annan visas (pkctl show): den visade står kvar, hel, tills den nya mappar, och
- * sedan gäller den nya helt. En start som någon valt bort (en annan app) tar inte platsen.
+ * startas medan en annan visas (pkctl show): den nyas laddare tar platsen direkt, i den nyas läge,
+ * tills den mappar, och sedan gäller den nya helt. En start som någon valt bort (en annan app) tar
+ * inte platsen.
  */
 static void test_apps_switch(void)
 {
@@ -2681,18 +2700,14 @@ static void test_apps_switch(void)
 	/* Hem → stående (startas). */
 	tap_tile(0);
 	AWAIT(0);
-	/* Stående → liggande som startas: Stå står kvar tills Ligg mappar. */
+	/* Stående → liggande som startas: Liggs laddare, liggande, tills Ligg mappar. */
 	show_app(1);
-	CHECK(S.app.e[1].launching);
-	CHECK_EQ(S.app.cur, 0);
-	CHECK(!S.comp.surf[PK_SURF_APP].rot && S.comp.surf[PK_SURF_KBD].visible);
-	CHECK(!strcmp(S.ui.home.app_name, names[0]));
+	check_loading(1, names[1], true);
 	AWAIT(1);
+	CHECK(!S.comp.surf[PK_SURF_LOAD].visible && S.app.loading < 0);
 	/* Liggande → liggande som startas. */
 	show_app(2);
-	CHECK_EQ(S.app.cur, 1);
-	CHECK(S.comp.surf[PK_SURF_APP].rot && !S.comp.surf[PK_SURF_KBD].visible);
-	CHECK(!strcmp(S.ui.home.app_name, names[1]));
+	check_loading(2, names[2], true);
 	AWAIT(2);
 	/* Mellan appar som kör: liggande → stående → liggande → liggande. */
 	show_app(0);
@@ -2721,14 +2736,12 @@ static void test_apps_switch(void)
 	show_app(1);
 	SHOWN(1);
 	show_app(0);
-	CHECK(S.app.e[0].launching);
-	CHECK_EQ(S.app.cur, 1);
-	CHECK(S.comp.surf[PK_SURF_APP].rot && !S.comp.surf[PK_SURF_KBD].visible);
-	CHECK(!strcmp(S.ui.home.app_name, names[1]));
+	check_loading(0, names[0], false);
 	AWAIT(0);
+	CHECK(!S.comp.surf[PK_SURF_LOAD].visible);
 
-	/* Startad men bortvald: Ligg2 startas från Stå, Ligg väljs innan Ligg2 mappar; Ligg står
-	 * kvar när Ligg2 mappar. */
+	/* Startad men bortvald: Ligg2 startas från Stå, Ligg väljs innan Ligg2 mappar (laddaren
+	 * göms); Ligg står kvar när Ligg2 mappar. */
 	pk_app_close(&S.app, 2);
 	RUN_UNTIL(!S.app.e[2].pid && !S.app.e[2].client, 2000);
 	CHECK(!S.app.e[2].pid && !S.app.e[2].client);
@@ -2736,6 +2749,7 @@ static void test_apps_switch(void)
 	show_app(2);
 	CHECK(S.app.e[2].launching);
 	show_app(1);
+	CHECK(!S.comp.surf[PK_SURF_LOAD].visible && S.app.loading < 0);
 	RUN_UNTIL(S.app.e[2].client && pk_wl_client_mapped(S.wl, S.app.e[2].client), 3000);
 	CHECK(S.app.e[2].client && pk_wl_client_mapped(S.wl, S.app.e[2].client));
 	pump(NULL, NULL);
@@ -3138,6 +3152,164 @@ static void test_apps_recent(void)
 	}
 }
 
+/* Laddarens ljusa punkt (den första) på skärmen. */
+static uint32_t loader_dot_px(void)
+{
+	const struct pk_surface *ld = &S.comp.surf[PK_SURF_LOAD];
+	struct pk_rect d = S.app.load.dot[S.app.load.phase];
+	int x = d.x + d.w / 2, y = d.y + d.h / 2;
+	if (ld->rot)
+		return screen_px(ld->rect.x + ld->rect.w - 1 - y, ld->rect.y + x);
+	return screen_px(ld->rect.x + x, ld->rect.y + y);
+}
+
+/*
+ * Laddaren: syns i samma bild som trycket, i appens läge (liggande vriden), och ersätts när appen
+ * mappar. Ett nytt tryck under starten startar inget. Hem döljer den, × avbryter starten och dödar
+ * processen, en process som dör ger 'Kunde inte starta' och sedan Hem. Ringen går runt via
+ * pk_app_deadline/pk_app_tick.
+ */
+static void test_loader(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], rep[2][128], conf[2048];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	for (int i = 0; i < 2; i++)
+		snprintf(rep[i], sizeof(rep[i]), "%s/loader%d.txt", rundir, i);
+	snprintf(conf, sizeof(conf),
+		 "Stå|exec %s/launch_client -c ff0000 %s\n"
+		 "Ligg|exec %s/launch_client -m -c 00ff00 %s|landscape\n"
+		 "Död|exit 3\n"
+		 "Sover|exec sleep 30\n"
+		 "Ligger|exec sleep 30|landscape\n",
+		 cwd, rep[0], cwd, rep[1]);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 5);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	pump(NULL, NULL);
+	pump(NULL, NULL);
+	S.app.term_ms = 200;
+	S.app.fail_ms = 300;
+	const struct pk_surface *ld = &S.comp.surf[PK_SURF_LOAD];
+	struct pk_rect area = pk_ui_app_area(&S.ui), x = S.ui.home.close;
+	const uint32_t dot_on = 0xf4f4f0;
+
+	/* Stående: laddaren i samma flip som trycket. */
+	int flips = S.flips;
+	tap_tile(0);
+	pid_t pid = S.app.e[0].pid;
+	CHECK(pid > 0);
+	check_loading(0, "Stå", false);
+	pk_loop_once(&S.loop, 0);
+	CHECK_EQ(S.flips, flips + 1);
+	CHECK_EQ(loader_dot_px(), dot_on);
+	CHECK(screen_px(10, SCREEN_H - 1) == 0x203048); /* laddaren går ned till skärmens kant */
+	/* Nya tryck (på laddaren där rutan låg, och via pkctl show) startar inget. */
+	tap_at(S.ui.home.tile[0].r.x + 5, S.ui.home.tile[0].r.y + 5);
+	show_app(0);
+	CHECK_EQ(S.app.e[0].pid, pid);
+	check_loading(0, "Stå", false);
+	/* Appen mappar: laddaren bort (bufferten släppt), appen i dess ställe. */
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(!ld->visible && !ld->fb.px && S.app.loading < 0);
+	CHECK(S.comp.surf[PK_SURF_APP].visible && S.comp.surf[PK_SURF_KBD].visible);
+	RUN_UNTIL(screen_px(area.x + 20, area.y + 20) == 0xff0000, 1000);
+	CHECK_EQ(screen_px(area.x + 20, area.y + 20), 0xff0000);
+	CHECK_EQ(S.app.e[0].pid, pid);
+
+	/* Liggande, från en stående app: laddaren liggande över hela skärmen, vriden; Windows-
+	 * knappen visar raden som för en app. */
+	show_app(1);
+	check_loading(1, "Ligg", true);
+	pk_loop_once(&S.loop, 0);
+	CHECK_EQ(loader_dot_px(), dot_on);
+	{
+		/* Ytans överkant ligger längs skärmens högra kant: där är det bara bakgrund. */
+		int bad = 0;
+		for (int y = 0; y < SCREEN_H; y += 7)
+			bad += screen_px(SCREEN_W - 3, y) != 0x203048;
+		CHECK_EQ(bad, 0);
+	}
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	CHECK(pk_bar_visible(&S.app.bar));
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(!ld->visible && S.comp.surf[PK_SURF_APP].rot);
+	pk_bar_hide(&S.app.bar);
+
+	/* En app som aldrig visar något: laddaren står kvar, ringen går runt. Hem döljer den,
+	 * rutan visar den igen utan ny process. */
+	tap_home();
+	check_home();
+	tap_tile(3);
+	pid = S.app.e[3].pid;
+	CHECK(pid > 0);
+	check_loading(3, "Sover", false);
+	uint64_t d = pk_app_deadline(&S.app);
+	CHECK(d > 0);
+	pk_app_tick(&S.app, d);
+	CHECK_EQ(S.app.load.phase, 1);
+	pump(NULL, NULL);
+	CHECK_EQ(loader_dot_px(), dot_on);
+	tap_at(area.x + 10, S.ui.home.line.y + 5); /* Hem */
+	check_home();
+	CHECK(!ld->visible && S.app.e[3].launching);
+	CHECK_EQ(pk_app_deadline(&S.app), 0);
+	tap_tile(3);
+	check_loading(3, "Sover", false);
+	CHECK_EQ(S.app.e[3].pid, pid);
+	/* Windows-knappen på en stående laddare: Hem. */
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_HOME);
+	check_home();
+	tap_tile(3);
+	/* × avbryter starten: Hem direkt och SIGTERM, inget fel att visa. */
+	tap_at(x.x + x.w / 2, x.y + x.h / 2);
+	check_home();
+	CHECK(S.app.e[3].closing);
+	RUN_UNTIL(!S.app.e[3].pid, 2000);
+	CHECK_EQ(S.app.e[3].pid, 0);
+	CHECK(waitpid(pid, NULL, WNOHANG) == -1 && errno == ECHILD);
+	CHECK(!ld->visible && S.app.loading < 0);
+
+	/* Liggande laddare: × i Windows-knappens rad. */
+	tap_tile(4);
+	pid = S.app.e[4].pid;
+	check_loading(4, "Ligger", true);
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	tap_bar(S.app.bar.close);
+	check_home();
+	RUN_UNTIL(!S.app.e[4].pid, 2000);
+	CHECK_EQ(S.app.e[4].pid, 0);
+
+	/* Processen dör innan den visat något: 'Kunde inte starta', sedan Hem efter fail_ms. */
+	tap_tile(2);
+	check_loading(2, "Död", false);
+	RUN_UNTIL(S.app.load.failed, 2000);
+	CHECK(S.app.load.failed && ld->visible && S.app.loading == 2);
+	CHECK(!S.app.e[2].launching && !S.app.e[2].pid);
+	CHECK_EQ(pk_app_deadline(&S.app), 0); /* ringen står still */
+	RUN_UNTIL(S.app.loading < 0, 1000);
+	check_home();
+	CHECK(!ld->visible);
+
+	for (int i = 0; i < 2; i++)
+		pk_app_close(&S.app, i);
+	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[1].pid, 3000);
+	for (int i = 0; i < 5; i++) {
+		CHECK_EQ(S.app.e[i].pid, 0);
+		if (S.app.e[i].pid > 0)
+			kill(-S.app.e[i].pid, SIGKILL);
+	}
+	while (waitpid(-1, NULL, WNOHANG) > 0)
+		;
+	app_rig_close();
+	for (int i = 0; i < 2; i++)
+		unlink(rep[i]);
+}
+
 int main(void)
 {
 	snprintf(rundir, sizeof(rundir), "/tmp/pekskal-test-XXXXXX");
@@ -3182,6 +3354,7 @@ int main(void)
 	test_apps_landscape();
 	test_apps_audio();
 	test_apps_switch();
+	test_loader();
 	test_unknown_full();
 	test_app_remap();
 	test_orphan_process();

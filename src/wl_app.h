@@ -5,8 +5,14 @@
  * - listan kan bytas medan skalet kör (pk_app_update_apps): en app som kör behåller sin ruta, och
  *   finns den inte längre i listan blir den okänd (startas inte igen) och rutan försvinner när den
  *   gått; övriga rutor läggs ut i listans ordning;
- * - tryck på en ruta: kör appen visas den, annars startas den (rutan markerad tills den visar
- *   något, högst launch_ms) och visas när den mappar;
+ * - tryck på en ruta: kör appen visas den, annars startas den och laddaren (ui_load.h) visas
+ *   direkt i appens läge, i samma bild som trycket, tills appen mappar och visas i dess ställe.
+ *   Textraden (stående) är då '< Hem  namn  ×' och Windows-knappen (liggande) visar raden, som för
+ *   en app: Hem döljer laddaren (appen startar vidare och visas inte av sig själv), × avbryter
+ *   starten med SIGTERM och SIGKILL. Ett nytt tryck på rutan under starten visar laddaren igen och
+ *   startar inget. Laddaren står kvar så länge appen lever (efter launch_ms bara en rad på
+ *   stderr); är processen och klienten borta innan appen visat något står 'Kunde inte starta
+ *   namn' i fail_ms, sedan Hem;
  * - avkartar den visade appen sitt fönster står den kvar (svart) i remap_ms: mappar den igen
  *   inom dess (ScummVM gör om sitt fönster) visas den vidare, annars Hem. Går klienten: Hem direkt;
  * - en app åt gången visas, i pk_ui_app_area mellan textraden och tangentbordet; textraden är
@@ -41,6 +47,7 @@
 #include "recent.h"
 #include "timelog.h"
 #include "ui_bar.h"
+#include "ui_load.h"
 #include "ui_shell.h"
 #include "wl_launch.h"
 #include "wl_server.h"
@@ -49,6 +56,7 @@
 #define PK_APP_CLOSE_MS 3000
 #define PK_APP_TERM_MS 2000
 #define PK_APP_REMAP_MS 1000
+#define PK_APP_FAIL_MS 3000
 #define PK_APP_MAX PK_HOME_TILES_MAX
 #define PK_APP_UNKNOWN_NAME "okänd"
 #define PK_APP_AUDIO_SOCK "/run/pkspelare.sock" /* pkspelare.socket (apps/musik) */
@@ -69,7 +77,7 @@ struct pk_app_entry {
 	bool mouse;               /* '|mus' i applistan */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */
-	bool launching;           /* startad men har inte visat något än */
+	bool launching;           /* startad, lever och har inte visat något än */
 	int closing;              /* 0 = nej, 1 = close skickad, 2 = SIGTERM skickad */
 	struct wl_event_source *launch_timer, *close_timer;
 };
@@ -81,18 +89,21 @@ struct pk_app {
 	struct pk_app_entry e[PK_APP_MAX]; /* index = rutans index */
 	int cur;       /* visad app, -1 = hemmet */
 	int pending;   /* startad app som visas när den mappar, -1 = ingen */
+	int loading;   /* appen vars laddare visas, -1 = ingen */
 	bool key_sent; /* tangenten i det pågående trycket gick till klienten */
 	bool can_launch;
 	struct pk_app_entry *adding; /* under launch: klienten som ansluter är den här appens */
 	struct pk_launch_user user;
 	const char *user_name; /* från pk_app_set_apps; ska leva lika länge som appen */
-	int launch_ms, close_ms, term_ms, remap_ms; /* PK_APP_*_MS; tester kortar dem */
+	int launch_ms, close_ms, term_ms, remap_ms, fail_ms; /* PK_APP_*_MS; tester kortar dem */
 	struct wl_event_source *remap_timer; /* den visade har avkartats: Hem när den löper ut */
 	const char *audio_sock; /* PK_APP_AUDIO_SOCK; NULL = skicka inget */
 	/* Ett dött barn som inte är någon app (pk_app_reap), NULL = inget */
 	void (*reap_cb)(void *data, pid_t pid, int status);
 	void *reap_data;
 	struct pk_bar bar;      /* raden över en liggande app */
+	struct pk_load load;    /* laddaren medan en app startar */
+	struct wl_event_source *fail_timer; /* 'Kunde inte starta' visas: Hem när den löper ut */
 	struct pk_recent recent;
 	const char *recent_path; /* NULL = sparas inte */
 	int recent_ms;           /* PK_RECENT_SAVE_MS; tester kortar den */
@@ -130,14 +141,15 @@ void pk_app_reap(struct pk_app *a);
 void pk_app_release_audio(const char *path);
 /* Visa app i (en ansluten klient), eller hemmet (-1). */
 void pk_app_show(struct pk_app *a, int i);
-/* Stäng app i: hemmet visas, close till klienten, sedan SIGTERM och SIGKILL om den dröjer. */
+/* Stäng app i: hemmet visas, close till klienten, sedan SIGTERM och SIGKILL om den dröjer. En app som
+ * startar får SIGTERM direkt. */
 void pk_app_close(struct pk_app *a, int i);
 /* En pekhändelse från skärmen: raden över en liggande app, klienten, annars gränssnittet. */
 void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev);
-/* Windows-knappen trycktes ned: visa raden (liggande app), gå Hem (raden syns redan, eller en
- * stående app) eller inget (hemmet). Vad som hände. */
+/* Windows-knappen trycktes ned: visa raden (liggande app eller laddare), gå Hem (raden syns redan,
+ * eller en stående app eller laddare) eller inget (hemmet). Vad som hände. */
 enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us);
-/* Klockan har gått: göm raden om dess tid är ute. */
+/* Klockan har gått: göm raden om dess tid är ute, och nästa steg i laddarens ring. */
 void pk_app_tick(struct pk_app *a, uint64_t now_us);
 /* När pk_app_tick ska köras härnäst, 0 = aldrig. */
 uint64_t pk_app_deadline(const struct pk_app *a);
