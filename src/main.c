@@ -671,10 +671,10 @@ static void wake_thaw(void *data, int app)
 }
 
 /* xdg_activation_v1: en app vill visas (wake.h). */
-static bool on_activate(void *data, struct wl_client *c, bool trusted)
+static bool on_activate(void *data, struct wl_client *c, bool trusted, bool launch)
 {
 	struct shell *s = data;
-	return pk_wake_activate(&s->wake, c, trusted, pk_now_us());
+	return pk_wake_activate(&s->wake, c, trusted, launch, pk_now_us());
 }
 
 static const struct pk_sleep_ops sleep_ops = {

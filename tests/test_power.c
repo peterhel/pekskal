@@ -836,7 +836,7 @@ static void test_cgroup(void)
 	CHECK_EQ(pk_launch_user(&u, "nobody"), 0);
 	int sv[2];
 	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
-	pid_t pid = pk_launch("exit 0", &u, sv[1], out);
+	pid_t pid = pk_launch("exit 0", &u, sv[1], out, NULL);
 	CHECK(pid > 0);
 	int st = -1;
 	waitpid(pid, &st, 0);

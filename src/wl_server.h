@@ -50,13 +50,15 @@ typedef void (*pk_wl_title_cb)(void *data, struct wl_client *c, const char *titl
 /*
  * xdg_activation_v1: klienten c vill visa en av sina ytor (xdg_activation_v1.activate). trusted:
  * med en token som servern delat ut till den klient som då var visad, medan skärmen var på, för
- * högst PK_WL_TOKEN_MS sedan och inte använd förut; annars (ingen sådan token, eller en som en
- * dold klient bett om) false. Skalet bestämmer; true = klienten visas (eller visades redan), och
+ * högst PK_WL_TOKEN_MS sedan och inte använd förut, eller c:s egen startnyckel
+ * (pk_wl_launch_token); annars (ingen sådan token, eller en som en dold klient bett om) false.
+ * launch: tokenen var c:s startnyckel (då är trusted också sann). Skalet bestämmer; true = klienten visas (eller visades redan), och
  * är ytan en toplevel blir den klientens aktiva.
  */
 #define PK_WL_TOKEN_MS 10000
+#define PK_WL_LAUNCH_TOKEN_MS 60000
 #define PK_WL_TOKEN_LEN 32
-typedef bool (*pk_wl_activate_cb)(void *data, struct wl_client *c, bool trusted);
+typedef bool (*pk_wl_activate_cb)(void *data, struct wl_client *c, bool trusted, bool launch);
 /*
  * zwp_text_input_v3: klienten c har skapat ett textfält (NEW, purpose 0), eller ett textfält i den
  * visade klienten har fått fokus (ON, enable + commit; purpose = content_type, 0 = normal) eller
@@ -104,6 +106,12 @@ void pk_wl_set_client_cb(struct pk_wl *wl, pk_wl_client_cb cb, void *data);
 void pk_wl_set_title_cb(struct pk_wl *wl, pk_wl_title_cb cb, void *data);
 void pk_wl_set_activate_cb(struct pk_wl *wl, pk_wl_activate_cb cb, void *data);
 void pk_wl_set_text_cb(struct pk_wl *wl, pk_wl_text_cb cb, void *data);
+/*
+ * Startnyckel för en app som skalet startar (XDG_ACTIVATION_TOKEN i dess miljö): en betrodd token
+ * som bara klienten c får använda, en gång, inom PK_WL_LAUNCH_TOKEN_MS (en app startar långsamt på
+ * plattan). Den försvinner med klienten. -1 om c inte är en klient hos servern.
+ */
+int pk_wl_launch_token(struct pk_wl *wl, struct wl_client *c, char out[PK_WL_TOKEN_LEN + 1]);
 /* Är någon klient ansluten (med eller utan fönster)? */
 bool pk_wl_has_client(const struct pk_wl *wl);
 /* Visa klienten c i appytan (NULL = ingen): den gamla får leave och en configure utan

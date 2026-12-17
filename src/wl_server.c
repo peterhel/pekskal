@@ -134,6 +134,8 @@ struct pk_wl {
 		char s[PK_WL_TOKEN_LEN + 1]; /* "" = ledig */
 		bool trusted;
 		uint64_t t_us;
+		int ms;          /* giltig så länge */
+		struct cl *only; /* startnyckel: bara den här klienten får använda den; NULL = alla */
 	} tokens[8];
 	int next_token;
 	struct pk_dmabuf_ctx *dmabuf; /* NULL = ingen zwp_linux_dmabuf_v1 */
@@ -1232,14 +1234,9 @@ static void bind_decoman(struct wl_client *c, void *data, uint32_t version, uint
  * spelar ingen roll. En dold app (t.ex. en telefon i bakgrunden) får också en token, men den är
  * inte betrodd.
  */
-static void token_commit(struct wl_client *c, struct wl_resource *r)
+/* En ny token i listan (den äldsta skrivs över), med texten ifylld. */
+static struct token *new_token(struct pk_wl *wl)
 {
-	struct pk_wl *wl = wl_resource_get_user_data(r);
-	if (!wl) {
-		wl_resource_post_error(r, XDG_ACTIVATION_TOKEN_V1_ERROR_ALREADY_USED, "redan committad");
-		return;
-	}
-	wl_resource_set_user_data(r, NULL);
 	struct token *t = &wl->tokens[wl->next_token];
 	wl->next_token = (wl->next_token + 1) % (int)(sizeof(wl->tokens) / sizeof(wl->tokens[0]));
 	unsigned char rnd[PK_WL_TOKEN_LEN / 2];
@@ -1251,10 +1248,43 @@ static void token_commit(struct wl_client *c, struct wl_resource *r)
 	}
 	for (size_t i = 0; i < sizeof(rnd); i++)
 		snprintf(t->s + 2 * i, 3, "%02x", rnd[i]);
+	t->t_us = pk_now_us();
+	t->ms = PK_WL_TOKEN_MS;
+	t->only = NULL;
+	return t;
+}
+
+/*
+ * En token är betrodd om klienten som bad om den var den visade och skärmen var på: användaren
+ * håller på med den appen, som lämnar över till en annan. Serienummer, yta och app_id i begäran
+ * spelar ingen roll. En dold app (t.ex. en telefon i bakgrunden) får också en token, men den är
+ * inte betrodd.
+ */
+static void token_commit(struct wl_client *c, struct wl_resource *r)
+{
+	struct pk_wl *wl = wl_resource_get_user_data(r);
+	if (!wl) {
+		wl_resource_post_error(r, XDG_ACTIVATION_TOKEN_V1_ERROR_ALREADY_USED, "redan committad");
+		return;
+	}
+	wl_resource_set_user_data(r, NULL);
+	struct token *t = new_token(wl);
 	struct cl *cl = cl_of(c);
 	t->trusted = cl && cl == wl->shown && !wl->asleep;
-	t->t_us = pk_now_us();
 	xdg_activation_token_v1_send_done(r, t->s);
+}
+
+int pk_wl_launch_token(struct pk_wl *wl, struct wl_client *c, char out[PK_WL_TOKEN_LEN + 1])
+{
+	struct cl *cl = cl_of(c);
+	if (!cl)
+		return -1;
+	struct token *t = new_token(wl);
+	t->trusted = true;
+	t->ms = PK_WL_LAUNCH_TOKEN_MS;
+	t->only = cl;
+	memcpy(out, t->s, PK_WL_TOKEN_LEN + 1);
+	return 0;
 }
 
 static void token_set_serial(struct wl_client *c, struct wl_resource *r, uint32_t serial, struct wl_resource *seat)
@@ -1290,15 +1320,21 @@ static void activation_get_token(struct wl_client *c, struct wl_resource *r, uin
 	wl_resource_set_implementation(t, &token_impl, wl_resource_get_user_data(r), NULL);
 }
 
-/* Tokenen tas ur listan (en gång). true om den fanns, var betrodd och inte för gammal. */
-static bool take_token(struct pk_wl *wl, const char *s)
+/* Tokenen tas ur listan (en gång). true om den fanns, var betrodd och inte för gammal; *launch
+ * om det var cl:s startnyckel. En startnyckel som en annan klient visar upp är inte giltig och
+ * står kvar. */
+static bool take_token(struct pk_wl *wl, const char *s, const struct cl *cl, bool *launch)
 {
+	*launch = false;
 	uint64_t now = pk_now_us();
 	for (size_t i = 0; i < sizeof(wl->tokens) / sizeof(wl->tokens[0]); i++) {
 		struct token *t = &wl->tokens[i];
 		if (t->s[0] && !strcmp(t->s, s)) {
+			if (t->only && t->only != cl)
+				return false;
 			t->s[0] = '\0';
-			return t->trusted && now - t->t_us <= (uint64_t)PK_WL_TOKEN_MS * 1000;
+			*launch = t->only != NULL;
+			return t->trusted && now - t->t_us <= (uint64_t)t->ms * 1000;
 		}
 	}
 	return false;
@@ -1307,14 +1343,13 @@ static bool take_token(struct pk_wl *wl, const char *s)
 static void activation_activate(struct wl_client *c, struct wl_resource *r, const char *token,
 				struct wl_resource *surface)
 {
-	(void)c;
 	struct pk_wl *wl = wl_resource_get_user_data(r);
 	struct surf *s = wl_resource_get_user_data(surface);
-	bool trusted = take_token(wl, token);
+	bool launch, trusted = take_token(wl, token, cl_of(c), &launch);
 	if (!s || !s->cl || s->cl->dying || !wl->activate_cb)
 		return;
 	/* Skalet visar klienten (eller den syns redan): ytan blir dess aktiva toplevel. */
-	if (wl->activate_cb(wl->activate_data, s->cl->client, trusted) && s->top && s->cl->top != s)
+	if (wl->activate_cb(wl->activate_data, s->cl->client, trusted, launch && trusted) && s->top && s->cl->top != s)
 		activate(s->cl, s);
 }
 
@@ -1767,6 +1802,9 @@ static void on_client_destroy(struct wl_listener *l, void *data)
 	struct pk_wl *wl = cl->wl;
 	wl_list_remove(&cl->link);
 	cl->dying = true;
+	for (size_t i = 0; i < sizeof(wl->tokens) / sizeof(wl->tokens[0]); i++)
+		if (wl->tokens[i].only == cl)
+			wl->tokens[i] = (struct token){ .s = "" }; /* startnyckeln gick med klienten */
 	if (cl->mapped && wl->map_cb)
 		wl->map_cb(wl->map_data, cl->client, false);
 	cl->mapped = false;

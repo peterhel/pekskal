@@ -26,7 +26,7 @@ enum pk_wake_result pk_wake(struct pk_wake *w, const char *push, bool high, uint
 	return r;
 }
 
-bool pk_wake_activate(struct pk_wake *w, struct wl_client *c, bool trusted, uint64_t now_us)
+bool pk_wake_activate(struct pk_wake *w, struct wl_client *c, bool trusted, bool launch, uint64_t now_us)
 {
 	struct pk_app *a = w->app;
 	int i = -1;
@@ -40,6 +40,17 @@ bool pk_wake_activate(struct pk_wake *w, struct wl_client *c, bool trusted, uint
 	struct pk_app_entry *e = &a->e[i];
 	if (a->cur == i)
 		return true;
+	/* Startnyckeln (GTK visar sitt första fönster med den): appen visas när den mappar om den
+	 * fortfarande är vald; valdes den bort under starten (Hem, en annan app) eller startades den i
+	 * bakgrunden visas den inte, utom med '|väck'. */
+	if (launch && a->pending == i) {
+		fprintf(stderr, "pekskal: %s aktiverar sig med sin startnyckel, visas när fönstret kommer\n", e->name);
+		return true;
+	}
+	if (launch && !e->wake) {
+		fprintf(stderr, "pekskal: %s aktiverar sig med sin startnyckel men är inte vald: visas inte\n", e->name);
+		return false;
+	}
 	if (!trusted && !e->wake) {
 		fprintf(stderr, "pekskal: %s vill visas utan giltig token och har inte |väck: visas inte\n", e->name);
 		return false;

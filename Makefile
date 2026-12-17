@@ -43,8 +43,8 @@ $(B)/test_ctl: $(CORE_O) $(UI_O) $(WL_O) $(B)/test_ctl.o $(B)/test_wl_client.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(shell pkg-config --libs wayland-client)
 
 # Appen som test_wl startar via app-rutan.
-$(B)/launch_client: tests/launch_client.c $(B)/xdg-shell-protocol.o $(GEN_H) | $(B)
-	$(CC) $(CFLAGS) -I$(B) -o $@ $< $(B)/xdg-shell-protocol.o $(shell pkg-config --libs wayland-client)
+$(B)/launch_client: tests/launch_client.c $(B)/xdg-shell-protocol.o $(B)/xdg-activation-v1-protocol.o $(GEN_H) | $(B)
+	$(CC) $(CFLAGS) -I$(B) -o $@ $< $(B)/xdg-shell-protocol.o $(B)/xdg-activation-v1-protocol.o $(shell pkg-config --libs wayland-client)
 
 $(B)/%-protocol.c: protocol/%.xml | $(B)
 	$(WAYLAND_SCANNER) private-code $< $@

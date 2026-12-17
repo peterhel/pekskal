@@ -25,7 +25,8 @@ struct pk_launch_user {
  */
 int pk_launch_user(struct pk_launch_user *u, const char *name);
 /* Starta cmd med fd (ena änden av en socketpair) som WAYLAND_SOCKET, i cgroup-katalogen cgroup
- * (NULL = skalets). pid, eller -1 vid fel. */
-pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd, const char *cgroup);
+ * (NULL = skalets). token: XDG_ACTIVATION_TOKEN och DESKTOP_STARTUP_ID i appens miljö
+ * (pk_wl_launch_token), så att den får visa sitt första fönster; NULL = inga. pid, eller -1 vid fel. */
+pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd, const char *cgroup, const char *token);
 
 #endif

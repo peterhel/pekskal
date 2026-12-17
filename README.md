@@ -68,6 +68,12 @@ annan). En dold app som ber om sin egen token får ingen giltig, och visas bara 
 i listan. Är skärmen av tänds den först, som efter ett kort tryck på strömknappen. Varje försök
 står i loggen.
 
+En app som skalet startar får en egen startnyckel i miljön, `XDG_ACTIVATION_TOKEN` och
+`DESKTOP_STARTUP_ID` (GTK 4 och GTK 3 läser var sin), så att den inte står som 'vill visas utan
+giltig token' när den visar sitt första fönster. Nyckeln gäller en gång, bara för den appens
+klient och i 60 s. Med den visas appen när fönstret kommer om den fortfarande är vald; har man gått
+Hem under starten, eller startades den i bakgrunden (`wake`), visas den inte (utom med `|väck`).
+
 Listan läses om medan skalet kör när någon av filerna skrivs, byts ut (rename) eller tas bort
 (inotify på katalogerna, 300 ms efter den senaste ändringen; en katalog som inte fanns vid start
 bevakas inte). Nya appar får rutor och borttagna försvinner. En app som kör står kvar på sin ruta:
@@ -89,7 +95,11 @@ av punkter som går runt (8 bilder/s, bara de två punkter som ändras ritas) oc
 `pekskal` nederst. Stående syns textraden `< Hem  namn  ×` ovanför (Windows-knappen går då Hem
 direkt), liggande tar Windows-knappen fram raden. De fungerar som för en app: Hem döljer laddaren (appen startar vidare men visas inte av sig själv), `×` avbryter starten
 med SIGTERM och sedan SIGKILL. Ett nytt tryck på rutan, eller `pkctl show`, visar laddaren igen
-och startar inget. Laddaren står kvar så länge appen lever och ersätts när den visar sin första
+och startar inget. Appen lever så länge någon process i dess processgrupp lever, inte bara den
+första: avslutas `sh` eller en startare medan det den startat lever kvar och ännu inte anslutit,
+står appen kvar som startande och ett tryck startar ingen andra process. `×` och SIGTERM/SIGKILL
+når hela gruppen, och en klient från gruppen som ansluter via socketen blir appens (ingen egen ruta).
+En process som lämnat gruppen (`setsid`) räknas inte. Laddaren står kvar så länge appen lever och ersätts när den visar sin första
 bild. Dör den innan dess står `Kunde inte starta NAMN` i 3 s, sedan Hem. Bilden finns bara medan
 laddaren syns (4 MB). Dolda appar får inga bilder
 kopierade och frame-callbacks en gång per sekund. En klient som ansluter via socketen blir en
@@ -371,6 +381,8 @@ släpps in. Över SSH:
     sudo ./pkctl vol 40
     sudo ./pkctl back                  # Hem
     sudo ./pkctl show Musik            # visa, eller starta som ett tryck på rutan
+    sudo ./pkctl close Musik           # stäng som × i raden; svar när den är borta:
+                                       # ok stängd Musik (fel … har inte stängt på 8.0 s)
     sudo ./pkctl apps                  # en rad per app: namn, tillstånd, pid, senast=N, kat=Rubrik
     sudo ./pkctl state                 # volym, skalets RSS, visad app
     sudo ./pkctl power short           # som ett kort tryck på strömknappen: ok skärm av|på

@@ -38,6 +38,7 @@ static const struct {
 	{ "key-meta", PK_CTL_META, 0 }, { "restart-audio", PK_CTL_RESTART_AUDIO, 0 },
 	{ "sleep-state", PK_CTL_SLEEP_STATE, 0 }, { "wifi-state", PK_CTL_WIFI_STATE, 0 },
 	{ "wake", PK_CTL_WAKE, 0 }, { "lab", PK_CTL_LAB, 0 }, { "rotate", PK_CTL_ROTATE, 0 },
+	{ "close", PK_CTL_CLOSE, 0 },
 };
 
 static const struct {
@@ -142,7 +143,7 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 		if (!strcmp(buf, cmds[i].name))
 			k = (int)i;
 	if (k < 0) {
-		*err = "okänt kommando (shot, tap, drag, key, key-meta, vol, back, show, apps, state, power, screen, "
+		*err = "okänt kommando (shot, tap, drag, key, key-meta, vol, back, show, close, apps, state, power, screen, "
 		       "restart-shell, restart-audio, sleep-state, wifi-state, lab, rotate, wake)";
 		return -1;
 	}
@@ -155,8 +156,9 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 		}
 		return 0;
 	case PK_CTL_SHOW:
+	case PK_CTL_CLOSE:
 		if (!*rest) {
-			*err = "show NAMN";
+			*err = c->op == PK_CTL_SHOW ? "show NAMN" : "close NAMN";
 			return -1;
 		}
 		snprintf(c->arg, sizeof(c->arg), "%s", rest);
@@ -271,21 +273,28 @@ static int default_peer_uid(int fd, uid_t *uid)
 static void on_client(void *data, int fd, short revents);
 static void on_listen(void *data, int fd, short revents);
 static void on_timer(void *data, int fd, short revents);
+static void on_close_timer(void *data, int fd, short revents);
 
 int pk_ctl_init(struct pk_ctl *c, struct pk_loop *loop, struct pk_app *app, struct pk_volume *vol,
 		pk_touch_cb touch, void *touch_data, FILE *log)
 {
 	*c = (struct pk_ctl){ .loop = loop, .app = app, .vol = vol, .touch = touch, .touch_data = touch_data,
-			      .log = log ? log : stderr, .peer_uid = default_peer_uid, .lfd = -1, .wfd = -1, .g.fd = -1 };
+			      .log = log ? log : stderr, .peer_uid = default_peer_uid, .lfd = -1, .wfd = -1, .g.fd = -1, .cfd = -1,
+			      .close_ms = PK_CTL_CLOSE_MS };
 	for (int i = 0; i < PK_CTL_CLIENTS; i++)
-		c->cl[i] = -1;
+		c->cl[i] = c->closing[i].fd = -1;
 	c->tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-	if (c->tfd < 0 || pk_loop_add(loop, c->tfd, on_timer, c)) {
+	c->cfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	if (c->tfd < 0 || c->cfd < 0 || pk_loop_add(loop, c->tfd, on_timer, c) ||
+	    pk_loop_add(loop, c->cfd, on_close_timer, c)) {
 		if (log)
 			fprintf(log, "pekskal: kontrollsocketens timer: %s\n", strerror(errno));
+		pk_loop_remove(loop, c->tfd);
 		if (c->tfd >= 0)
 			close(c->tfd);
-		c->tfd = -1;
+		if (c->cfd >= 0)
+			close(c->cfd);
+		c->tfd = c->cfd = -1;
 		return -1;
 	}
 	return 0;
@@ -417,6 +426,9 @@ static void drop_client(struct pk_ctl *c, int fd)
 		}
 	if (c->g.fd == fd)
 		c->g.fd = -1; /* trycket går klart ändå, men ingen får svar */
+	for (int i = 0; i < PK_CTL_CLIENTS; i++)
+		if (c->closing[i].fd == fd)
+			c->closing[i].fd = -1; /* appen stängs ändå */
 	pk_loop_remove(c->loop, fd);
 	close(fd);
 }
@@ -444,6 +456,11 @@ void pk_ctl_finish(struct pk_ctl *c)
 		pk_loop_remove(c->loop, c->tfd);
 		close(c->tfd);
 		c->tfd = -1;
+	}
+	if (c->cfd >= 0) {
+		pk_loop_remove(c->loop, c->cfd);
+		close(c->cfd);
+		c->cfd = -1;
 	}
 }
 
@@ -647,6 +664,83 @@ static void show(struct pk_ctl *c, int fd, const char *name)
 		reply(fd, "fel %s visade inget och stängs", e->name);
 	else
 		reply(fd, "fel %s gick inte att starta", e->name);
+}
+
+/* Är appen som close väntar på borta (rutan tömd eller bytt app räknas också)? */
+static bool close_done(const struct pk_ctl *c, int k)
+{
+	const struct pk_app_entry *e = &c->app->e[c->closing[k].app];
+	return !e->used || strcmp(e->name, c->closing[k].name) || (!e->client && !e->pid && !e->closing);
+}
+
+static void arm_close(struct pk_ctl *c, bool on)
+{
+	struct itimerspec it = { .it_value = { 0, on ? PK_CTL_CLOSE_POLL_MS * 1000000L : 0 },
+				 .it_interval = { 0, on ? PK_CTL_CLOSE_POLL_MS * 1000000L : 0 } };
+	timerfd_settime(c->cfd, 0, &it, NULL);
+}
+
+/* Svara dem vars app gått eller vars tid är ute; timern går så länge någon väntar. */
+static void on_close_timer(void *data, int fd, short revents)
+{
+	(void)revents;
+	struct pk_ctl *c = data;
+	uint64_t n, now = pk_now_us();
+	if (read(fd, &n, sizeof(n)) != sizeof(n))
+		return;
+	bool waiting = false;
+	for (int k = 0; k < PK_CTL_CLIENTS; k++) {
+		int cfd = c->closing[k].fd;
+		if (cfd < 0)
+			continue;
+		if (close_done(c, k))
+			reply(cfd, "ok stängd %s", c->closing[k].name);
+		else if (now >= c->closing[k].end_us)
+			reply(cfd, "fel %s har inte stängt på %.1f s", c->closing[k].name, c->close_ms / 1000.0);
+		else {
+			waiting = true;
+			continue;
+		}
+		c->closing[k].fd = -1;
+	}
+	if (!waiting)
+		arm_close(c, false);
+}
+
+/* close NAMN: som × i raden; svaret när appen gått (on_close_timer). */
+static void close_app(struct pk_ctl *c, int fd, const char *name)
+{
+	struct pk_app *a = c->app;
+	int i = app_by_name(a, name);
+	if (i < 0) {
+		reply(fd, "fel ingen app heter '%s'", name);
+		return;
+	}
+	struct pk_app_entry *e = &a->e[i];
+	char nm[sizeof(c->closing[0].name)];
+	snprintf(nm, sizeof(nm), "%s", e->name);
+	if (!e->client && !e->pid && !e->closing) {
+		reply(fd, "ok %s kör inte", nm);
+		return;
+	}
+	pk_app_close(a, i);
+	int k = 0;
+	while (k < PK_CTL_CLIENTS && c->closing[k].fd >= 0 && c->closing[k].fd != fd)
+		k++;
+	if (k == PK_CTL_CLIENTS) { /* kan inte hända: en per anslutning */
+		reply(fd, "fel för många som väntar");
+		return;
+	}
+	c->closing[k].fd = fd;
+	c->closing[k].app = i;
+	memcpy(c->closing[k].name, nm, sizeof(nm));
+	c->closing[k].end_us = pk_now_us() + (uint64_t)c->close_ms * 1000;
+	if (close_done(c, k)) { /* startade bara, utan process och klient */
+		reply(fd, "ok stängd %s", nm);
+		c->closing[k].fd = -1;
+		return;
+	}
+	arm_close(c, true);
 }
 
 static void apps(struct pk_ctl *c, int fd)
@@ -866,6 +960,7 @@ static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 		reply(fd, "ok hem");
 		break;
 	case PK_CTL_SHOW: show(c, fd, cmd.arg); break;
+	case PK_CTL_CLOSE: close_app(c, fd, cmd.arg); break;
 	case PK_CTL_APPS: apps(c, fd); break;
 	case PK_CTL_STATE: state(c, fd); break;
 	case PK_CTL_POWER: power(c, fd, cmd.n[0]); break;

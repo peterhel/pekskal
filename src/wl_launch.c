@@ -66,7 +66,7 @@ static void runtime_dir(uid_t uid)
 	setenv("XDG_RUNTIME_DIR", path, 1);
 }
 
-static void child(const char *cmd, const struct pk_launch_user *u, int fd, const char *cgroup)
+static void child(const char *cmd, const struct pk_launch_user *u, int fd, const char *cgroup, const char *token)
 {
 	/* Först in i appens cgroup (som root), så att allt appen startar hamnar där. Går det inte
 	 * startas appen ändå: den fryses bara inte. */
@@ -117,6 +117,14 @@ static void child(const char *cmd, const struct pk_launch_user *u, int fd, const
 	runtime_dir(geteuid());
 	setenv("WAYLAND_SOCKET", "3", 1);
 	unsetenv("WAYLAND_DISPLAY");
+	/* GTK 4 läser XDG_ACTIVATION_TOKEN, GTK 3 DESKTOP_STARTUP_ID; båda tar bort den efteråt. */
+	if (token) {
+		setenv("XDG_ACTIVATION_TOKEN", token, 1);
+		setenv("DESKTOP_STARTUP_ID", token, 1);
+	} else {
+		unsetenv("XDG_ACTIVATION_TOKEN");
+		unsetenv("DESKTOP_STARTUP_ID");
+	}
 	const char *home = getenv("HOME");
 	if (!home || chdir(home))
 		if (chdir("/")) {
@@ -126,7 +134,7 @@ static void child(const char *cmd, const struct pk_launch_user *u, int fd, const
 	die("/bin/sh");
 }
 
-pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd, const char *cgroup)
+pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd, const char *cgroup, const char *token)
 {
 	fflush(NULL); /* inget buffrat ska skrivas två gånger */
 	pid_t pid = fork();
@@ -135,6 +143,6 @@ pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd, const c
 		return -1;
 	}
 	if (pid == 0)
-		child(cmd, u, fd, cgroup);
+		child(cmd, u, fd, cgroup, token);
 	return pid;
 }

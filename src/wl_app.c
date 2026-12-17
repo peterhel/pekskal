@@ -33,7 +33,7 @@ static struct pk_app_entry *by_client(struct pk_app *a, struct wl_client *c)
 static struct pk_app_entry *by_pid(struct pk_app *a, pid_t pid)
 {
 	for (int i = 0; pid > 0 && i < PK_APP_MAX; i++)
-		if (a->e[i].used && a->e[i].pid == pid)
+		if (a->e[i].used && a->e[i].pid == pid && !a->e[i].reaped)
 			return &a->e[i];
 	return NULL;
 }
@@ -48,12 +48,14 @@ static void update_tile(struct pk_app_entry *e)
 static void clear_entry(struct pk_app_entry *e)
 {
 	struct pk_app *a = e->a;
-	struct wl_event_source *lt = e->launch_timer, *ct = e->close_timer;
+	struct wl_event_source *lt = e->launch_timer, *ct = e->close_timer, *gt = e->group_timer;
 	if (lt)
 		wl_event_source_timer_update(lt, 0);
 	if (ct)
 		wl_event_source_timer_update(ct, 0);
-	*e = (struct pk_app_entry){ .a = a, .launch_timer = lt, .close_timer = ct };
+	if (gt)
+		wl_event_source_timer_update(gt, 0);
+	*e = (struct pk_app_entry){ .a = a, .launch_timer = lt, .close_timer = ct, .group_timer = gt };
 	pk_home_set_tile(&a->ui->home, index_of(a, e), NULL, 0);
 }
 
@@ -531,11 +533,14 @@ static void launch(struct pk_app_entry *e, bool show)
 	char cg[PK_CG_PATH_MAX + 16];
 	e->in_cg = a->cg && !pk_cg_app_dir(a->cg, index_of(a, e), cg, sizeof(cg));
 	e->frozen = false;
-	pid_t pid = pk_launch(e->cmd, &a->user, sv[1], e->in_cg ? cg : NULL);
+	char token[PK_WL_TOKEN_LEN + 1];
+	bool tok = !pk_wl_launch_token(a->wl, c, token);
+	pid_t pid = pk_launch(e->cmd, &a->user, sv[1], e->in_cg ? cg : NULL, tok ? token : NULL);
 	close(sv[1]); /* barnet har sin kopia; dör det får servern HUP och släpper klienten */
 	if (pid < 0)
 		return;
 	e->pid = pid;
+	e->reaped = false;
 	fprintf(stderr, "pekskal: startade %s: '%s' (pid %d)\n", e->name, e->cmd, (int)pid);
 	if (!e->launch_timer)
 		e->launch_timer = pk_wl_add_timer(a->wl, on_launch_timeout, e);
@@ -622,12 +627,34 @@ static int on_remap_timeout(void *data)
 	return 0;
 }
 
+/* En app utan klient vars processgrupp klienten c kommer från (den första processen startade en
+ * annan som ansluter via socketen), NULL = ingen. */
+static struct pk_app_entry *by_group(struct pk_app *a, struct wl_client *c)
+{
+	pid_t pid;
+	wl_client_get_credentials(c, &pid, NULL, NULL);
+	pid_t pg = pid > 0 ? getpgid(pid) : -1;
+	for (int i = 0; pg > 0 && i < PK_APP_MAX; i++)
+		if (a->e[i].used && !a->e[i].unknown && a->e[i].pid == pg && !a->e[i].client && !a->e[i].closing)
+			return &a->e[i];
+	return NULL;
+}
+
 /* En klient som skalet inte startat blir en egen app (visas om inget annat visas); en klient som går släpps. */
 static void on_client(void *data, struct wl_client *c, bool connected)
 {
 	struct pk_app *a = data;
 	if (connected && a->adding) {
 		a->adding->client = c;
+		return;
+	}
+	struct pk_app_entry *own = connected ? by_group(a, c) : NULL;
+	if (own) {
+		fprintf(stderr, "pekskal: en klient från %s:s processgrupp %d ansluter, den blir appens\n", own->name,
+			(int)own->pid);
+		own->client = c;
+		pk_wl_set_mouse(a->wl, c, own->mouse);
+		update_tile(own);
 		return;
 	}
 	if (connected) {
@@ -659,7 +686,9 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 	/* Visad, eller laddaren för en som gjorde om sitt fönster (en start har sitt eget fel nedan). */
 	if (a->cur == index_of(a, e) || (a->loading == index_of(a, e) && !e->launching))
 		pk_app_show(a, -1);
-	if (a->pending == index_of(a, e))
+	/* Startar den fortfarande (processgruppen lever, en klient från den kan ansluta via socketen)
+	 * visas den när den mappar, som en vanlig start. */
+	if (a->pending == index_of(a, e) && !(e->launching && e->pid))
 		a->pending = -1;
 	if (e->closing && !e->pid)
 		stop_closing(e);
@@ -801,7 +830,9 @@ void pk_app_finish(struct pk_app *a)
 			wl_event_source_remove(e->launch_timer);
 		if (e->close_timer)
 			wl_event_source_remove(e->close_timer);
-		e->launch_timer = e->close_timer = NULL;
+		if (e->group_timer)
+			wl_event_source_remove(e->group_timer);
+		e->launch_timer = e->close_timer = e->group_timer = NULL;
 	}
 	if (!a->wl) /* main kom aldrig så långt som till pk_app_init */
 		return;
@@ -818,6 +849,45 @@ void pk_app_finish(struct pk_app *a)
 	pk_wl_set_commit_cb(a->wl, NULL, NULL);
 }
 
+/* Lever någon process i gruppen (även en zombie, eller en som bytt användare)? */
+static bool group_alive(pid_t pgid)
+{
+	return pgid > 0 && (kill(-pgid, 0) == 0 || errno == EPERM);
+}
+
+/* Appens processer är borta: posten följer efter (startfel, stängd, rutan bort). */
+static void processes_gone(struct pk_app_entry *e)
+{
+	struct pk_app *a = e->a;
+	e->pid = 0;
+	e->reaped = false;
+	e->frozen = false;
+	if (e->in_cg)
+		pk_cg_remove(a->cg, index_of(a, e));
+	e->in_cg = false;
+	/* Lever klienten (ett barn till processen) kan appen fortfarande visa något. */
+	if (e->launching && !e->client)
+		launch_failed(e);
+	if (e->closing && !e->client)
+		stop_closing(e);
+	if (!clear_if_gone(e))
+		update_tile(e);
+}
+
+static int on_group_timeout(void *data)
+{
+	struct pk_app_entry *e = data;
+	if (!e->reaped)
+		return 0;
+	if (group_alive(e->pid)) {
+		wl_event_source_timer_update(e->group_timer, e->a->group_ms > 0 ? e->a->group_ms : 1);
+		return 0;
+	}
+	fprintf(stderr, "pekskal: %s: processgrupp %d är tom\n", e->name, (int)e->pid);
+	processes_gone(e);
+	return 0;
+}
+
 void pk_app_reap(struct pk_app *a)
 {
 	int status;
@@ -828,11 +898,6 @@ void pk_app_reap(struct pk_app *a)
 				a->reap_cb(a->reap_data, pid, status);
 			continue;
 		}
-		e->pid = 0;
-		e->frozen = false;
-		if (e->in_cg)
-			pk_cg_remove(a->cg, index_of(a, e));
-		e->in_cg = false;
 		const char *early = e->launching ? " innan den visat något" : "";
 		if (WIFEXITED(status))
 			fprintf(stderr, "pekskal: %s (pid %d) avslutades med status %d%s\n", e->name, (int)pid,
@@ -840,13 +905,19 @@ void pk_app_reap(struct pk_app *a)
 		else if (WIFSIGNALED(status))
 			fprintf(stderr, "pekskal: %s (pid %d) dog av signal %d%s\n", e->name, (int)pid,
 				WTERMSIG(status), early);
-		/* Lever klienten (ett barn till processen) kan appen fortfarande visa något. */
-		if (e->launching && !e->client)
-			launch_failed(e);
-		if (e->closing && !e->client)
-			stop_closing(e);
-		if (!clear_if_gone(e))
-			update_tile(e);
+		/* Det den startat lever (sh, en startare): appen lever tills gruppen är tom. */
+		if (group_alive(pid)) {
+			if (!e->group_timer)
+				e->group_timer = pk_wl_add_timer(a->wl, on_group_timeout, e);
+			if (e->group_timer) {
+				fprintf(stderr, "pekskal: %s: processgrupp %d lever, appen räknas som igång\n", e->name,
+					(int)pid);
+				e->reaped = true;
+				wl_event_source_timer_update(e->group_timer, a->group_ms > 0 ? a->group_ms : 1);
+				continue;
+			}
+		}
+		processes_gone(e);
 	}
 }
 
@@ -862,7 +933,7 @@ static void on_text(void *data, struct wl_client *c, enum pk_wl_text ev, uint32_
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log)
 {
 	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .pending = -1, .loading = -1, .launch_ms = PK_APP_LAUNCH_MS,
-			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .remap_ms = PK_APP_REMAP_MS, .fail_ms = PK_APP_FAIL_MS,
+			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .remap_ms = PK_APP_REMAP_MS, .fail_ms = PK_APP_FAIL_MS, .group_ms = PK_APP_GROUP_MS,
 			      .audio_sock = PK_APP_AUDIO_SOCK, .recent_ms = PK_RECENT_SAVE_MS };
 	for (int i = 0; i < PK_APP_MAX; i++)
 		a->e[i].a = a;
