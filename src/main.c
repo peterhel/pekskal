@@ -606,6 +606,12 @@ static const char *sleep_hold(void *data)
 	return pk_sleep_ssh_sessions("/proc") ? "ssh" : NULL;
 }
 
+/* wake från pkpush: appens cgroup tinas (viloläget fryser apparna när skärmen släcks). */
+static void wake_thaw(void *data, int app)
+{
+	pk_app_thaw(data, app);
+}
+
 static const struct pk_sleep_ops sleep_ops = {
 	.freeze = sleep_freeze,
 	.playing = sleep_playing,
@@ -1068,7 +1074,7 @@ int main(int argc, char **argv)
 	/* Utan kontrollsocket går skalet som vanligt. */
 	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {
 		s.ctl.power = &s.power;
-		s.wake = (struct pk_wake){ .app = &s.app, .power = &s.power };
+		s.wake = (struct pk_wake){ .app = &s.app, .power = &s.power, .thaw = wake_thaw, .thaw_data = &s.app };
 		s.ctl.wake = &s.wake;
 		if (pk_ctl_listen(&s.ctl, ctl))
 			fprintf(stderr, "pekskal: ingen kontrollsocket\n");

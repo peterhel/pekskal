@@ -24,6 +24,7 @@
 #include "sleep.h"
 #include "surface.h"
 #include "ui_shell.h"
+#include "wake.h"
 #include "wl_app.h"
 #include "wl_server.h"
 
@@ -833,6 +834,11 @@ static void test_cgroup(void)
 	CHECK_EQ(system(path), 0);
 }
 
+static void wake_thaw(void *data, int app)
+{
+	pk_app_thaw(data, app);
+}
+
 /* Skärmen av: apparna i en egen cgroup fryses, utom '|bakgrund', inte okända klienter och inte en
  * app som stängs; tinas när skärmen tänds och när appen stängs. */
 static void test_app_freeze(void)
@@ -878,7 +884,19 @@ static void test_app_freeze(void)
 	snprintf(path, sizeof(path), "%s/app-0/cgroup.freeze", root);
 	CHECK(!strcmp(got(path), "0"));
 
-	/* Skärmen av igen (app2 kör inte: fryses inte), och app0 stängs: tinas innan close. */
+	/* Skärmen av igen (app2 kör inte: fryses inte). Ett push till app0 (wake): bara den tinas,
+	 * skärmen förblir av. */
+	CHECK_EQ(pk_app_freeze(&S.app, true), 1);
+	CHECK(e[0].frozen);
+	snprintf(e[0].push, sizeof(e[0].push), "org.ex.app0");
+	struct pk_wake w = { .app = &S.app, .thaw = wake_thaw, .thaw_data = &S.app };
+	int wi;
+	CHECK_EQ(pk_wake(&w, "org.ex.app0", false, pk_now_us(), &wi), PK_WAKE_RUNNING);
+	CHECK_EQ(wi, 0);
+	CHECK(!e[0].frozen);
+	CHECK(!strcmp(got(path), "0"));
+	e[0].push[0] = 0;
+	/* Fryses igen när skärmen släcks nästa gång; app0 stängs: tinas innan close. */
 	CHECK_EQ(pk_app_freeze(&S.app, true), 1);
 	CHECK(e[0].frozen);
 	pid_t child = fork();

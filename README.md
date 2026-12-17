@@ -289,7 +289,11 @@ släpps in. Över SSH:
 
 `wake APPID [hög]` kommer från pkpush (`apps/pkpush`) när ett push-meddelande kommit till en app
 som inte lyssnar: skalet tinar appen, tänder skärmen om prioriteten är hög, och startar appen i
-bakgrunden om den inte kör. pkpush kör som appanvändaren och når inte `/run/pekskal`; den
+bakgrunden om den inte kör. En fryst app (viloläget, skärmen av) tinas för sig och kör sedan tills
+skärmen släcks nästa gång; skärmen förblir av. Det fungerar så länge plattan inte sover: i s2idle
+(efter två minuter utan ljud) tar ingen emot nätet, och push kommer först när något annat väcker
+plattan (strömknappen), då pkpush hämtar det som kommit. Push under s2idle kräver RTC-cykler eller
+WoWLAN, som inte är gjorda (`apps/pkpush/README.md`). pkpush kör som appanvändaren och når inte `/run/pekskal`; den
 skickar till väckningssocketen `/run/pekskal-wake.sock` (`--wake-sock`, "" = av), som ägs av
 appanvändaren (0600) och bara tar `wake`, från appanvändaren eller root.
 

@@ -153,6 +153,8 @@ enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us);
 /* Frys (skärmen av) eller tina alla appar som skalet startat i en cgroup, utom '|bakgrund'.
  * Antalet frysta efteråt. */
 int pk_app_freeze(struct pk_app *a, bool frozen);
+/* Tina en app (wake från pkpush): den kör tills skärmen släcks nästa gång. */
+void pk_app_thaw(struct pk_app *a, int i);
 /* Klockan har gått: göm raden om dess tid är ute. */
 void pk_app_tick(struct pk_app *a, uint64_t now_us);
 /* När pk_app_tick ska köras härnäst, 0 = aldrig. */

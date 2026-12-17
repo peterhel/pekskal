@@ -100,6 +100,11 @@ annat väcker CPU:n. Två vägar:
    kopplar upp igen, pkpush märker resume och hämtar det som kommit (`since=`) och skalet väcker
    apparna; sedan s2idle igen. Fördröjningen blir högst N minuter.
 
+Inget av dem är gjort än. Med skalets viloläge betyder det: med skärmen av men plattan vaken
+(musik spelar, eller de första två minuterna) kommer push fram direkt och den frysta appen tinas;
+när plattan sovit i s2idle kommer meddelandena först när den väcks av något annat (strömknappen),
+och då inom några sekunder (resume märks, `since=`).
+
 `tools/wake-probe.sh` körs på plattan och svarar på vilken som går: drivrutin, WoWLAN-stöd,
 wakeup-källor, RTC-larmet (`sh tools/wake-probe.sh`), slår på WoWLAN (`--wowlan`), eller mäter
 cykler (`--rtc SEK N`: tiden i viloläge, batteriets spänning/laddning före och efter, och hur

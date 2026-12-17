@@ -228,6 +228,12 @@ int pk_app_freeze(struct pk_app *a, bool frozen)
 	return n;
 }
 
+void pk_app_thaw(struct pk_app *a, int i)
+{
+	if (i >= 0 && i < PK_APP_MAX && a->e[i].used)
+		thaw(&a->e[i]);
+}
+
 void pk_app_close(struct pk_app *a, int i)
 {
 	if (i < 0 || i >= PK_APP_MAX || !a->e[i].used)
