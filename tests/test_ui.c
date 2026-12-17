@@ -19,6 +19,7 @@
 #include "timelog.h"
 #include "ui_bar.h"
 #include "ui_home.h"
+#include "ui_load.h"
 #include "ui_shell.h"
 #include "zones.h"
 
@@ -1643,6 +1644,127 @@ static void test_bar(void)
 	rig_close(&r);
 }
 
+/* Antal pixlar i r (skärm) som inte är c. */
+static int not_color(const struct pk_fb *fb, struct pk_rect r, uint32_t c)
+{
+	int n = 0;
+	for (int y = r.y; y < r.y + r.h; y++)
+		for (int x = r.x; x < r.x + r.w; x++)
+			n += (*pk_fb_at(fb, x, y) & 0xffffff) != c;
+	return n;
+}
+
+static void test_load(void)
+{
+	struct rig r;
+	if (rig_open(&r, 94, 151))
+		return;
+	const uint32_t bg = 0x203048, on = 0xf4f4f0, off = 0x485a78;
+	struct pk_rect port = pk_ui_app_area(&r.ui), land = { 0, 0, 800, 1280 };
+	port.h = 1280 - port.y;
+	struct pk_load l;
+	pk_load_init(&l, &r.c, r.ui.font, &r.m, port, land);
+	pk_surface_set_visible(&r.c, PK_SURF_KBD, false); /* som när wl_app visar laddaren */
+	frame(&r);
+	frame(&r);
+	const struct pk_surface *s = &r.c.surf[PK_SURF_LOAD];
+	CHECK(!pk_load_visible(&l) && !s->fb.px);
+	CHECK_EQ(pk_load_deadline(&l), 0);
+
+	/* Stående, utan ikon: bokstaven på rutans färg, namnet, ringen, 'pekskal' nederst. */
+	uint64_t t0 = 1000000000;
+	CHECK_EQ(pk_load_show(&l, "Toca", 0x40a060, NULL, 170, 170, false, t0), 0);
+	CHECK(pk_load_visible(&l) && !s->rot);
+	CHECK(s->rect.y == port.y && s->rect.h == port.h && s->fb.w == 800);
+	CHECK_EQ(pk_load_deadline(&l), t0 + PK_LOAD_STEP_US);
+	frame(&r);
+	const struct pk_fb *scr = pk_display_front(r.d);
+	CHECK_EQ(pk_fb_write_ppm(scr, "load.ppm"), 0);
+	CHECK_EQ(*pk_fb_at(scr, 10, port.y + 10) & 0xffffff, bg);
+	int gap = pk_mm_to_px_x(&r.m, 5.0); /* ikonens nederkant ligger så långt ovanför namnets rad */
+	CHECK_EQ(*pk_fb_at(scr, 400 - 85 + 20, port.y + l.name_r.y - gap - 20) & 0xffffff, 0x40a060); /* i rutan */
+	CHECK(not_color(scr, (struct pk_rect){ 0, port.y + l.name_r.y, 800, l.name_r.h }, bg) > 50); /* namnet */
+	CHECK(not_color(scr, (struct pk_rect){ 0, 1280 - 40, 800, 40 }, bg) > 20);                  /* 'pekskal' */
+	struct pk_rect d0 = l.dot[0], d1 = l.dot[1];
+#define DOT_PX(d) (*pk_fb_at(scr, (d).x + (d).w / 2, port.y + (d).y + (d).h / 2) & 0xffffff)
+	CHECK_EQ(DOT_PX(d0), on);
+	CHECK_EQ(DOT_PX(d1), off);
+	CHECK(d0.y < d1.y && d1.x > d0.x); /* medurs från toppen */
+
+	/* Ett steg: bara de två punkterna skadas och ritas. */
+	pk_load_tick(&l, t0 + PK_LOAD_STEP_US - 1);
+	CHECK(!pk_comp_has_damage(&r.c));
+	frame(&r); /* båda buffertarna */
+	r.c.prev.n = 0;
+	pk_load_tick(&l, t0 + PK_LOAD_STEP_US);
+	CHECK_EQ(r.c.cur.n, 2);
+	CHECK(r.c.cur.r[0].w == d0.w && r.c.cur.r[0].h == d0.h);
+	CHECK_EQ(pk_load_deadline(&l), t0 + 2 * PK_LOAD_STEP_US);
+	frame(&r);
+	scr = pk_display_front(r.d);
+	CHECK_EQ(DOT_PX(d0), off);
+	CHECK_EQ(DOT_PX(d1), on);
+	/* Efter ett långt uppehåll: ett steg, inte många. */
+	pk_load_tick(&l, t0 + 100 * PK_LOAD_STEP_US);
+	CHECK_EQ(l.phase, 2);
+	CHECK_EQ(pk_load_deadline(&l), t0 + 101 * PK_LOAD_STEP_US);
+
+	/* Pek: laddarens (MOTION och UP för samma finger), inte textradens. */
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, 400, port.y + 200, t0 };
+	CHECK(pk_load_touch(&l, &ev));
+	ev.type = PK_TOUCH_MOTION;
+	ev.y = 5;
+	CHECK(pk_load_touch(&l, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_load_touch(&l, &ev));
+	ev.type = PK_TOUCH_MOTION;
+	CHECK(!pk_load_touch(&l, &ev));
+	struct pk_touch_event line = { PK_TOUCH_DOWN, 1, 400, port.y - 5, t0 };
+	CHECK(!pk_load_touch(&l, &line));
+
+	/* Felet: texten i namnets rad, ringen borta, inget rör sig. */
+	pk_load_fail(&l, "Toca");
+	CHECK_EQ(pk_load_deadline(&l), 0);
+	frame(&r);
+	frame(&r);
+	scr = pk_display_front(r.d);
+	CHECK_EQ(pk_fb_write_ppm(scr, "load_fail.ppm"), 0);
+	CHECK(not_color(scr, (struct pk_rect){ 0, port.y + l.name_r.y, 800, l.name_r.h }, bg) > 50);
+	CHECK_EQ(not_color(scr, (struct pk_rect){ l.ring_r.x, port.y + l.ring_r.y, l.ring_r.w, l.ring_r.h }, bg), 0);
+	pk_load_tick(&l, t0 + 1000 * PK_LOAD_STEP_US);
+	CHECK(!pk_comp_has_damage(&r.c));
+
+	/* Göms: bufferten släpps, hemmet syns igen. */
+	pk_load_hide(&l);
+	CHECK(!pk_load_visible(&l) && !s->fb.px);
+	CHECK(!pk_load_touch(&l, &ev));
+	frame(&r);
+	frame(&r);
+	scr = pk_display_front(r.d);
+	CHECK_EQ(DOT_PX(d1), bg);
+
+	/* Liggande, med ikon: ytan 1280 x 800 vriden medurs. Ytans (x, y) syns i (799 - y, x): ikonen
+	 * i mitten av skärmens höjd, 'pekskal' (ytans nederkant) längs skärmens vänstra kant, och
+	 * ytans överkant (höger kant på skärmen) är tom. */
+	static uint32_t icon[170 * 170];
+	for (int i = 0; i < 170 * 170; i++)
+		icon[i] = 0xc02080;
+	CHECK_EQ(pk_load_show(&l, "ScummVM", 0, icon, 170, 170, true, t0), 0);
+	CHECK(s->rot && s->fb.w == 1280 && s->fb.h == 800);
+	CHECK(s->rect.x == 0 && s->rect.y == 0 && s->rect.w == 800 && s->rect.h == 1280);
+	frame(&r);
+	scr = pk_display_front(r.d);
+	CHECK_EQ(pk_fb_write_ppm(scr, "load_land.ppm"), 0);
+	CHECK_EQ(*pk_fb_at(scr, 799 - (l.name_r.y - gap - 20), 640) & 0xffffff, 0xc02080);
+	CHECK(not_color(scr, (struct pk_rect){ 0, 0, 40, 1280 }, bg) > 20);
+	CHECK_EQ(not_color(scr, (struct pk_rect){ 800 - 40, 0, 40, 1280 }, bg), 0);
+	/* Namnets rad: en lodrät remsa på skärmen, inte en vågrät. */
+	CHECK(not_color(scr, (struct pk_rect){ 799 - l.name_r.y - l.name_r.h + 1, 0, l.name_r.h, 1280 }, bg) > 50);
+	pk_load_hide(&l);
+#undef DOT_PX
+	rig_close(&r);
+}
+
 int main(void)
 {
 	test_applist();
@@ -1657,6 +1779,7 @@ int main(void)
 	test_layout();
 	test_typing();
 	test_bar();
+	test_load();
 	test_timelog();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
