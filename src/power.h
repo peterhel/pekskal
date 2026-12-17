@@ -118,6 +118,9 @@ int pk_power_restart_shell(struct pk_power *p, uint64_t now_us);
  */
 enum pk_power_audio_how { PK_POWER_AUDIO_MANUAL, PK_POWER_AUDIO_NOTICE, PK_POWER_AUDIO_QUIET };
 int pk_power_restart_audio(struct pk_power *p, uint64_t now_us, enum pk_power_audio_how how);
+/* Sömnens labbläge på eller av (pk_sleep_set_lab); visas menyn ritas växeln om. -1 om det inte
+ * gick att spara (läget gäller ändå); -1 utan sömn. */
+int pk_power_set_lab(struct pk_power *p, bool on, uint64_t now_us);
 /* En händelse från knappens enhet. */
 void pk_power_input(struct pk_power *p, const struct input_event *ev, uint64_t now_us);
 /* Pekhändelse före allt annat: true om den inte ska vidare (menyn tog den, eller skärmen är av). */

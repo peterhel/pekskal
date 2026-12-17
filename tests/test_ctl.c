@@ -109,6 +109,12 @@ static void test_parse(void)
 	CHECK(c.op == PK_CTL_RESTART_AUDIO);
 	CHECK_EQ(pk_ctl_parse("sleep-state", &c, &err), 0);
 	CHECK(c.op == PK_CTL_SLEEP_STATE);
+	CHECK_EQ(pk_ctl_parse("lab on\n", &c, &err), 0);
+	CHECK(c.op == PK_CTL_LAB && c.n[0] == 1);
+	CHECK_EQ(pk_ctl_parse("lab off", &c, &err), 0);
+	CHECK(c.op == PK_CTL_LAB && c.n[0] == 0);
+	CHECK_EQ(pk_ctl_parse("lab state", &c, &err), 0);
+	CHECK(c.op == PK_CTL_LAB && c.n[0] == 2);
 	/* Specialtangenter: kvar som PK_CTL_SPECIAL NAMN }. */
 	CHECK_EQ(pk_ctl_parse("key a\\{esc}\\{ctrl+f5}\\{ctrl+shift+c}{}", &c, &err), 0);
 	CHECK(!strcmp(c.arg, "a\x01" "esc}\x01" "ctrl+f5}\x01" "ctrl+shift+c}{}"));
@@ -129,7 +135,7 @@ static void test_parse(void)
 		"drag 1 2 3 4 10001", "vol", "vol tio", "key", "key \\q", "show", "shot rel.png",
 		"shot /a /b", "shot -ppm rel.ppm", "back nu", "state x", "tap 1 99999999999",
 		"power", "power kort", "power short long", "screen on", "restart-shell nu",
-		"restart-audio nu", "sleep-state nu",
+		"restart-audio nu", "sleep-state nu", "lab", "lab på", "lab on off",
 		"key-meta nu", "key \\{", "key \\{esc", "key \\{}", "key \\{f13}", "key \\{f0}", "key \\{f05}",
 		"key \\{ctrl+}", "key \\{ctrl+ab}", "key \\{Esc}", "key \\{☺}", "key \x01",
 	};
@@ -691,7 +697,24 @@ static void test_power(void)
 	CHECK_STR(cmd(fd, "sleep-state", NULL), "ok skärm=av frysta=Spel governor=orörd suspend=aldrig suspends=0 pek=-");
 	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm på");
 	e->used = e->frozen = false;
+
+	/* Labbläget: på, av och läst; sleep-state säger varför det inte blir någon suspend. */
+	sl.suspend_ms = PK_SLEEP_SUSPEND_MS;
+	CHECK_STR(cmd(fd, "lab state", NULL), "ok labbläge av");
+	CHECK_STR(cmd(fd, "lab on", NULL), "ok labbläge på");
+	CHECK(sl.lab);
+	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm av");
+	CHECK_STR(cmd(fd, "sleep-state", NULL),
+		  "ok skärm=av frysta=- governor=orörd suspend=av (labbläge) suspends=0 pek=-");
+	CHECK_EQ(pk_power_deadline(&S.power), 0);
+	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm på");
+	CHECK_STR(cmd(fd, "lab state", NULL), "ok labbläge på");
+	CHECK_STR(cmd(fd, "lab off", NULL), "ok labbläge av");
+	CHECK(!sl.lab);
+	snprintf(sl.lab_path, sizeof(sl.lab_path), "/finns/inte/labblage");
+	CHECK_STR(cmd(fd, "lab on", NULL), "ok labbläge på (sparas inte)");
 	S.power.sleep = NULL;
+	CHECK_STR(cmd(fd, "lab state", NULL), "fel ingen sömn");
 
 	CHECK_STR(cmd(fd, "power long", NULL), "ok meny");
 	CHECK_STR(cmd(fd, "power short", NULL), "ok meny stängd");

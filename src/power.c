@@ -209,8 +209,9 @@ static void choose(struct pk_power *p, int i, uint64_t now_us)
 	}
 	if (i == PK_POWER_LAB) {
 		if (p->sleep)
-			pk_sleep_set_lab(p->sleep, !p->sleep->lab, now_us);
-		draw(p);
+			pk_power_set_lab(p, !p->sleep->lab, now_us);
+		else
+			draw(p);
 		return;
 	}
 	if (i == PK_POWER_AUDIO) {
@@ -225,6 +226,16 @@ static void choose(struct pk_power *p, int i, uint64_t now_us)
 		fprintf(p->log, "pekskal: %s: stänger apparna\n", labels[i]);
 	draw(p);
 	close_apps(p);
+}
+
+int pk_power_set_lab(struct pk_power *p, bool on, uint64_t now_us)
+{
+	if (!p->sleep)
+		return -1;
+	int ret = pk_sleep_set_lab(p->sleep, on, now_us);
+	if (p->menu && p->chosen < 0)
+		draw(p);
+	return ret;
 }
 
 int pk_power_restart_shell(struct pk_power *p, uint64_t now_us)

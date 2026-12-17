@@ -35,7 +35,7 @@ static const struct {
 	{ "power", PK_CTL_POWER, 0 }, { "screen", PK_CTL_SCREEN, 0 }, { "restart-shell", PK_CTL_RESTART_SHELL, 0 },
 	{ "key-meta", PK_CTL_META, 0 }, { "restart-audio", PK_CTL_RESTART_AUDIO, 0 },
 	{ "sleep-state", PK_CTL_SLEEP_STATE, 0 },
-	{ "wake", PK_CTL_WAKE, 0 },
+	{ "wake", PK_CTL_WAKE, 0 }, { "lab", PK_CTL_LAB, 0 },
 };
 
 static const struct {
@@ -141,7 +141,7 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 			k = (int)i;
 	if (k < 0) {
 		*err = "okänt kommando (shot, tap, drag, key, key-meta, vol, back, show, apps, state, power, screen, "
-		       "restart-shell, restart-audio, sleep-state, wake)";
+		       "restart-shell, restart-audio, sleep-state, lab, wake)";
 		return -1;
 	}
 	c->op = cmds[k].op;
@@ -169,6 +169,13 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 		c->n[0] = prio != NULL;
 		return 0;
 	}
+	case PK_CTL_LAB:
+		if (strcmp(rest, "off") && strcmp(rest, "on") && strcmp(rest, "state")) {
+			*err = "lab on|off|state";
+			return -1;
+		}
+		c->n[0] = !strcmp(rest, "on") ? 1 : !strcmp(rest, "state") ? 2 : 0;
+		return 0;
 	case PK_CTL_POWER:
 		if (strcmp(rest, "short") && strcmp(rest, "long")) {
 			*err = "power short|long";
@@ -720,6 +727,18 @@ static void sleep_state(struct pk_ctl *c, int fd)
 	      rest);
 }
 
+/* Labbläget på (1), av (0) eller bara läst (2). */
+static void lab(struct pk_ctl *c, int fd, int how)
+{
+	struct pk_sleep *z = c->power ? c->power->sleep : NULL;
+	if (!z) {
+		reply(fd, "fel ingen sömn");
+		return;
+	}
+	bool saved = how == 2 || !pk_power_set_lab(c->power, how, pk_now_us());
+	reply(fd, "ok labbläge %s%s", z->lab ? "på" : "av", saved ? "" : " (sparas inte)");
+}
+
 static void restart_audio(struct pk_ctl *c, int fd)
 {
 	if (!c->power || !c->power->audio)
@@ -759,7 +778,8 @@ static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 		reply(fd, "fel bara wake på väckningssocketen");
 		return;
 	}
-	if (cmd.op != PK_CTL_STATE && cmd.op != PK_CTL_APPS && cmd.op != PK_CTL_SCREEN)
+	if (cmd.op != PK_CTL_STATE && cmd.op != PK_CTL_APPS && cmd.op != PK_CTL_SCREEN &&
+	    !(cmd.op == PK_CTL_LAB && cmd.n[0] == 2))
 		fprintf(c->log, "pekskal: ctl: %s\n", line);
 	switch (cmd.op) {
 	case PK_CTL_SHOT: shot(c, fd, &cmd); break;
@@ -789,6 +809,7 @@ static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 		break;
 	}
 	case PK_CTL_WAKE: wake(c, fd, cmd.arg, cmd.n[0]); break;
+	case PK_CTL_LAB: lab(c, fd, cmd.n[0]); break;
 	case PK_CTL_SCREEN:
 		if (c->power)
 			reply(fd, "ok %s", pk_power_screen_on(c->power) ? "on" : "off");
