@@ -1,7 +1,9 @@
 /*
  * Kopplingen mellan gränssnittet (hem, tangentbord) och Wayland-klienterna, en per app:
  * - apparna kommer från applistan (pk_app_set_apps), en ruta var på hemmet; en klient som
- *   skalet inte startat (via socketen) blir en egen app ('okänd') med en ruta om det finns plats;
+ *   skalet inte startat (via socketen) blir en egen app med en ruta om det finns plats; den heter
+ *   som sin titel (xdg_toplevel.set_title), utan titel som appen i listan vars namn eller program
+ *   är dess app_id, annars som sitt app_id, och utan båda 'okänd'. Rutan och raden följer ändringar;
  * - listan kan bytas medan skalet kör (pk_app_update_apps): en app som kör behåller sin ruta, och
  *   finns den inte längre i listan blir den okänd (startas inte igen) och rutan försvinner när den
  *   gått; övriga rutor läggs ut i listans ordning;
@@ -71,6 +73,7 @@ struct pk_app_entry {
 	struct pk_app *a;
 	bool used;
 	bool unknown; /* klient som skalet inte startat: inget kommando, ingen process */
+	bool foreign; /* … och kom via socketen: heter som sin titel eller sitt app_id (pk_wl_title_cb) */
 	char name[PK_APP_NAME_MAX];
 	char cmd[PK_APP_CMD_MAX];  /* "" = startas inte (okänd) */
 	char icon[PK_APP_ICON_MAX]; /* som i listan; "" = ingen */

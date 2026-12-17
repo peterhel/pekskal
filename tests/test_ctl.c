@@ -442,7 +442,8 @@ static void test_shell(void)
 	CHECK(strstr(logtext, "touch x=") != NULL); /* tidsloggen fick trycket */
 	pk_surface_set_visible(&S.comp, PK_SURF_KBD, false);
 
-	/* En app (klient via socketpair, 'okänd') som visas mellan textraden och tangentbordet. */
+	/* En app (klient via socketpair, okänd: heter som sin titel "test") mellan textraden och
+	 * tangentbordet. */
 	int sv[2];
 	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
 	CHECK(pk_wl_add_client_fd(S.wl, sv[0]) != NULL);
@@ -458,9 +459,9 @@ static void test_shell(void)
 	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, area.w, area.h);
 	pump(c);
 	CHECK(S.app.cur >= 0);
-	CHECK(strstr(cmd(fd, "state", c), "visad=" PK_APP_UNKNOWN_NAME) != NULL);
+	CHECK(strstr(cmd(fd, "state", c), "visad=" "test") != NULL);
 	const char *ap = cmd(fd, "apps", c);
-	CHECK_STR(ap, "ok 1\n" PK_APP_UNKNOWN_NAME "\tkör visas kat=Övrigt"); /* okända kommer inte i senast-listan */
+	CHECK_STR(ap, "ok 1\n" "test" "\tkör visas kat=Övrigt"); /* okända kommer inte i senast-listan */
 	/* En app ur listan: senast-platsen och kategorin (rubriken, sist på raden). */
 	struct pk_applist l = { .n = 0 };
 	CHECK_EQ(pk_applist_parse(&l, "Spel lek|true|kat=spel lek", "test", stderr), 1);
@@ -469,7 +470,7 @@ static void test_shell(void)
 	ap = cmd(fd, "apps", c);
 	CHECK(strstr(ap, "ok 2\n") == ap);
 	CHECK(strstr(ap, "\nSpel lek\tav senast=1 kat=Spel lek") != NULL);
-	CHECK(strstr(ap, "\n" PK_APP_UNKNOWN_NAME "\tkör visas kat=Övrigt") != NULL);
+	CHECK(strstr(ap, "\n" "test" "\tkör visas kat=Övrigt") != NULL);
 	l.n = 0;
 	pk_app_update_apps(&S.app, &l);
 
@@ -569,7 +570,7 @@ static void test_shell(void)
 	CHECK_STR(cmd(fd, "back", c), "ok hem");
 	CHECK_EQ(S.app.cur, -1);
 	CHECK_STR(cmd(fd, "show Finns-inte", c), "fel ingen app");
-	CHECK_STR(cmd(fd, "show " PK_APP_UNKNOWN_NAME, c), "ok visas " PK_APP_UNKNOWN_NAME);
+	CHECK_STR(cmd(fd, "show " "test", c), "ok visas " "test");
 	CHECK(S.app.cur >= 0);
 	CHECK_STR(cmd(fd, "show OKÄND", c), "fel ingen app"); /* bara ASCII-skiftläge */
 	pump(c);

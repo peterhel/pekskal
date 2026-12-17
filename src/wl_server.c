@@ -40,6 +40,7 @@ struct cl {
 	int out_w, out_h;         /* senaste wl_output-mode till klienten, 0 = inget skickat */
 	bool mouse;               /* musläge (pk_wl_set_mouse): ingen wl_touch, pek blir mus */
 	bool dying;               /* rivs: skicka inget, städa bara */
+	char title[PK_WL_TITLE_MAX], app_id[PK_WL_TITLE_MAX]; /* senaste från någon toplevel, "" = ingen */
 };
 
 /*
@@ -120,6 +121,8 @@ struct pk_wl {
 	void *commit_data;
 	pk_wl_client_cb client_cb;
 	void *client_data;
+	pk_wl_title_cb title_cb;
+	void *title_data;
 	struct pk_dmabuf_ctx *dmabuf; /* NULL = ingen zwp_linux_dmabuf_v1 */
 };
 
@@ -1303,12 +1306,33 @@ static void bind_seat(struct wl_client *c, void *data, uint32_t version, uint32_
 
 /* ---- xdg_shell ---- */
 
+/* Titel eller app_id (dst) satt till v: sparas i klienten och går till title_cb om den ändrats. */
+static void set_name(struct surf *s, char *dst, const char *v)
+{
+	char buf[PK_WL_TITLE_MAX];
+	snprintf(buf, sizeof(buf), "%s", v ? v : "");
+	if (!strcmp(dst, buf))
+		return;
+	memcpy(dst, buf, sizeof(buf));
+	if (s->wl->title_cb)
+		s->wl->title_cb(s->wl->title_data, s->cl->client, s->cl->title, s->cl->app_id);
+}
+
 /* Toplevelns önskemål ignoreras (storleken är appytans), utom helskärm: den blir ett tillstånd i
- * configure i stället för MAXIMIZED (SDL slår annars av helskärmen igen). */
+ * configure i stället för MAXIMIZED (SDL slår annars av helskärmen igen), och titel och app_id,
+ * som skalet får (pk_wl_set_title_cb). */
 static int toplevel_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
 			     union wl_argument *args)
 {
 	struct surf *s = wl_resource_get_user_data(target);
+	if (s && !strcmp(msg->name, "set_title")) {
+		set_name(s, s->cl->title, args[0].s);
+		return 0;
+	}
+	if (s && !strcmp(msg->name, "set_app_id")) {
+		set_name(s, s->cl->app_id, args[0].s);
+		return 0;
+	}
 	bool set = !strcmp(msg->name, "set_fullscreen");
 	if (!s || (!set && strcmp(msg->name, "unset_fullscreen")))
 		return inert_dispatch(impl, target, opcode, msg, args);
@@ -1762,6 +1786,12 @@ void pk_wl_set_client_cb(struct pk_wl *wl, pk_wl_client_cb cb, void *data)
 {
 	wl->client_cb = cb;
 	wl->client_data = data;
+}
+
+void pk_wl_set_title_cb(struct pk_wl *wl, pk_wl_title_cb cb, void *data)
+{
+	wl->title_cb = cb;
+	wl->title_data = data;
 }
 
 void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data)

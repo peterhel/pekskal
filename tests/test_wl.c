@@ -61,6 +61,17 @@ static int failed, checks;
 		}                                                                          \
 	} while (0)
 
+#define CHECK_STR(a, b)                                                                    \
+	do {                                                                               \
+		const char *_a = (a), *_b = (b);                                           \
+		checks++;                                                                  \
+		if (strcmp(_a, _b)) {                                                      \
+			failed++;                                                          \
+			fprintf(stderr, "%s:%d: FEL: %s = '%s', väntade '%s'\n", __FILE__,  \
+				__LINE__, #a, _a, _b);                                     \
+		}                                                                          \
+	} while (0)
+
 #define SCREEN_W 800
 #define SCREEN_H 1280
 /* Appen under en statusrad, tangentbordet över appens nedre del. */
@@ -1829,7 +1840,7 @@ static void test_integration(void)
 	pump(c, NULL);
 	CHECK(S.app.cur >= 0);
 	CHECK(S.ui.home.app_shown);
-	CHECK(!strcmp(S.ui.home.app_name, PK_APP_UNKNOWN_NAME));
+	CHECK(!strcmp(S.ui.home.app_name, "test")); /* klientens titel */
 	CHECK(st.activated && st.configures > cfg);
 	CHECK_EQ(st.enters, 2);
 	/* Bilden sparades inte medan den var dold: klienten ritar efter configure, och hela
@@ -2810,6 +2821,79 @@ static void test_unknown_full(void)
 	app_rig_close();
 }
 
+/* En klient från socketen heter som sin titel, utan titel som appen i listan som dess app_id pekar
+ * ut (namn eller program), annars som sitt app_id; rutan och raden följer med, och en ny lista gör
+ * inte klienten till appen med samma namn. */
+static void test_unknown_title(void)
+{
+	if (app_rig_open())
+		return;
+	struct pk_applist l = { .n = 0 };
+	pk_applist_parse(&l, "Musik|env A=1 exec /usr/bin/pkmusik --radio", "test", stderr);
+	pk_applist_parse(&l, "Kalkyl|true", "test", stderr);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	struct tc_state st;
+	struct tc *c = connect_client(&st);
+	pump(c, NULL);
+	const int i = 2;
+	CHECK(S.app.e[i].used && S.app.e[i].foreign);
+	CHECK_STR(S.app.e[i].name, PK_APP_UNKNOWN_NAME);
+	tc_make_toplevel(c); /* titeln "test" */
+	pump(c, NULL);
+	CHECK_STR(S.app.e[i].name, "test");
+	CHECK_STR(S.ui.home.tile[i].name, "test");
+	CHECK(S.ui.home.tile[i].running);
+
+	/* Utan titel: app_id mot listans program, sedan dess namn (skiftläge spelar ingen roll), sedan
+	 * app_id som det är. */
+	tc_set_title(c, "");
+	tc_set_app_id(c, "pkmusik");
+	pump(c, NULL);
+	CHECK_STR(S.ui.home.tile[i].name, "Musik");
+	tc_set_app_id(c, "kalkyl");
+	pump(c, NULL);
+	CHECK_STR(S.ui.home.tile[i].name, "Kalkyl");
+	tc_set_app_id(c, "org.ex.Spel");
+	pump(c, NULL);
+	CHECK_STR(S.ui.home.tile[i].name, "org.ex.Spel");
+	tc_set_app_id(c, "");
+	pump(c, NULL);
+	CHECK_STR(S.ui.home.tile[i].name, PK_APP_UNKNOWN_NAME);
+
+	/* En lång titel kapas mellan två tecken. */
+	char lng[128] = "";
+	for (int k = 0; k < 40; k++)
+		strcat(lng, "å");
+	tc_set_title(c, lng);
+	pump(c, NULL);
+	size_t n = strlen(S.app.e[i].name);
+	CHECK(n > 0 && n < PK_APP_NAME_MAX && n % 2 == 0);
+	CHECK(!strncmp(S.app.e[i].name, lng, n));
+
+	/* Visad: raden överst följer titeln. */
+	struct pk_rect area = pk_ui_app_area(&S.ui);
+	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	pk_app_show(&S.app, i);
+	pump(c, NULL);
+	CHECK_EQ(S.app.cur, i);
+	tc_set_title(c, "Kalkyl");
+	pump(c, NULL);
+	CHECK_STR(S.ui.home.app_name, "Kalkyl");
+	CHECK_STR(S.ui.home.tile[i].name, "Kalkyl");
+
+	/* Listan läses om: klienten står kvar som sig själv, listans Kalkyl har sin egen ruta. */
+	pk_app_update_apps(&S.app, &l);
+	CHECK(S.app.e[i].foreign && S.app.e[i].unknown);
+	CHECK(!S.app.e[1].unknown);
+	CHECK_STR(S.app.e[1].name, "Kalkyl");
+
+	tc_disconnect(c);
+	pump(NULL, NULL);
+	CHECK(!S.app.e[i].used);
+	app_rig_close();
+}
+
 /* En app vars klient försvunnit (protokollfel) men vars process lever: rutan stänger processen
  * (SIGTERM direkt, rutan markerad som 'stänger') och kan sedan starta den igen. */
 static void test_orphan_process(void)
@@ -3368,6 +3452,7 @@ int main(void)
 	test_apps_switch();
 	test_loader();
 	test_unknown_full();
+	test_unknown_title();
 	test_app_remap();
 	test_orphan_process();
 	test_apps_reload();

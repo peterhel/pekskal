@@ -485,6 +485,16 @@ void tc_make_toplevel(struct tc *c)
 	wl_surface_commit(surf);
 }
 
+void tc_set_title(struct tc *c, const char *title)
+{
+	xdg_toplevel_set_title(c->win[c->cur].top, title);
+}
+
+void tc_set_app_id(struct tc *c, const char *app_id)
+{
+	xdg_toplevel_set_app_id(c->win[c->cur].top, app_id);
+}
+
 void tc_fullscreen(struct tc *c, bool on)
 {
 	if (on)
