@@ -19,6 +19,7 @@
 #include <sound/tlv.h>
 
 #include "audio.h"
+#include "battery.h"
 #include "display.h"
 #include "metakey.h"
 #include "mixer.h"
@@ -897,6 +898,96 @@ static void test_home_field(void)
 	rig_close(&r);
 }
 
+/* Pixlar med färgen c i a på skärmen. */
+static int color_px(struct rig *r, struct pk_rect a, uint32_t c)
+{
+	int n = 0;
+	for (int y = a.y; y < a.y + a.h; y++)
+		for (int x = a.x; x < a.x + a.w; x++)
+			n += screen_px(r, x, y) == c;
+	return n;
+}
+
+/* Batterifältet: till vänster om volymen, längst till höger utan den; ritas bara vid ändring. */
+static void test_home_battery(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	struct pk_home *h = &r.ui.home;
+	int bw = h->bat.w;
+	CHECK_EQ(bw, pk_mm_rect(&r.m, 107 - 24 - 26, 0, 26, 12).w);
+	struct pk_rect right = { 800 - bw, h->line.y, bw, h->line.h };
+	CHECK_EQ(dark_px(&r, right), 0); /* inget batteri: inget fält */
+
+	/* Utan mixer: längst till höger. Bara textraden är skadad. */
+	pk_home_set_battery(h, 80, false, false, false);
+	CHECK_EQ(r.c.cur.n, 1);
+	CHECK(pk_rect_contains(h->line, r.c.cur.r[0]));
+	CHECK_EQ(h->bat.x, 800 - bw);
+	frame(&r);
+	int field = dark_px(&r, right);
+	CHECK(field > 50);
+	pk_home_set_battery(h, 80, false, false, false); /* samma: inget ritas */
+	CHECK(!pk_comp_has_damage(&r.c));
+
+	/* Med volymfältet: batteriet till vänster om det. */
+	pk_home_set_volume(h, 45, false);
+	CHECK_EQ(h->bat.x, h->vol.x - bw);
+	frame(&r);
+	struct pk_rect bat = h->bat;
+	CHECK_EQ(dark_px(&r, bat), field);
+	CHECK(dark_px(&r, h->vol) > 50);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri.ppm"), 0);
+
+	/* Uppskattat: '~' före procenten, fler mörka pixlar. */
+	pk_home_set_battery(h, 80, true, false, false);
+	frame(&r);
+	CHECK(dark_px(&r, bat) > field);
+	/* Laddar: en grön blixt. */
+	CHECK_EQ(color_px(&r, bat, 0x209030), 0);
+	pk_home_set_battery(h, 80, true, true, false);
+	frame(&r);
+	CHECK(color_px(&r, bat, 0x209030) > 10);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri-laddar.ppm"), 0);
+	/* Lågt: rött, inte svart. */
+	CHECK_EQ(color_px(&r, bat, 0xd01010), 0);
+	pk_home_set_battery(h, 7, false, false, true);
+	frame(&r);
+	CHECK(color_px(&r, bat, 0xd01010) > 50);
+	CHECK_EQ(color_px(&r, bat, 0x101010), 0);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri-lagt.ppm"), 0);
+
+	/* Lång text ritas inte in i batterifältet. */
+	for (int i = 0; i < 60; i++)
+		pk_home_type(h, "m", 'm');
+	pk_home_set_battery(h, 80, false, false, false);
+	frame(&r);
+	CHECK_EQ(dark_px(&r, bat), field);
+
+	/* Med en app visad: inget fält, och ingen ritning när nivån ändras. */
+	pk_home_set_app_shown(h, "Terminal");
+	frame(&r);
+	pk_home_set_battery(h, 60, false, false, false);
+	CHECK(!pk_comp_has_damage(&r.c));
+	pk_home_set_app_shown(h, NULL);
+	frame(&r);
+	CHECK(dark_px(&r, bat) > 50);
+
+	/* Tryck på batterifältet tar hemmet inte (det är inget). */
+	struct pk_touch_event ev = tev(PK_TOUCH_DOWN, 0, bat.x + bat.w / 2, bat.y + bat.h / 2);
+	CHECK(!pk_home_touch(h, &ev));
+
+	/* Borta: fältet försvinner, texten får platsen. */
+	pk_home_set_battery(h, -1, false, false, false);
+	frame(&r);
+	CHECK(dark_px(&r, bat) > 0); /* texten: m-en når hit */
+	pk_home_type(h, "", PK_KEY_RETURN);
+	frame(&r);
+	CHECK_EQ(dark_px(&r, bat), 0);
+	rig_close(&r);
+}
+
 /* ---- Allt ihop: knappar, uttag, list och fält mot det falska kortet ---- */
 
 static struct input_event iev(unsigned type, unsigned code, int value)
@@ -1302,7 +1393,7 @@ static void test_audio_parse(void)
 	CHECK_EQ(pk_audio_parse_status("access: RW_INTERLEAVED\n", &hw), PK_PCM_OPEN);
 }
 
-/* Upptäckten: RUNNING med samma hw_ptr i mer än 2 s, lästa var 1 s medan något är öppet. */
+/* Upptäckten: RUNNING med samma hw_ptr i mer än 2 s, lästa var 1 s medan något spelar. */
 static void test_audio_detect(void)
 {
 	char root[] = "audio_XXXXXX", dir[64], path[128];
@@ -1351,13 +1442,16 @@ static void test_audio_detect(void)
 	pk_audio_tick(&a, t + 4000 * MS);
 	CHECK_EQ(F.hung, 1); /* börjar räkna om */
 
-	/* Still men inte RUNNING (paus): inget häng. */
+	/* Still men inte RUNNING (paus): inget häng, och läses var 5 s i stället för var 1 s. */
 	t += 10000 * MS;
 	status(path, "PAUSED", 500);
-	for (int i = 0; i < 5; i++)
+	for (int i = 0; i < 5; i++) {
 		pk_audio_tick(&a, t + i * 1000 * MS);
+		CHECK_EQ(pk_audio_deadline(&a), t + PK_AUDIO_IDLE_MS * MS);
+	}
 	CHECK_EQ(F.hung, 1);
 	CHECK(a.active);
+	CHECK(!pk_audio_playing(&a));
 
 	/* Stängd: vila igen. */
 	t += 10000 * MS;
@@ -1387,6 +1481,7 @@ static void test_audio_detect(void)
 	status(path, "RUNNING", 1);
 	pk_audio_tick(&a, t + 1000 * MS);
 	CHECK(a.active);
+	CHECK(pk_audio_playing(&a));
 	CHECK_EQ(pk_audio_deadline(&a), t + 2000 * MS);
 	close(fd);
 	write_file(path, "closed\n");
@@ -1455,6 +1550,7 @@ static void test_audio_params_log(void)
 		status(path, "SETUP", 0); /* öppen, inga parametrar än */
 		t += PK_AUDIO_IDLE_MS * MS;
 		pk_audio_tick(&a, t);
+		t += (PK_AUDIO_IDLE_MS - 1000) * MS; /* öppen utan att spela: nästa läsning efter 5 s */
 		write_file(params, "access: MMAP_INTERLEAVED\nformat: S16_LE\nsubformat: STD\nchannels: 2\n"
 				   "rate: 48000 (48000/1)\nperiod_size: 960\nbuffer_size: 7680\n");
 		for (int i = 1; i <= 3; i++) {
@@ -2011,6 +2107,273 @@ static void test_audio_write(void)
 	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1);
 }
 
+/* ---- Batteriet mot en falsk power_supply-katalog ---- */
+
+static void supply(const char *root, const char *name, const char *file, const char *text)
+{
+	char path[256];
+	snprintf(path, sizeof(path), "%s/%s", root, name);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/%s/%s", root, name, file);
+	write_file(path, text);
+}
+
+static void supply_rm(const char *root, const char *name, const char *file)
+{
+	char path[256];
+	snprintf(path, sizeof(path), "%s/%s/%s", root, name, file);
+	unlink(path);
+}
+
+/* Allt som loggats hittills i log (öppnad med w+). */
+static const char *logged(FILE *log)
+{
+	static char buf[4096];
+	fflush(log);
+	long n = ftell(log);
+	rewind(log);
+	size_t got = fread(buf, 1, n < (long)sizeof(buf) - 1 ? (size_t)n : sizeof(buf) - 1, log);
+	buf[got] = 0;
+	fseek(log, 0, SEEK_END);
+	return buf;
+}
+
+static void test_battery_ocv(void)
+{
+	CHECK_EQ(pk_battery_ocv_pct(4300000), 100);
+	CHECK_EQ(pk_battery_ocv_pct(4200000), 100);
+	CHECK_EQ(pk_battery_ocv_pct(4065000), 83); /* plattan med fast mätare: 75–85 % */
+	CHECK_EQ(pk_battery_ocv_pct(3840000), 50);
+	CHECK_EQ(pk_battery_ocv_pct(3700000), 12);
+	CHECK_EQ(pk_battery_ocv_pct(3000000), 0);
+	for (long uv = 3000000; uv < 4300000; uv += 1000)
+		CHECK(pk_battery_ocv_pct(uv) <= pk_battery_ocv_pct(uv + 1000));
+}
+
+static void test_battery(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	char root[] = "bat_XXXXXX";
+	CHECK(mkdtemp(root) != NULL);
+	supply(root, "axp288_fuel_gauge", "type", "Battery\n");
+	supply(root, "axp288_fuel_gauge", "capacity", "45\n");
+	supply(root, "axp288_fuel_gauge", "status", "Discharging\n");
+	supply(root, "axp288_charger", "type", "USB\n");
+	supply(root, "axp288_charger", "online", "0\n");
+	supply(root, "ac", "type", "Mains\n"); /* ingen online-fil: ingen laddare */
+	FILE *log = fopen("batteri.log", "w+");
+	CHECK(log != NULL);
+	struct pk_home *h = &r.ui.home;
+	struct pk_battery b;
+	uint64_t t = 1000 * MS;
+	CHECK_EQ(pk_battery_init(&b, &r.ui, root, log, t), 0);
+	CHECK_EQ(b.ncharger, 1);
+	CHECK_EQ(h->bat_pct, 45);
+	CHECK(!h->bat_est && !h->bat_charging && !h->bat_low);
+	CHECK(!pk_note_visible(&b.note));
+	CHECK(strstr(logged(log), "batteriet 45 %, Discharging, laddaren ur") != NULL);
+	CHECK_EQ(pk_battery_deadline(&b), t + 30000 * MS);
+	frame(&r);
+
+	/* Läses bara var 30:e s; samma värden ritar inget. */
+	supply(root, "axp288_fuel_gauge", "capacity", "44\n");
+	pk_battery_tick(&b, t + 29999 * MS);
+	CHECK_EQ(h->bat_pct, 45);
+	CHECK(!pk_comp_has_damage(&r.c));
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 44);
+	CHECK_EQ(r.c.cur.n, 1);
+	CHECK(pk_rect_contains(h->line, r.c.cur.r[0]));
+	frame(&r);
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK(!pk_comp_has_damage(&r.c));
+
+	/* Status Charging räcker inte: blixten bara på online = 1, och övergången loggas. */
+	supply(root, "axp288_fuel_gauge", "status", "Charging\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK(!h->bat_charging);
+	CHECK(strstr(logged(log), "batteriet Discharging -> Charging, 44 %") != NULL);
+	supply(root, "axp288_charger", "online", "1\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK(h->bat_charging);
+	CHECK(strstr(logged(log), "laddaren i (online = 1)") != NULL);
+	supply(root, "axp288_charger", "online", "0\n");
+	supply(root, "axp288_fuel_gauge", "status", "Discharging\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK(!h->bat_charging);
+	CHECK(strstr(logged(log), "laddaren ur (online = 0)") != NULL);
+
+	/* Under 15 %: rött och en notis, en gång. */
+	supply(root, "axp288_fuel_gauge", "capacity", "14\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK(h->bat_low);
+	CHECK(pk_note_visible(&b.note));
+	CHECK_EQ(b.warned, PK_BAT_LOW);
+	CHECK_EQ(pk_battery_deadline(&b), t + PK_NOTE_SHOW_US);
+	frame(&r);
+	CHECK_EQ(screen_px(&r, 2, b.note.rect.y + 2), 0x901010);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "batteri-notis.ppm"), 0);
+	pk_battery_tick(&b, t + PK_NOTE_SHOW_US);
+	CHECK(!pk_note_visible(&b.note));
+	CHECK_EQ(pk_battery_deadline(&b), t + 30000 * MS);
+	supply(root, "axp288_fuel_gauge", "capacity", "10\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK(!pk_note_visible(&b.note));
+	/* Under 5 %: en notis till. Ett tryck på den gömmer den; samma fingers UP är notisens. */
+	supply(root, "axp288_fuel_gauge", "capacity", "4\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK(pk_note_visible(&b.note));
+	CHECK_EQ(b.warned, PK_BAT_CRIT);
+	struct pk_touch_event ev = tev(PK_TOUCH_DOWN, 3, 400, b.note.rect.y + 5);
+	CHECK(pk_battery_touch(&b, &ev));
+	CHECK(!pk_note_visible(&b.note));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_battery_touch(&b, &ev));
+	ev.type = PK_TOUCH_DOWN;
+	CHECK(!pk_battery_touch(&b, &ev)); /* gömd: tar inget */
+	supply(root, "axp288_fuel_gauge", "capacity", "3\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK(!pk_note_visible(&b.note));
+	/* Laddaren i: inte rött, och nästa gång det blir lågt kommer notisen igen. */
+	supply(root, "axp288_charger", "online", "1\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK(!h->bat_low && h->bat_charging);
+	CHECK_EQ(b.warned, 0);
+	supply(root, "axp288_charger", "online", "0\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK(pk_note_visible(&b.note));
+
+	/* Skärmen av: en synlig notis göms, och den nya tänder inget och har ingen timer; bara
+	 * 30 s-läsningen. Den visas när skärmen tänds. */
+	pk_battery_set_asleep(&b, true, t);
+	CHECK(!pk_note_visible(&b.note));
+	CHECK_EQ(pk_battery_deadline(&b), t + 30000 * MS);
+	supply(root, "axp288_charger", "online", "1\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	supply(root, "axp288_charger", "online", "0\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(b.warned, PK_BAT_CRIT);
+	CHECK(!pk_note_visible(&b.note));
+	CHECK_EQ(pk_battery_deadline(&b), t + 30000 * MS);
+	pk_battery_set_asleep(&b, false, t + 1000 * MS);
+	CHECK(pk_note_visible(&b.note));
+	CHECK_EQ(pk_battery_deadline(&b), t + 1000 * MS + PK_NOTE_SHOW_US);
+	CHECK(b.held[0] == 0);
+
+	/* capacity går inte att läsa: fältet försvinner. */
+	supply_rm(root, "axp288_fuel_gauge", "capacity");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, -1);
+	fclose(log);
+	rig_close(&r);
+}
+
+/* Mätaren står still under urladdning: efter 30 min en uppskattning ur voltage_now. */
+static void test_battery_stuck(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	char root[] = "bat_XXXXXX";
+	CHECK(mkdtemp(root) != NULL);
+	supply(root, "BAT0", "type", "Battery\n");
+	supply(root, "BAT0", "capacity", "7\n");
+	supply(root, "BAT0", "status", "Discharging\n");
+	FILE *log = fopen("batteri.log", "w+");
+	CHECK(log != NULL);
+	struct pk_home *h = &r.ui.home;
+	struct pk_battery b;
+	uint64_t t0 = 1000 * MS, t = t0;
+	CHECK_EQ(pk_battery_init(&b, &r.ui, root, log, t), 0);
+	CHECK_EQ(b.ncharger, 0);
+	/* Utan voltage_now: ingen uppskattning hur länge det än står still. */
+	for (t = t0; t <= t0 + 31 * 60000 * MS; t += 30000 * MS)
+		pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 7);
+	CHECK(!h->bat_est && h->bat_low);
+
+	supply(root, "BAT0", "voltage_now", "4065000\n");
+	pk_battery_init(&b, &r.ui, root, log, t0); /* från början igen, nu med spänning */
+	for (t = t0; t <= t0 + 30 * 60000 * MS; t += 30000 * MS)
+		pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 7); /* precis 30 min: inte än */
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 85);
+	CHECK(h->bat_est && !h->bat_low);
+	CHECK(strstr(logged(log), "har stått på 7 % i 30 min under urladdning; voltage_now 4.065 V ger ~85 %") != NULL);
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri-uppskattat.ppm"), 0);
+
+	/* Medelvärde över 1 min och hysteres: siffran byts först när den skiljer 4 från den som visas. */
+	supply(root, "BAT0", "voltage_now", "4040000\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 85); /* medel ~4,057 V = 83 */
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 85); /* medel ~4,048 V = 82 */
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 80); /* bara 4,040 V kvar = 81 */
+	supply(root, "BAT0", "voltage_now", "3980000\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 80); /* medel 4,020 V = 80 */
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 80); /* medel 4,000 V = 78 */
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 75); /* 3,980 V = 75 */
+
+	/* Laddaren (status) och capacity som rör sig: uppskattningen slutar. */
+	supply(root, "BAT0", "status", "Charging\n");
+	t += 30000 * MS;
+	pk_battery_tick(&b, t);
+	CHECK_EQ(h->bat_pct, 7);
+	CHECK(!h->bat_est && h->bat_charging); /* utan laddare i sysfs: status */
+	CHECK(strstr(logged(log), "capacity visas igen (7 %, Charging)") != NULL);
+	fclose(log);
+	rig_close(&r);
+}
+
+/* Inget batteri (en stationär dator, eller ingen katalog alls): inget fält, ingen läsning. */
+static void test_battery_none(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	char root[] = "bat_XXXXXX";
+	CHECK(mkdtemp(root) != NULL);
+	supply(root, "ACAD", "type", "Mains\n");
+	supply(root, "ACAD", "online", "1\n");
+	supply(root, "hidpp_battery_0", "type", "Battery\n"); /* en mus utan capacity */
+	struct pk_battery b;
+	CHECK_EQ(pk_battery_init(&b, &r.ui, root, NULL, 1000 * MS), 0);
+	CHECK_EQ(r.ui.home.bat_pct, -1);
+	CHECK_EQ(pk_battery_deadline(&b), 0);
+	CHECK(!pk_comp_has_damage(&r.c));
+	CHECK_EQ(pk_battery_init(&b, &r.ui, "finns-inte", NULL, 1000 * MS), 0);
+	CHECK_EQ(pk_battery_deadline(&b), 0);
+	rig_close(&r);
+}
+
 int main(void)
 {
 	test_metakey();
@@ -2025,6 +2388,11 @@ int main(void)
 	test_volkeys();
 	test_volbar();
 	test_home_field();
+	test_home_battery();
+	test_battery_ocv();
+	test_battery();
+	test_battery_stuck();
+	test_battery_none();
 	test_volume();
 	test_audio_parse();
 	test_audio_detect();

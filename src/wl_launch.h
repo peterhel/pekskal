@@ -24,7 +24,8 @@ struct pk_launch_user {
  * som skalets användare. -1 om skalet är root och användaren inte finns eller är root.
  */
 int pk_launch_user(struct pk_launch_user *u, const char *name);
-/* Starta cmd med fd (ena änden av en socketpair) som WAYLAND_SOCKET. pid, eller -1 vid fel. */
-pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd);
+/* Starta cmd med fd (ena änden av en socketpair) som WAYLAND_SOCKET, i cgroup-katalogen cgroup
+ * (NULL = skalets). pid, eller -1 vid fel. */
+pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd, const char *cgroup);
 
 #endif

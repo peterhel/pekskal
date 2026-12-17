@@ -32,14 +32,25 @@ Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
               [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
               [--card-id rt5640] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
-              [--ctl /run/pekskal/ctl] [--wake-sock /run/pekskal-wake.sock] [--power DEV]
+              [--ctl /run/pekskal/ctl] [--wake-sock /run/pekskal-wake.sock] [--power DEV] [--cgroup KATALOG]
+              [--sleep-governor powersave] [--suspend-s 120] [--no-inhibit]
 
-Hemmet visar en ruta per app (så många som ryms mellan textraden och tangentbordet). Listan
-läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal/apps.conf` (samma
+Hemmet är en dashboard under textraden, uppifrån och ned: **Spelas just nu** (apparna som kör,
+en rad med större rutor, 20 mm), **Senast använda** (de senast visade som inte kör, högst en rad
+och fem), och sedan en rubrik och ett rutnät (16 mm) per kategori ur `|kat=` i listan, i den
+ordning kategorierna först förekommer; appar utan `kat=` hamnar sist under **Övrigt**. En tom
+sektion syns inte. Ryms inte allt rullar hemmet med fingret (rör det sig mer än 3 mm är det en
+rullning och inget tryck, ingen tröghet); ett tryck markerar då rutan direkt och startar appen när
+fingret lyfts. Ryms allt verkar trycket direkt som förut. Rullningen flyttar bildens pixlar och
+ritar bara remsan som blir synlig; textraden ritas inte om. Tangentbordet syns bara under en
+stående app: på hemmet skrev det bara i textraden, och utan det får dashboarden ytan ned till
+skärmens kant (på plattan 160 mm i stället för 120). Senast-listan sparas i
+`/var/lib/pekskal/senast` (ett namn per rad, skriven till en ny fil och flyttad på plats), högst
+var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal/apps.conf` (samma
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|icon=VÄRDE][|push=APPID]
+    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|bakgrund][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
@@ -128,6 +139,16 @@ hemmet visar högtalarfältet till höger i textraden nivån och visar listen vi
 Nivån sparas inte av skalet. `--verbose` loggar kortens och mixerns elementnamn, och switchar som
 saknas (på SST finns de bara i UCM).
 
+Batteri: på hemmet står batteriet till vänster om högtalarfältet (ikon och procent). Skalet letar
+vid start i `/sys/class/power_supply` efter ett batteri (`type` = Battery med `capacity`, på plattan
+`axp288_fuel_gauge`) och laddare (andra typer med `online`, `axp288_charger`), och läser dem var
+30:e s; fältet ritas om bara när något ändras. Inget batteri = inget fält. Blixten syns bara när en
+laddare har `online` = 1 (plattans `status` kan säga Charging ändå); övergångarna loggas. Plattans
+mätare kan fastna (7 % i timmar medan `voltage_now` sa ~4,07 V): har `capacity` stått still i mer
+än 30 min under urladdning visas i stället en uppskattning ur spänningen (Li-ion-kurva, medelvärde
+över 1 min, steg om 5), som `~80 %`, och det loggas. Under 15 % utan laddare blir fältet rött och
+en notis syns under textraden i 6 s (tryck gömmer den), en gång; under 5 % en gång till.
+
 Strömknappen (första `/dev/input/event*` med `KEY_POWER` som inte är pekskärmen eller
 volymknapparna, eller `--power DEV`; `--power ""` = rör den inte) tas ifrån logind med
 `EVIOCGRAB`, annars stänger logind av plattan vid ett tryck (`HandlePowerKey=poweroff`). Går det
@@ -143,12 +164,42 @@ loggen); går kommandot fel stängs menyn och skalet går vidare. Starta om skal
 rent (CRTC:n återställs) med status 75, och systemd startar det igen (se nedan); musiken i
 pkspelare är en egen tjänst och spelar vidare.
 
+### Skärmen av: allt sover utom ljudet
+
+Med skärmen av ska bara musiken (pkspelare, en egen tjänst) kosta batteri:
+
+- Apparna fryses. Varje app som skalet startar läggs i en egen cgroup, `app-<ruta>` under skalets
+  egen (`/proc/self/cgroup`, eller `--cgroup KATALOG`; `--cgroup ""` = av), och barnet flyttar
+  sig dit självt före exec. Skärmen av: `1` till `cgroup.freeze`, på: `0`. Appar med
+  `|bakgrund` i listan fryses inte (t.ex. en telefon), inte heller klienter som skalet inte
+  startat (en rad i loggen). En app som stängs tinas först. `pekskal.service` har
+  `Delegate=yes`. Vid start och avslut tinas och tas `app-*` bort.
+- CPU:n: governor `powersave` (`--sleep-governor NAMN`, t.ex. `conservative` om ljudet hackar;
+  `""` = rör inte) i alla `cpufreq/policy*`, tillbaka till den gamla när skärmen tänds och vid
+  avslut. De gamla står i `/run/pekskal-governor` medan skärmen är av; dör skalet läser nästa
+  skal filen och skriver tillbaka dem.
+- Pekskärmen stängs av i kärnan (`1` till `inputN/inhibited`; `--no-inhibit` = läs och kasta som
+  förut). Nästa skal sätter den på igen om ett skal dött med skärmen av.
+- Inga timrar i onödan: ingen omritning, ljudvakten läser status-filerna var sekund bara medan en
+  pcm spelar (öppen men pausad: var 5:e s, ingen öppen: inte alls).
+- Har ingen pcm spelat (`RUNNING`) på 2 min (`--suspend-s S`, `0` = aldrig) med skärmen av:
+  suspend till s2idle (`freeze` till `/sys/power/state`). Spelar något blir det ingen suspend,
+  och inte heller medan någon är inloggad över SSH (en process `sshd-session`, eller `sshd: …@…`
+  i äldre OpenSSH): plattan vore annars onåbar tills knappen trycks. Går det inte, eller hålls
+  den vaken, försöker skalet igen efter 2 min. Strömknappen väcker plattan (skalet ser till att
+  knappens `power/wakeup` är `enabled` vid start), och efter väckningen tänds skärmen som vid
+  ett kort tryck; trycket som väckte plattan släcker den inte igen.
+
+`pkctl sleep-state` visar läget: `ok skärm=av frysta=Spel governor=policy0:powersave(var
+schedutil) suspend=om 87 s suspends=0 pek=avstängd`.
+
 ### Ljudet hänger sig
 
 Plattans ljudprocessor (SOF-DSP:n) kan hänga sig mitt i uppspelning:
 pcm:en står som `RUNNING` i `/proc/asound/cardN/pcm0p/sub0/status`, men `hw_ptr` rör sig inte, en
-ton loopar och volymen verkar inte. Skalet läser status-filerna var sekund medan någon pcm för
-uppspelning är öppen (att en öppnas syns med inotify på `/dev/snd`; i vila läses inget). Står en
+ton loopar och volymen verkar inte. Skalet läser status-filerna var sekund medan någon pcm
+spelar och var 5:e s medan en är öppen utan att spela (att en öppnas syns med inotify på
+`/dev/snd`; i vila läses inget). Står en
 `RUNNING` med samma `hw_ptr` i mer än 2 s loggas det (med `--verbose` loggas också varje öppnad
 pcm:s `hw_params` en gång: format, rate, kanaler, period och buffert), menyn visas som notis ('Ljudet hängde sig /
 Startar om ljudet …', bara om skärmen är på) och ljudet startas om. Starta om ljudet i menyn och
@@ -226,13 +277,14 @@ släpps in. Över SSH:
     sudo ./pkctl vol 40
     sudo ./pkctl back                  # Hem
     sudo ./pkctl show Musik            # visa, eller starta som ett tryck på rutan
-    sudo ./pkctl apps                  # en rad per app: namn, tillstånd, pid
+    sudo ./pkctl apps                  # en rad per app: namn, tillstånd, pid, senast=N, kat=Rubrik
     sudo ./pkctl state                 # volym, skalets RSS, visad app
     sudo ./pkctl power short           # som ett kort tryck på strömknappen: ok skärm av|på
     sudo ./pkctl power long            # som ett långt: ok meny
     sudo ./pkctl screen                # ok on|off
     sudo ./pkctl restart-shell         # som Starta om skalet: ok startar om skalet
     sudo ./pkctl restart-audio         # som Starta om ljudet: ok startar om ljudet
+    sudo ./pkctl sleep-state           # skärmen, frysta appar, governor, suspend-nedräkning
     sudo ./pkctl wake org.ex.chatt hög # som pkpush: väck appen med push=org.ex.chatt
 
 `wake APPID [hög]` kommer från pkpush (`apps/pkpush`) när ett push-meddelande kommit till en app

@@ -19,6 +19,9 @@
  *   Har ljudet hängt sig (pk_power_restart_audio med PK_POWER_AUDIO_NOTICE) visas samma meny som
  *   notis, med 'Ljudet hängde sig' överst, om skärmen är på; är den av startas ljudet om i
  *   mörkret. Ljudvaktens senare försök (PK_POWER_AUDIO_QUIET) visar ingenting.
+ * - med sleep (sleep.h) fryses apparna, CPU:n går ned och pekskärmen stängs av medan skärmen är av,
+ *   och spelar inget på 2 min blir det suspend. När plattan vaknat tänds skärmen, och det korta
+ *   trycket som väckte den (läst efter väckningen) släcker den inte igen.
  * Ingen klocka här inne: tiderna kommer utifrån; main väcker pk_power_tick vid pk_power_deadline.
  */
 #ifndef PK_POWER_H
@@ -59,6 +62,7 @@ typedef int (*pk_power_exec_fn)(void *data, char *const argv[]);
 typedef void (*pk_power_quit_fn)(void *data, int status);
 
 struct pk_audio;
+struct pk_sleep;
 struct pk_ui;
 struct pk_wl;
 struct pk_app;
@@ -70,6 +74,8 @@ struct pk_power {
 	struct pk_wl *wl;   /* NULL = inga klienter att strypa */
 	struct pk_app *app; /* apparna som stängs före omstart, NULL = inga */
 	struct pk_audio *audio; /* Starta om ljudet; NULL = går inte (menyn stängs) */
+	struct pk_sleep *sleep; /* skärmen av = allt sover utom ljudet; NULL = bara skärmen släcks */
+	uint64_t woke;          /* plattan vaknade då (suspend), 0 = inte nyss */
 	struct pk_font *font;
 	struct pk_metrics m;
 	struct pk_powerkey key;

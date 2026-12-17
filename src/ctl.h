@@ -18,7 +18,9 @@
  *   vol N                    volymen i procent (0 = tyst).
  *   back                     Hem.
  *   show NAMN                visa appen, eller starta den (som ett tryck på rutan).
- *   apps                     en rad per app: 'NAMN<tab>tillstånd [visas] [pid=N]'.
+ *   apps                     en rad per app: 'NAMN<tab>tillstånd [visas] [pid=N] [senast=N] kat=TEXT'.
+ *                            senast=1 är den senast visade; kat är rubriken på hemmet, sist på
+ *                            raden (den kan innehålla mellanslag).
  *   state                    'ok vol=… rss=…kB visad=NAMN|hem'.
  *   power short|long         som ett kort eller långt tryck på strömknappen. Svar 'ok skärm på|av',
  *                            'ok meny' eller 'ok meny stängd'.
@@ -28,6 +30,9 @@
  *                            'ok startar om skalet' direkt.
  *   restart-audio            som Starta om ljudet i strömmenyn (audio.h): menyn visar vad som
  *                            händer tills det är klart. Svar 'ok startar om ljudet' direkt.
+ *   sleep-state              vad som sover (sleep.h): 'ok skärm=på|av frysta=NAMN,…|- governor=…
+ *                            suspend=om N s|spelar|hålls (ssh)|aldrig|- suspends=N
+ *                            pek=avstängd|på|-'.
  *   wake APPID [hög]         från pkpush: väck appen med '|push=APPID' (wake.h). Svar 'ok kör NAMN',
  *                            'ok startar NAMN', 'fel ingen app med push=APPID' eller
  *                            'fel NAMN gick inte att starta'.
@@ -78,6 +83,7 @@ enum pk_ctl_op {
 	PK_CTL_RESTART_SHELL,
 	PK_CTL_META,
 	PK_CTL_RESTART_AUDIO,
+	PK_CTL_SLEEP_STATE,
 	PK_CTL_WAKE,
 };
 

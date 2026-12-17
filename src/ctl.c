@@ -15,6 +15,7 @@
 
 #include "pngw.h"
 #include "power.h"
+#include "sleep.h"
 #include "surface.h"
 #include "timelog.h"
 #include "utf8.h"
@@ -33,6 +34,7 @@ static const struct {
 	{ "show", PK_CTL_SHOW, 0 }, { "apps", PK_CTL_APPS, 0 }, { "state", PK_CTL_STATE, 0 },
 	{ "power", PK_CTL_POWER, 0 }, { "screen", PK_CTL_SCREEN, 0 }, { "restart-shell", PK_CTL_RESTART_SHELL, 0 },
 	{ "key-meta", PK_CTL_META, 0 }, { "restart-audio", PK_CTL_RESTART_AUDIO, 0 },
+	{ "sleep-state", PK_CTL_SLEEP_STATE, 0 },
 	{ "wake", PK_CTL_WAKE, 0 },
 };
 
@@ -139,7 +141,7 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 			k = (int)i;
 	if (k < 0) {
 		*err = "okänt kommando (shot, tap, drag, key, key-meta, vol, back, show, apps, state, power, screen, "
-		       "restart-shell, restart-audio, wake)";
+		       "restart-shell, restart-audio, sleep-state, wake)";
 		return -1;
 	}
 	c->op = cmds[k].op;
@@ -612,6 +614,13 @@ static void apps(struct pk_ctl *c, int fd)
 		n += snprintf(buf + n, sizeof(buf) - n, "\n%s\t%s%s", e->name, st, a->cur == i ? " visas" : "");
 		if (e->pid && n < (int)sizeof(buf))
 			n += snprintf(buf + n, sizeof(buf) - n, " pid=%d", (int)e->pid);
+		int rank = e->unknown ? -1 : pk_recent_rank(&a->recent, e->name);
+		if (rank >= 0 && n < (int)sizeof(buf))
+			n += snprintf(buf + n, sizeof(buf) - n, " senast=%d", rank + 1);
+		char cat[PK_HOME_NAME_MAX];
+		pk_home_cat_title(e->cat, cat, sizeof(cat));
+		if (n < (int)sizeof(buf))
+			n += snprintf(buf + n, sizeof(buf) - n, " kat=%s", cat);
 	}
 	reply(fd, "%s", buf);
 }
@@ -697,6 +706,20 @@ static void restart_shell(struct pk_ctl *c, int fd)
 		reply(fd, "ok startar om skalet");
 }
 
+/* Skärmen, de frysta apparna och sömnens governor och suspend. */
+static void sleep_state(struct pk_ctl *c, int fd)
+{
+	char frozen[PK_APP_MAX * PK_APP_NAME_MAX] = "", rest[512] = "governor=orörd suspend=- suspends=0 pek=-";
+	size_t n = 0;
+	for (int i = 0; i < PK_APP_MAX && n < sizeof(frozen); i++)
+		if (c->app->e[i].used && c->app->e[i].frozen)
+			n += snprintf(frozen + n, sizeof(frozen) - n, "%s%s", n ? "," : "", c->app->e[i].name);
+	if (c->power && c->power->sleep)
+		pk_sleep_describe(c->power->sleep, pk_now_us(), rest, sizeof(rest));
+	reply(fd, "ok skärm=%s frysta=%s %s", !c->power || pk_power_screen_on(c->power) ? "på" : "av", n ? frozen : "-",
+	      rest);
+}
+
 static void restart_audio(struct pk_ctl *c, int fd)
 {
 	if (!c->power || !c->power->audio)
@@ -759,6 +782,7 @@ static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 	case PK_CTL_POWER: power(c, fd, cmd.n[0]); break;
 	case PK_CTL_RESTART_SHELL: restart_shell(c, fd); break;
 	case PK_CTL_RESTART_AUDIO: restart_audio(c, fd); break;
+	case PK_CTL_SLEEP_STATE: sleep_state(c, fd); break;
 	case PK_CTL_META: {
 		enum pk_app_meta m = pk_app_meta(c->app, pk_now_us());
 		reply(fd, "ok %s", m == PK_APP_META_BAR ? "rad" : m == PK_APP_META_HOME ? "hem" : "inget");

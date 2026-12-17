@@ -72,6 +72,53 @@ static void stop_closing(struct pk_app_entry *e)
 	update_tile(e);
 }
 
+/* Senast-listans namn som rutor till hemmet; namn som inte har någon ruta hoppas över. */
+static void push_recent(struct pk_app *a)
+{
+	int tiles[PK_RECENT_MAX], n = 0;
+	for (int j = 0; j < a->recent.n; j++) {
+		for (int i = 0; i < PK_APP_MAX; i++) {
+			const struct pk_app_entry *e = &a->e[i];
+			if (e->used && !e->unknown && !strcmp(e->name, a->recent.name[j])) {
+				tiles[n++] = i;
+				break;
+			}
+		}
+	}
+	pk_home_set_recent(&a->ui->home, tiles, n);
+}
+
+static int on_recent_timeout(void *data)
+{
+	struct pk_app *a = data;
+	a->recent_armed = false;
+	if (a->recent.dirty && a->recent_path)
+		pk_recent_save(&a->recent, a->recent_path, stderr);
+	return 0;
+}
+
+/* Visad: först i listan, och spara om en stund (högst var recent_ms). */
+static void touch_recent(struct pk_app *a, const struct pk_app_entry *e)
+{
+	pk_recent_touch(&a->recent, e->name);
+	push_recent(a);
+	if (!a->recent.dirty || !a->recent_path || a->recent_armed)
+		return;
+	if (!a->recent_timer)
+		a->recent_timer = pk_wl_add_timer(a->wl, on_recent_timeout, a);
+	if (a->recent_timer) {
+		wl_event_source_timer_update(a->recent_timer, a->recent_ms > 0 ? a->recent_ms : 1);
+		a->recent_armed = true;
+	}
+}
+
+void pk_app_set_recent_path(struct pk_app *a, const char *path)
+{
+	a->recent_path = path;
+	if (path && !pk_recent_load(&a->recent, path, stderr))
+		push_recent(a);
+}
+
 void pk_app_show(struct pk_app *a, int i)
 {
 	struct pk_app_entry *e = i >= 0 && i < PK_APP_MAX && a->e[i].used && a->e[i].client ? &a->e[i] : NULL;
@@ -88,9 +135,12 @@ void pk_app_show(struct pk_app *a, int i)
 	pk_bar_hide(&a->bar);
 	pk_wl_show(a->wl, e ? e->client : NULL);
 	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, e != NULL);
-	/* Liggande täcker appytan tangentbordets plats: inget tangentbord. */
-	pk_surface_set_visible(a->ui->comp, PK_SURF_KBD, !(e && a->ui->comp->surf[PK_SURF_APP].rot));
+	/* Tangentbordet bara under en stående app: liggande täcker appytan dess plats, och på hemmet
+	 * skriver det bara i textraden, så där får dashboarden ytan. */
+	pk_surface_set_visible(a->ui->comp, PK_SURF_KBD, e && !a->ui->comp->surf[PK_SURF_APP].rot);
 	pk_home_set_app_shown(&a->ui->home, e ? e->name : NULL);
+	if (e && !e->unknown)
+		touch_recent(a, e);
 }
 
 static void on_key(void *data, const char *utf8, uint32_t keysym)
@@ -150,6 +200,34 @@ static int on_close_timeout(void *data)
 	return 0;
 }
 
+static void thaw(struct pk_app_entry *e)
+{
+	if (e->frozen && !pk_cg_freeze(e->a->cg, index_of(e->a, e), false))
+		fprintf(stderr, "pekskal: tinar %s\n", e->name);
+	e->frozen = false;
+}
+
+int pk_app_freeze(struct pk_app *a, bool frozen)
+{
+	int n = 0;
+	for (int i = 0; i < PK_APP_MAX; i++) {
+		struct pk_app_entry *e = &a->e[i];
+		if (!e->used)
+			continue;
+		if (!frozen) {
+			thaw(e);
+		} else if (e->unknown && e->client) {
+			fprintf(stderr, "pekskal: %s (en klient som skalet inte startat) fryses inte\n", e->name);
+		} else if (e->pid && !e->frozen && !e->background && e->in_cg && !e->closing) {
+			e->frozen = !pk_cg_freeze(a->cg, i, true);
+			if (e->frozen)
+				fprintf(stderr, "pekskal: fryser %s\n", e->name);
+		}
+		n += e->frozen;
+	}
+	return n;
+}
+
 void pk_app_close(struct pk_app *a, int i)
 {
 	if (i < 0 || i >= PK_APP_MAX || !a->e[i].used)
@@ -161,6 +239,7 @@ void pk_app_close(struct pk_app *a, int i)
 		a->pending = -1;
 	if ((!e->client && !e->pid) || e->closing)
 		return;
+	thaw(e); /* close och SIGTERM ska kunna tas emot */
 	if (!e->close_timer)
 		e->close_timer = pk_wl_add_timer(a->wl, on_close_timeout, e);
 	e->closing = 1;
@@ -216,7 +295,10 @@ static void launch(struct pk_app_entry *e, bool show)
 	pk_wl_set_mouse(a->wl, c, e->mouse);
 	if (e->audio && a->audio_sock)
 		pk_app_release_audio(a->audio_sock);
-	pid_t pid = pk_launch(e->cmd, &a->user, sv[1]);
+	char cg[PK_CG_PATH_MAX + 16];
+	e->in_cg = a->cg && !pk_cg_app_dir(a->cg, index_of(a, e), cg, sizeof(cg));
+	e->frozen = false;
+	pid_t pid = pk_launch(e->cmd, &a->user, sv[1], e->in_cg ? cg : NULL);
 	close(sv[1]); /* barnet har sin kopia; dör det får servern HUP och släpper klienten */
 	if (pid < 0)
 		return;
@@ -363,16 +445,19 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	int i = index_of(a, e);
 	uint32_t color = d->has_color ? d->color : PK_HOME_TILE_COLOR;
 	bool same = e->used && h->tile[i].used && !strcmp(e->name, d->name) && e->color == color && !strcmp(e->icon, d->icon);
+	pk_home_set_tile_cat(h, i, d->cat);
 	e->used = true;
 	e->unknown = false;
 	snprintf(e->name, sizeof(e->name), "%s", d->name);
 	snprintf(e->cmd, sizeof(e->cmd), "%s", d->cmd);
 	snprintf(e->icon, sizeof(e->icon), "%s", d->icon);
 	snprintf(e->push, sizeof(e->push), "%s", d->push);
+	snprintf(e->cat, sizeof(e->cat), "%s", d->cat);
 	e->color = color;
 	e->landscape = d->landscape;
 	e->audio = d->audio;
 	e->mouse = d->mouse;
+	e->background = d->background;
 	if (e->client)
 		pk_wl_set_mouse(a->wl, e->client, e->mouse);
 	if (same)
@@ -434,6 +519,7 @@ void pk_app_update_apps(struct pk_app *a, const struct pk_applist *l)
 			if (!placed[j])
 				fprintf(stderr, " %s%s", l->a[j].name, --left ? "," : "\n");
 	}
+	push_recent(a); /* rutorna kan ha bytt plats, och borttagna appar visas inte */
 	/* Var listan tom vid start är användaren inte prövad än. */
 	if (!a->can_launch && l->n > out && a->user_name)
 		a->can_launch = pk_launch_user(&a->user, a->user_name) == 0;
@@ -461,6 +547,12 @@ int pk_app_set_command(struct pk_app *a, const char *cmd, const char *user)
 
 void pk_app_finish(struct pk_app *a)
 {
+	if (a->recent.dirty && a->recent_path)
+		pk_recent_save(&a->recent, a->recent_path, stderr);
+	if (a->recent_timer)
+		wl_event_source_remove(a->recent_timer);
+	a->recent_timer = NULL;
+	a->recent_armed = false;
 	for (int i = 0; i < PK_APP_MAX; i++) {
 		struct pk_app_entry *e = &a->e[i];
 		if (e->launch_timer)
@@ -490,6 +582,10 @@ void pk_app_reap(struct pk_app *a)
 			continue;
 		}
 		e->pid = 0;
+		e->frozen = false;
+		if (e->in_cg)
+			pk_cg_remove(a->cg, index_of(a, e));
+		e->in_cg = false;
 		const char *early = e->launching ? " innan den visat något" : "";
 		if (WIFEXITED(status))
 			fprintf(stderr, "pekskal: %s (pid %d) avslutades med status %d%s\n", e->name, (int)pid,
@@ -517,7 +613,7 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 {
 	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .pending = -1, .launch_ms = PK_APP_LAUNCH_MS,
 			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .remap_ms = PK_APP_REMAP_MS,
-			      .audio_sock = PK_APP_AUDIO_SOCK };
+			      .audio_sock = PK_APP_AUDIO_SOCK, .recent_ms = PK_RECENT_SAVE_MS };
 	for (int i = 0; i < PK_APP_MAX; i++)
 		a->e[i].a = a;
 	struct pk_rect r = pk_ui_app_area(ui);
@@ -529,6 +625,8 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	pk_wl_configure(wl);
 	pk_kbd_set_on_key(&ui->kbd, on_key, a);
 	pk_home_set_on_app(&ui->home, on_app, a);
+	pk_surface_set_visible(ui->comp, PK_SURF_KBD, false);
+	pk_home_set_bottom(&ui->home, ui->comp->h);
 	a->remap_timer = pk_wl_add_timer(wl, on_remap_timeout, a);
 	pk_wl_set_map_cb(wl, on_map, a);
 	pk_wl_set_client_cb(wl, on_client, a);
