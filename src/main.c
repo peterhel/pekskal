@@ -589,10 +589,18 @@ static int sleep_suspend(void *data)
 	return pk_sleep_suspend_default(PK_SLEEP_POWER_STATE, stderr);
 }
 
+/* Ingen suspend medan någon är inloggad över SSH: plattan vore onåbar tills knappen trycks. */
+static const char *sleep_hold(void *data)
+{
+	(void)data;
+	return pk_sleep_ssh_sessions("/proc") ? "ssh" : NULL;
+}
+
 static const struct pk_sleep_ops sleep_ops = {
 	.freeze = sleep_freeze,
 	.playing = sleep_playing,
 	.suspend = sleep_suspend,
+	.hold = sleep_hold,
 };
 
 /* Sömnen: governor, pekskärmens inhibited, strömknappen som väckningskälla. */

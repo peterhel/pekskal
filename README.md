@@ -169,8 +169,10 @@ Med skärmen av ska bara musiken (pkspelare, en egen tjänst) kosta batteri:
 - Inga timrar i onödan: ingen omritning, ljudvakten läser status-filerna var sekund bara medan en
   pcm spelar (öppen men pausad: var 5:e s, ingen öppen: inte alls).
 - Har ingen pcm spelat (`RUNNING`) på 2 min (`--suspend-s S`, `0` = aldrig) med skärmen av:
-  suspend till s2idle (`freeze` till `/sys/power/state`). Spelar något blir det ingen suspend;
-  går det inte försöker skalet igen efter 2 min. Strömknappen väcker plattan (skalet ser till att
+  suspend till s2idle (`freeze` till `/sys/power/state`). Spelar något blir det ingen suspend,
+  och inte heller medan någon är inloggad över SSH (en process `sshd-session`, eller `sshd: …@…`
+  i äldre OpenSSH): plattan vore annars onåbar tills knappen trycks. Går det inte, eller hålls
+  den vaken, försöker skalet igen efter 2 min. Strömknappen väcker plattan (skalet ser till att
   knappens `power/wakeup` är `enabled` vid start), och efter väckningen tänds skärmen som vid
   ett kort tryck; trycket som väckte plattan släcker den inte igen.
 

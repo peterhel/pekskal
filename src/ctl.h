@@ -31,7 +31,8 @@
  *   restart-audio            som Starta om ljudet i strömmenyn (audio.h): menyn visar vad som
  *                            händer tills det är klart. Svar 'ok startar om ljudet' direkt.
  *   sleep-state              vad som sover (sleep.h): 'ok skärm=på|av frysta=NAMN,…|- governor=…
- *                            suspend=om N s|spelar|aldrig|- suspends=N pek=avstängd|på|-'.
+ *                            suspend=om N s|spelar|hålls (ssh)|aldrig|- suspends=N
+ *                            pek=avstängd|på|-'.
  *
  * Tryck och drag går genom samma väg som pekskärmen (touch-callbacken: volymlist, app,
  * tangentbord, tidslogg) men med en egen slot, PK_TOUCH_SYNTH_SLOT. Ett tryck eller drag åt

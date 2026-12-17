@@ -907,6 +907,7 @@ static void test_app_freeze(void)
 static struct {
 	int freezes, thaws, suspends, suspend_ret;
 	bool playing;
+	const char *hold;
 } Z;
 
 static void z_freeze(void *data, bool frozen)
@@ -931,7 +932,13 @@ static int z_suspend(void *data)
 	return Z.suspend_ret;
 }
 
-static const struct pk_sleep_ops z_ops = { z_freeze, z_playing, z_suspend };
+static const char *z_hold(void *data)
+{
+	(void)data;
+	return Z.hold;
+}
+
+static const struct pk_sleep_ops z_ops = { z_freeze, z_playing, z_suspend, z_hold };
 
 static void policy(const char *cpufreq, int n, const char *gov, const char *avail)
 {
@@ -1106,6 +1113,24 @@ static void test_sleep_suspend(void)
 	CHECK_EQ(sl.suspends, 1);
 	CHECK_EQ(pk_sleep_deadline(&sl), 0); /* skärmen tänds av power */
 
+	/* En SSH-session håller plattan vaken: ingen suspend, tiden räknas om, och sleep-state säger
+	 * varför. När den gått: suspend vid nästa tid. */
+	pk_sleep_screen(&sl, true, t);
+	pk_sleep_screen(&sl, false, t);
+	Z.hold = "ssh";
+	pk_sleep_describe(&sl, t, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=hålls (ssh)") != NULL);
+	CHECK(!pk_sleep_tick(&sl, t + sus));
+	CHECK_EQ(Z.suspends, 2);
+	CHECK_EQ(pk_sleep_deadline(&sl), t + 2 * sus);
+	CHECK(!pk_sleep_tick(&sl, t + 2 * sus));
+	CHECK_EQ(Z.suspends, 2);
+	Z.hold = NULL;
+	pk_sleep_describe(&sl, t + 2 * sus, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=om 120 s") != NULL);
+	CHECK(pk_sleep_tick(&sl, t + 3 * sus));
+	CHECK_EQ(Z.suspends, 3);
+
 	/* Spelar när skärmen släcks: ingen nedräkning förrän det slutar. Aldrig: suspend_ms 0. */
 	pk_sleep_screen(&sl, true, t);
 	Z.playing = true;
@@ -1164,6 +1189,54 @@ static void test_power_sleep(void)
 	rig_close();
 }
 
+/* SSH-sessioner mot en falsk /proc: sshd-session (OpenSSH 9.8+) och 'sshd: user@…' räknas; lyssnaren,
+ * '[priv]' och andra processer inte. */
+static void test_ssh_sessions(void)
+{
+	char root[] = "proc_XXXXXX", path[256];
+	CHECK(mkdtemp(root) != NULL);
+	static const struct {
+		const char *pid, *comm, *cmdline;
+	} p[] = {
+		{ "1", "systemd", "/sbin/init" },
+		{ "10", "sshd", "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups" },
+		{ "40", "sshd", "sshd: phablet [priv]" },
+		{ "50", "bash", "-bash" },
+	};
+	for (size_t i = 0; i < sizeof(p) / sizeof(p[0]); i++) {
+		snprintf(path, sizeof(path), "%s/%s", root, p[i].pid);
+		mkdir(path, 0755);
+		snprintf(path, sizeof(path), "%s/%s/comm", root, p[i].pid);
+		put(path, p[i].comm);
+		snprintf(path, sizeof(path), "%s/%s/cmdline", root, p[i].pid);
+		put(path, p[i].cmdline);
+	}
+	snprintf(path, sizeof(path), "%s/self", root);
+	mkdir(path, 0755);
+	CHECK_EQ(pk_sleep_ssh_sessions(root), 0);
+	CHECK_EQ(pk_sleep_ssh_sessions("finns-inte"), 0);
+
+	/* Ny: sshd-session. Äldre: 'sshd: phablet@pts/0' (argumenten med NUL emellan). */
+	snprintf(path, sizeof(path), "%s/20", root);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/20/comm", root);
+	put(path, "sshd-session\n");
+	CHECK_EQ(pk_sleep_ssh_sessions(root), 1);
+	snprintf(path, sizeof(path), "%s/30", root);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/30/comm", root);
+	put(path, "sshd\n");
+	snprintf(path, sizeof(path), "%s/30/cmdline", root);
+	FILE *f = fopen(path, "w");
+	if (f) {
+		fwrite("sshd: phablet@pts/0\0\0", 1, 21, f);
+		fclose(f);
+	}
+	CHECK_EQ(pk_sleep_ssh_sessions(root), 2);
+	snprintf(path, sizeof(path), "rm -rf %s", root);
+	CHECK_EQ(system(path), 0);
+}
+
 int main(void)
 {
 	signal(SIGPIPE, SIG_IGN);
@@ -1180,6 +1253,7 @@ int main(void)
 	test_sleep_governor();
 	test_sleep_suspend();
 	test_power_sleep();
+	test_ssh_sessions();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;

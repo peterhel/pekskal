@@ -10,6 +10,8 @@
  *   (ops->suspend: 'freeze' till /sys/power/state, s2idle; skrivningen återvänder efter
  *   väckningen). pk_sleep_tick säger då att plattan har vaknat, och power.c tänder skärmen som
  *   vid ett kort tryck. Spelar något blir det ingen suspend; gick suspend inte räknas tiden om.
+ *   Håller något annat plattan vaken (ops->hold, main: en SSH-session, pk_sleep_ssh_sessions)
+ *   blir det ingen suspend heller: tiden räknas om, och pkctl sleep-state visar varför.
  * Ingen klocka här inne: tiderna kommer utifrån; power.c väcker pk_sleep_tick vid pk_sleep_deadline.
  */
 #ifndef PK_SLEEP_H
@@ -33,6 +35,8 @@ struct pk_sleep_ops {
 	void (*freeze)(void *data, bool frozen);
 	bool (*playing)(void *data); /* någon pcm spelar (eller ljudet startas om) */
 	int (*suspend)(void *data);  /* 0 = plattan sov och har vaknat, -1 = gick inte */
+	/* Varför plattan ska hållas vaken (t.ex. "ssh"), NULL = inget; NULL-pekare = aldrig. */
+	const char *(*hold)(void *data);
 };
 
 struct pk_sleep {
@@ -50,6 +54,7 @@ struct pk_sleep {
 	char prev[PK_SLEEP_POLICIES][PK_SLEEP_GOV_MAX];
 	uint64_t quiet_since; /* skärmen av och inget spelar sedan dess, 0 = spelar eller skärmen på */
 	int suspends;         /* sedan start */
+	const char *held;     /* senaste skälet att inte göra suspend, NULL = inget */
 };
 
 /* cpufreq och state tomma, gov PK_SLEEP_GOVERNOR, suspend efter PK_SLEEP_SUSPEND_MS. */
@@ -70,6 +75,9 @@ void pk_sleep_finish(struct pk_sleep *s);
 /* 'governor=… suspend=…' för pkctl sleep-state. */
 void pk_sleep_describe(const struct pk_sleep *s, uint64_t now_us, char *out, size_t size);
 
+/* SSH-sessioner i proc (/proc): processer som heter sshd-session (OpenSSH 9.8 och senare), eller
+ * sshd med kommandoraden 'sshd: …@…' (en inloggad användares process i äldre). Antalet. */
+int pk_sleep_ssh_sessions(const char *proc);
 /* Sökvägen till rel under en evdev-enhets sysfs-katalog (/sys/dev/char/M:m/rel). -1 vid fel. */
 int pk_sleep_input_sysfs(int fd, const char *rel, char *out, size_t size);
 /* Knappens enhet ska kunna väcka plattan: path (power/wakeup) 'enabled', skrivs om den är

@@ -218,6 +218,16 @@ bool pk_sleep_tick(struct pk_sleep *s, uint64_t now_us)
 		s->quiet_since = 0; /* ljudvakten säger till när det slutar */
 		return false;
 	}
+	const char *why = s->ops->hold ? s->ops->hold(s->data) : NULL;
+	if (why) {
+		if (s->log && why != s->held)
+			fprintf(s->log, "pekskal: ingen suspend: %s; nytt försök om %llu s\n", why,
+				(unsigned long long)(s->suspend_ms / 1000));
+		s->held = why;
+		s->quiet_since = now_us;
+		return false;
+	}
+	s->held = NULL;
 	if (s->log)
 		fprintf(s->log, "pekskal: inget har spelat på %llu s med skärmen av: suspend\n",
 			(unsigned long long)(s->suspend_ms / 1000));
@@ -245,6 +255,7 @@ void pk_sleep_finish(struct pk_sleep *s)
 void pk_sleep_describe(const struct pk_sleep *s, uint64_t now_us, char *out, size_t size)
 {
 	char gov[PK_SLEEP_POLICIES * (PK_SLEEP_GOV_MAX + 16)] = "", susp[64];
+	const char *why;
 	size_t n = 0;
 	for (int i = 0; i < s->npol && n < sizeof(gov); i++)
 		n += snprintf(gov + n, sizeof(gov) - n, "%spolicy%d:%s(var %s)", i ? "," : "", s->pol[i], s->gov, s->prev[i]);
@@ -255,10 +266,40 @@ void pk_sleep_describe(const struct pk_sleep *s, uint64_t now_us, char *out, siz
 		snprintf(susp, sizeof(susp), "aldrig");
 	else if (!d)
 		snprintf(susp, sizeof(susp), "spelar");
+	else if (s->ops && s->ops->hold && (why = s->ops->hold(s->data)))
+		snprintf(susp, sizeof(susp), "hålls (%s)", why);
 	else
 		snprintf(susp, sizeof(susp), "om %llu s", (unsigned long long)(d > now_us ? (d - now_us + 999999) / 1000000 : 0));
 	snprintf(out, size, "governor=%s suspend=%s suspends=%d pek=%s", s->npol ? gov : "orörd", susp, s->suspends,
 		 !s->inhibit[0] ? "-" : s->off ? "avstängd" : "på");
+}
+
+int pk_sleep_ssh_sessions(const char *proc)
+{
+	DIR *d = opendir(proc);
+	if (!d)
+		return 0;
+	int n = 0;
+	char path[300], buf[256];
+	for (struct dirent *de; (de = readdir(d));) {
+		if (de->d_name[0] < '0' || de->d_name[0] > '9')
+			continue;
+		snprintf(path, sizeof(path), "%s/%s/comm", proc, de->d_name);
+		if (read_line(path, buf, sizeof(buf)))
+			continue;
+		if (!strcmp(buf, "sshd-session")) {
+			n++;
+			continue;
+		}
+		if (strcmp(buf, "sshd"))
+			continue;
+		/* cmdline: argument med NUL emellan; proctitle står i det första. */
+		snprintf(path, sizeof(path), "%s/%s/cmdline", proc, de->d_name);
+		if (!read_line(path, buf, sizeof(buf)) && !strncmp(buf, "sshd: ", 6) && strchr(buf, '@'))
+			n++;
+	}
+	closedir(d);
+	return n;
 }
 
 int pk_sleep_input_sysfs(int fd, const char *rel, char *out, size_t size)
