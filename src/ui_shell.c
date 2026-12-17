@@ -52,6 +52,5 @@ bool pk_ui_touch(struct pk_ui *ui, const struct pk_touch_event *ev)
 
 struct pk_rect pk_ui_app_area(const struct pk_ui *ui)
 {
-	int y = ui->home.line.y + ui->home.line.h;
-	return (struct pk_rect){ 0, y, ui->comp->w, ui->kbd.rect.y - y };
+	return (struct pk_rect){ 0, 0, ui->comp->w, ui->kbd.rect.y };
 }

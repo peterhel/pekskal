@@ -6,7 +6,7 @@
  * Steg 3 kopplar in sig med:
  *   pk_kbd_set_on_key(&ui->kbd, cb, data)    tangenttryck till klienten i stället för hemmet
  *   pk_home_set_on_app(&ui->home, cb, data)  tryck på appens ruta
- *   pk_ui_app_area(ui)                       var app-ytan ska ligga (mellan textraden och tangentbordet)
+ *   pk_ui_app_area(ui)                       var app-ytan ska ligga (överst, ned till tangentbordet)
  * och tar själv de tryck som pk_ui_touch lämnar (returnerar false).
  */
 #ifndef PK_UI_SHELL_H
@@ -39,7 +39,7 @@ void pk_ui_finish(struct pk_ui *ui);
  * ett tryck som inte ritar något skulle annars få tiden från en senare ritning.
  */
 bool pk_ui_touch(struct pk_ui *ui, const struct pk_touch_event *ev);
-/* Skärmrektangeln mellan textraden och tangentbordet. */
+/* Skärmrektangeln från skärmens överkant till tangentbordet: en app täcker textraden. */
 struct pk_rect pk_ui_app_area(const struct pk_ui *ui);
 
 #endif

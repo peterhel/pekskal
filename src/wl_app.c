@@ -761,8 +761,10 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	/* Liggande: hela skärmen; textraden finns som raden (Windows-knappen). */
 	struct pk_rect all = { 0, 0, ui->comp->w, ui->comp->h };
 	pk_wl_set_landscape_area(wl, all);
-	/* Laddaren stående: appytan och tangentbordets plats under den (tangentbordet syns inte då). */
-	pk_load_init(&a->load, ui->comp, ui->font, &ui->home.m, (struct pk_rect){ r.x, r.y, r.w, ui->comp->h - r.y }, all);
+	/* Laddaren stående: under textraden ('< Hem  namn  ×') till skärmens nederkant (tangentbordet
+	 * syns inte då). */
+	int y = ui->home.line.y + ui->home.line.h;
+	pk_load_init(&a->load, ui->comp, ui->font, &ui->home.m, (struct pk_rect){ r.x, y, r.w, ui->comp->h - y }, all);
 	pk_wl_configure(wl);
 	pk_kbd_set_on_key(&ui->kbd, on_key, a);
 	pk_home_set_on_app(&ui->home, on_app, a);
@@ -782,22 +784,15 @@ static int shown_index(const struct pk_app *a)
 	return a->cur >= 0 ? a->cur : a->loading;
 }
 
-static bool shown_landscape(const struct pk_app *a)
-{
-	if (a->cur >= 0)
-		return a->ui->comp->surf[PK_SURF_APP].rot;
-	return a->loading >= 0 && a->ui->comp->surf[PK_SURF_LOAD].rot;
-}
-
 enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us)
 {
 	int i = shown_index(a);
 	if (i < 0)
 		return PK_APP_META_NONE;
-	if (shown_landscape(a) && !pk_bar_visible(&a->bar)) {
-		pk_bar_show(&a->bar, a->e[i].name, true, now_us);
+	/* En app täcker textraden; en stående laddare har den kvar, så där gäller Hem direkt. */
+	bool land = a->cur >= 0 ? a->ui->comp->surf[PK_SURF_APP].rot : a->ui->comp->surf[PK_SURF_LOAD].rot;
+	if ((a->cur >= 0 || land) && !pk_bar_visible(&a->bar) && !pk_bar_show(&a->bar, a->e[i].name, land, now_us))
 		return PK_APP_META_BAR;
-	}
 	pk_app_show(a, -1);
 	return PK_APP_META_HOME;
 }
@@ -815,7 +810,7 @@ uint64_t pk_app_deadline(const struct pk_app *a)
 	return !b ? l : !l || b < l ? b : l;
 }
 
-/* Raden över den liggande appen: Hem och × som textraden, Esc och Meny som tangenter till appen. */
+/* Raden över appen: Hem och × som textraden, Esc och Meny som tangenter till appen. */
 static bool bar_touch(struct pk_app *a, const struct pk_touch_event *ev)
 {
 	enum pk_bar_action act;

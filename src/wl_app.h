@@ -9,16 +9,18 @@
  *   gått; övriga rutor läggs ut i listans ordning;
  * - tryck på en ruta: kör appen visas den, annars startas den och laddaren (ui_load.h) visas
  *   direkt i appens läge, i samma bild som trycket, tills appen mappar och visas i dess ställe.
- *   Textraden (stående) är då '< Hem  namn  ×' och Windows-knappen (liggande) visar raden, som för
- *   en app: Hem döljer laddaren (appen startar vidare och visas inte av sig själv), × avbryter
+ *   Textraden (stående) är då '< Hem  namn  ×' (Windows-knappen = Hem) och Windows-knappen
+ *   (liggande) visar raden, som för en app: Hem döljer laddaren (appen startar vidare och visas inte av sig själv), × avbryter
  *   starten med SIGTERM och SIGKILL. Ett nytt tryck på rutan under starten visar laddaren igen och
  *   startar inget. Laddaren står kvar så länge appen lever (efter launch_ms bara en rad på
  *   stderr); är processen och klienten borta innan appen visat något står 'Kunde inte starta
  *   namn' i fail_ms, sedan Hem;
  * - avkartar den visade appen sitt fönster står den kvar (svart) i remap_ms: mappar den igen
  *   inom dess (ScummVM gör om sitt fönster) visas den vidare, annars Hem. Går klienten: Hem direkt;
- * - en app åt gången visas, i pk_ui_app_area mellan textraden och tangentbordet; textraden är
- *   då '< Hem   namn   ×'. Hem döljer appen, × stänger den: xdg_toplevel.close, SIGTERM till
+ * - en app åt gången visas, i pk_ui_app_area från skärmens överkant till tangentbordet; den täcker
+ *   textraden (och statusraden, som bara syns på hemmet). Windows-knappen (pk_app_meta) visar raden
+ *   '< Hem  Esc  Meny  namn  ×' överst (ui_bar.h) i 4 s; ett andra tryck medan den syns = Hem.
+ *   Ett tryck på raden går aldrig till appen. Hem döljer appen, × stänger den: xdg_toplevel.close, SIGTERM till
  *   processgruppen efter close_ms om klienten inte gått, SIGKILL efter ytterligare term_ms;
  * - tangenttryck och pek går bara till den visade appen, annars till hemmets textrad;
  * - tangentbordet syns bara medan en stående app visas; hemmet visas utan det, och dashboarden
@@ -29,8 +31,7 @@
  *   vriden moturs), utan textrad och tangentbord. Windows-knappen (pk_app_meta) visar raden
  *   '< Hem  Esc  Meny  namn  ×' överst i det liggande läget (ui_bar.h) i 4 s; Esc skickar Esc och
  *   Meny Ctrl+F5 till appen (ScummVM). Ett andra tryck medan raden syns = Hem;
- * - Windows-knappen när en stående app visas = Hem; på hemmet gör den inget. Tangenten går aldrig
- *   till appen;
+ * - Windows-knappen på hemmet gör ingenting. Tangenten går aldrig till appen;
  * - en app med '|mus' får pek som mus (pk_wl_set_mouse): tryck = vänsterklick, långt tryck =
  *   högerklick, drag = vänster nere; ändras flaggan i listan gäller det direkt;
  * - när en app med '|ljud' startas (inte när en som redan kör visas) får pkspelare 'release' på
@@ -114,7 +115,7 @@ struct pk_app {
 	/* Ett dött barn som inte är någon app (pk_app_reap), NULL = inget */
 	void (*reap_cb)(void *data, pid_t pid, int status);
 	void *reap_data;
-	struct pk_bar bar;      /* raden över en liggande app */
+	struct pk_bar bar;      /* raden över appen (Windows-knappen) */
 	struct pk_load load;    /* laddaren medan en app startar */
 	struct wl_event_source *fail_timer; /* 'Kunde inte starta' visas: Hem när den löper ut */
 	struct pk_recent recent;
@@ -161,10 +162,10 @@ void pk_app_show(struct pk_app *a, int i);
 /* Stäng app i: hemmet visas, close till klienten, sedan SIGTERM och SIGKILL om den dröjer. En app som
  * startar får SIGTERM direkt. */
 void pk_app_close(struct pk_app *a, int i);
-/* En pekhändelse från skärmen: raden över en liggande app, klienten, annars gränssnittet. */
+/* En pekhändelse från skärmen: raden över appen, klienten, annars gränssnittet. */
 void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev);
-/* Windows-knappen trycktes ned: visa raden (liggande app eller laddare), gå Hem (raden syns redan,
- * eller en stående app eller laddare) eller inget (hemmet). Vad som hände. */
+/* Windows-knappen trycktes ned: visa raden (en app, eller en liggande laddare), gå Hem (raden syns
+ * redan, eller en stående laddare) eller inget (hemmet). Vad som hände. */
 enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us);
 /* Frys (skärmen av) eller tina alla appar som skalet startat i en cgroup, utom '|bakgrund'.
  * En app som startar fryses som de andra; dess laddare står kvar, med ringen stilla tills

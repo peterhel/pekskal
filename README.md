@@ -68,15 +68,17 @@ rutan. `--app` läses aldrig om.
 
 Felaktiga rader hoppas över med en rad på stderr. Ett tryck på rutan startar appen som
 `--app-user` via `WAYLAND_SOCKET`, eller visar den om den redan kör (rutan har då en liten
-markering). Medan en app visas är raden överst `< Hem`, appens namn och `×`, som stänger appen:
-`xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till SIGKILL.
+markering). En app visas från skärmens överkant ned till tangentbordet, över textraden; batteri,
+volym och labbläge syns bara på hemmet. Windows-knappen tar fram raden `< Hem  Esc  Meny  namn  ×`
+överst (se nedan); `×` stänger appen: `xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till
+SIGKILL.
 
 Medan appen startar (Toca tar runt 100 s, ScummVM några sekunder) visas skalets laddare direkt,
 i samma bild som trycket och i appens läge: stående från raden överst till skärmens nederkant,
 liggande över hela skärmen. Den har appens ikon (eller bokstaven), namnet, pk-loggan med en ring
 av punkter som går runt (8 bilder/s, bara de två punkter som ändras ritas) och ett diskret
-`pekskal` nederst. Raden överst (stående) och Windows-knappens rad (liggande) fungerar som för en
-app: Hem döljer laddaren (appen startar vidare men visas inte av sig själv), `×` avbryter starten
+`pekskal` nederst. Stående syns textraden `< Hem  namn  ×` ovanför (Windows-knappen går då Hem
+direkt), liggande tar Windows-knappen fram raden. De fungerar som för en app: Hem döljer laddaren (appen startar vidare men visas inte av sig själv), `×` avbryter starten
 med SIGTERM och sedan SIGKILL. Ett nytt tryck på rutan, eller `pkctl show`, visar laddaren igen
 och startar inget. Laddaren står kvar så länge appen lever och ersätts när den visar sin första
 bild. Dör den innan dess står `Kunde inte starta NAMN` i 3 s, sedan Hem. Bilden finns bara medan
@@ -102,17 +104,17 @@ plattan ska hållas vriden moturs; pek vrids tillbaka till appens koordinater. L
 inte av appen: en Android-app med `screenOrientation="landscape"` eller `userLandscape` får raden
 när den läggs in (ATL behöver inget eget protokoll, den ritar bara i den storlek configure ger).
 
-Varje app ser en `wl_output` lika stor som sin appyta (liggande 1280 x 800, stående appytan mellan
-textraden och tangentbordet), med millimetrarna i samma proportion; byter appen läge skickas den
+Varje app ser en `wl_output` lika stor som sin appyta (liggande 1280 x 800, stående appytan från
+skärmens överkant till tangentbordet), med millimetrarna i samma proportion; byter appen läge skickas den
 om, med `done`. Fönster är alltid appytans storlek, MAXIMIZED; en app som ber om helskärm
 (`set_fullscreen`, SDL) får FULLSCREEN i stället, och MAXIMIZED igen efter `unset_fullscreen`.
 
-Vägen tillbaka är Windows-knappen. Medan en liggande app visas tar den fram en rad överst i det
-liggande läget (längs plattans högra långsida): `< Hem  Esc  Meny  namn  ×`. Raden göms efter 4 s;
+Vägen tillbaka är Windows-knappen. Medan en app visas tar den fram raden `< Hem  Esc  Meny  namn  ×`
+överst: stående längs skärmens överkant, liggande överst i det liggande läget (längs plattans högra
+långsida). Tryck på raden går aldrig till appen. Raden göms efter 4 s;
 ett tryck på Esc eller Meny räknar om tiden. `< Hem` och `×` gör som i textraden, `Esc` skickar Esc
 och `Meny` Ctrl+F5 till appen (ScummVM: hoppa över intro, menyn). Ett andra tryck på
-Windows-knappen medan raden syns går Hem. Med en stående app går knappen Hem direkt; på hemmet gör
-den inget. Själva tangenten går aldrig till appen. Skalet tar den från pekskärmens ström (Goodix
+Windows-knappen medan raden syns går Hem. På hemmet gör den inget. Själva tangenten går aldrig till appen. Skalet tar den från pekskärmens ström (Goodix
 annonserar KEY_LEFTMETA som hemknapp) och från den första andra enheten med KEY_LEFTMETA som inte
 är pekskärmen, volymknapparna eller strömknappen (på plattan `gpio-keys`); den enheten tas med
 EVIOCGRAB. Skärmen av: knappen gör inget.
