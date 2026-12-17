@@ -6,7 +6,9 @@
  *   shot [-ppm] [FIL]        det som visas, som PNG (eller PPM) i FIL (absolut sökväg; standard
  *                            shot.png bredvid socketen). Svar 'ok FIL BxH'. En barnprocess
  *                            komponerar, skriver och svarar; anslutningen stängs efter svaret.
- *   tap X Y                  DOWN, PK_CTL_TAP_MS, UP. Svar när UP är skickat.
+ *   tap [-app] X Y           DOWN, PK_CTL_TAP_MS, UP. Svar när UP är skickat. -app: (X, Y) i
+ *                            den visade appens koordinater (liggande: som i appens bild), inte
+ *                            skärmens; 'fel ingen app visas' annars.
  *   drag X1 Y1 X2 Y2 MS      DOWN, MOTION var PK_CTL_STEP_MS, UP efter MS ms.
  *   key TEXT                 som tangentbordet: hemmets textrad eller den visade appen.
  *                            \n = enter, \b = radera, \\ = \. \{NAMN} = en specialtangent till
@@ -99,6 +101,7 @@ struct pk_ctl_cmd {
 	int n[5];  /* tap X Y, drag X1 Y1 X2 Y2 MS, vol N, power: 1 = long, wake: 1 = hög,
 		    * lab: 0 = off, 1 = on, 2 = state */
 	bool ppm;  /* shot -ppm */
+	bool app;  /* tap -app */
 	/* shot: filen ("" = standard), key: texten avkodad (en specialtangent: PK_CTL_SPECIAL NAMN }),
 	 * show: namnet, wake: APPID */
 	char arg[PK_CTL_LINE_MAX];

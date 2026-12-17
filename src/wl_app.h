@@ -16,7 +16,10 @@
  *   stderr); är processen och klienten borta innan appen visat något står 'Kunde inte starta
  *   namn' i fail_ms, sedan Hem;
  * - avkartar den visade appen sitt fönster står den kvar (svart) i remap_ms: mappar den igen
- *   inom dess (ScummVM gör om sitt fönster) visas den vidare, annars Hem. Går klienten: Hem direkt;
+ *   inom dess (ScummVM gör om sitt fönster) visas den vidare, annars Hem, och den visas igen när
+ *   den mappar om inget annat valts under tiden (som en start). Ett tryck på rutan (eller
+ *   'pkctl show') för en app vars klient lever men inte har något fönster visar laddaren tills den
+ *   mappar; den stängs inte. Bara en process utan klient stängs av trycket. Går klienten: Hem direkt;
  * - en app åt gången visas, i pk_ui_app_area från skärmens överkant till tangentbordet; den täcker
  *   textraden (och statusraden, som bara syns på hemmet). Windows-knappen (pk_app_meta) visar raden
  *   '< Hem  Esc  Meny  namn  ×' överst (ui_bar.h) i 4 s; ett andra tryck medan den syns = Hem.

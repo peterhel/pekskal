@@ -54,6 +54,8 @@ int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int
 int pk_surface_alloc_rot(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h, bool rot);
 /* Skärmpunkten (x, y) i ytans koordinater (vriden tillbaka om ytan är liggande). */
 void pk_surface_from_screen(const struct pk_surface *s, int x, int y, int *sx, int *sy);
+/* Tvärtom: punkten (sx, sy) i ytans koordinater på skärmen. */
+void pk_surface_to_screen(const struct pk_surface *s, int sx, int sy, int *x, int *y);
 /* Ytans buffert att rita i. Säg till med pk_surface_damage efteråt. */
 struct pk_fb *pk_surface_fb(struct pk_comp *c, enum pk_surface_id id);
 /* Markera r (i ytans koordinater) som ändrad. */

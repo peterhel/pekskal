@@ -217,6 +217,11 @@ static void test_surface_rot(void)
 	CHECK(sx == 0 && sy == 0);
 	pk_surface_from_screen(&c.surf[PK_SURF_APP], 4 + 2, 6 + 10, &sx, &sy);
 	CHECK(sx == 10 && sy == 13);
+	int x, y;
+	pk_surface_to_screen(&c.surf[PK_SURF_APP], 10, 13, &x, &y);
+	CHECK(x == 4 + 2 && y == 6 + 10);
+	pk_surface_to_screen(&c.surf[PK_SURF_APP], 0, 0, &x, &y);
+	CHECK(x == 4 + 15 && y == 6);
 
 	/* Skada (x 5..7, y 1..2) i ytan blir (16 - 1 - 2 .. 16 - 1 - 1, 5..7) i rektangeln. */
 	c.prev.n = 0;
