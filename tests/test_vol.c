@@ -27,6 +27,7 @@
 #include "ui_vol.h"
 #include "volkeys.h"
 #include "volume.h"
+#include "wifi.h"
 
 #define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
@@ -1021,6 +1022,101 @@ static void test_home_lab(void)
 	pk_home_set_lab(h, false);
 	frame(&r);
 	CHECK_EQ(color_px(&r, line, 0xc86a10), 0);
+	rig_close(&r);
+}
+
+static int wifi_taps;
+static void on_wifi(void *data)
+{
+	(void)data;
+	wifi_taps++;
+}
+
+/* Wifisymbolen: till vänster om batteriet, en färg per läge, och tryck på den anropar on_wifi. */
+static void test_home_wifi(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	struct pk_home *h = &r.ui.home;
+	pk_home_set_on_wifi(h, on_wifi, NULL);
+	pk_home_set_volume(h, 45, false);
+	pk_home_set_battery(h, 80, false, false, false);
+	frame(&r);
+	struct pk_rect line = h->line;
+	int fg = color_px(&r, line, 0x101010);
+
+	pk_home_set_wifi(h, PK_WIFI_LOOK_OK, PK_WIFI_OK, 0);
+	CHECK_EQ(r.c.cur.n, 1);
+	CHECK(pk_rect_contains(h->line, r.c.cur.r[0]));
+	frame(&r);
+	struct pk_rect w = h->wifi_r;
+	CHECK_EQ(w.x + w.w, h->bat.x); /* precis till vänster om batteriet */
+	CHECK_EQ(w.w, pk_mm_to_px_x(&r.m, PK_HOME_WIFI_MM));
+	int full = color_px(&r, w, 0x101010);
+	CHECK(full > 30);
+	CHECK_EQ(color_px(&r, line, 0x101010), fg + full);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-wifi.ppm"), 0);
+	pk_home_set_wifi(h, PK_WIFI_LOOK_OK, PK_WIFI_OK, -50); /* lika många bågar: inget ritas */
+	CHECK(!pk_comp_has_damage(&r.c));
+
+	/* Svag signal: en båge, resten grå. */
+	pk_home_set_wifi(h, PK_WIFI_LOOK_OK, PK_WIFI_OK, -80);
+	frame(&r);
+	CHECK(color_px(&r, w, 0x101010) < full);
+	CHECK(color_px(&r, w, 0xc0c0b8) > 10);
+
+	/* Inget eko: gul. Återansluter: blå med stegets nummer. Nere: röd, överstruken. */
+	pk_home_set_wifi(h, PK_WIFI_LOOK_WARN, PK_WIFI_OK, 0);
+	frame(&r);
+	CHECK_EQ(color_px(&r, w, 0x101010), 0);
+	CHECK(color_px(&r, w, 0xd09800) > 30);
+	pk_home_set_wifi(h, PK_WIFI_LOOK_FIXING, PK_WIFI_STEP_RADIO, 0);
+	frame(&r);
+	int fix = color_px(&r, w, 0x2060c0);
+	CHECK(fix > 30);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-wifi-steg.ppm"), 0);
+	pk_home_set_wifi(h, PK_WIFI_LOOK_FIXING, PK_WIFI_STEP_MODULE, 0); /* nytt steg: ny siffra */
+	CHECK(pk_comp_has_damage(&r.c));
+	frame(&r);
+	pk_home_set_wifi(h, PK_WIFI_LOOK_DOWN, PK_WIFI_OK, 0);
+	frame(&r);
+	int down = color_px(&r, w, 0xd01010);
+	CHECK(down > 30);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-wifi-nere.ppm"), 0);
+
+	/* Labbläget hamnar till vänster om symbolen. */
+	pk_home_set_lab(h, true);
+	frame(&r);
+	CHECK_EQ(h->lab_r.x + h->lab_r.w, w.x);
+	pk_home_set_lab(h, false);
+
+	/* Tryck på symbolen: on_wifi, bara på DOWN. */
+	struct pk_touch_event ev = tev(PK_TOUCH_DOWN, 0, w.x + w.w / 2, w.y + w.h / 2);
+	CHECK(pk_home_touch(h, &ev));
+	CHECK_EQ(wifi_taps, 1);
+	ev.type = PK_TOUCH_UP;
+	CHECK(!pk_home_touch(h, &ev));
+	CHECK_EQ(wifi_taps, 1);
+
+	/* Med en app visad: ingen symbol och inget tryck. */
+	pk_home_set_app_shown(h, "Terminal");
+	frame(&r);
+	CHECK_EQ(color_px(&r, line, 0xd01010), 0);
+	ev.type = PK_TOUCH_DOWN;
+	pk_home_touch(h, &ev);
+	CHECK_EQ(wifi_taps, 1);
+	pk_home_set_app_shown(h, NULL);
+	frame(&r);
+	CHECK_EQ(color_px(&r, w, 0xd01010), down);
+
+	/* Borta: ingen symbol, och trycket går inte till on_wifi. */
+	pk_home_set_wifi(h, -1, 0, 0);
+	frame(&r);
+	CHECK_EQ(color_px(&r, line, 0xd01010), 0);
+	CHECK_EQ(color_px(&r, line, 0x101010), fg);
+	pk_home_touch(h, &ev);
+	CHECK_EQ(wifi_taps, 1);
 	rig_close(&r);
 }
 
@@ -2622,6 +2718,7 @@ int main(void)
 	test_home_field();
 	test_home_battery();
 	test_home_lab();
+	test_home_wifi();
 	test_battery_ocv();
 	test_battery();
 	test_battery_stuck();

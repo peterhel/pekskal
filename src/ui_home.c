@@ -8,6 +8,7 @@
 #include "font.h"
 #include "icon.h"
 #include "kbd.h"
+#include "wifi.h"
 
 #define HOME_BG pk_rgb(0x20, 0x30, 0x48)
 #define LINE_BG pk_rgb(0xf4, 0xf4, 0xf0)
@@ -29,6 +30,10 @@
 #define BAT_LOW_FG pk_rgb(0xd0, 0x10, 0x10)
 #define BAT_BOLT pk_rgb(0x20, 0x90, 0x30)
 #define LAB_FG pk_rgb(0xc8, 0x6a, 0x10) /* labblägets 'L' */
+#define WIFI_WARN pk_rgb(0xd0, 0x98, 0x00) /* gul, men syns mot LINE_BG */
+#define WIFI_FIX pk_rgb(0x20, 0x60, 0xc0)
+#define WIFI_DOWN pk_rgb(0xd0, 0x10, 0x10)
+#define WIFI_DIM pk_rgb(0xc0, 0xc0, 0xb8) /* bågar som signalen inte når */
 
 static int baseline(struct pk_home *h, int size_px, struct pk_rect r)
 {
@@ -129,6 +134,50 @@ static void draw_battery(struct pk_home *h, struct pk_fb *fb)
 	pk_font_draw(h->font, h->text_px, fb, b, x, baseline(h, h->text_px, b), t, fg);
 }
 
+/* Bågarna som lyser för signalen: 3 utan känd signal. */
+static int wifi_bars(int dbm)
+{
+	return !dbm || dbm >= -60 ? 3 : dbm >= -70 ? 2 : 1;
+}
+
+/*
+ * Wifisymbolen i h->wifi_r: en punkt och tre bågar i en kvartscirkel med spetsen nedåt, s px hög.
+ * Återansluter: stegets nummer till höger. Nere: ett streck snett över.
+ */
+static void draw_wifi(struct pk_home *h, struct pk_fb *fb)
+{
+	static const double band[4][2] = { { 0, 0.2 }, { 0.36, 0.5 }, { 0.62, 0.76 }, { 0.88, 1.0 } };
+	struct pk_rect r = h->wifi_r;
+	int look = h->wifi_look, s = h->text_px * 9 / 10;
+	uint32_t fg = look == PK_WIFI_LOOK_WARN ? WIFI_WARN : look == PK_WIFI_LOOK_FIXING ? WIFI_FIX
+		    : look == PK_WIFI_LOOK_DOWN ? WIFI_DOWN : LINE_FG;
+	int lit = look == PK_WIFI_LOOK_OK ? wifi_bars(h->wifi_dbm) : 3;
+	bool digit = look == PK_WIFI_LOOK_FIXING && h->wifi_step >= PK_WIFI_STEP_CONNECT && h->wifi_step <= PK_WIFI_STEP_MODULE;
+	double rad = s;
+	int half = (int)(rad * 0.7072) + 1, dw = digit ? s / 2 : 0;
+	int cx = r.x + (r.w - dw) / 2, by = r.y + (r.h + s) / 2;
+	for (int y = by - s; y < by; y++)
+		for (int x = cx - half; x <= cx + half; x++) {
+			double dx = x + 0.5 - cx, dy = by - (y + 0.5), d = sqrt(dx * dx + dy * dy) / rad;
+			if (fabs(dx) > dy)
+				continue;
+			for (int b = 0; b < 4; b++)
+				if (d >= band[b][0] && d <= band[b][1])
+					pk_fb_fill(fb, (struct pk_rect){ x, y, 1, 1 }, b <= lit ? fg : WIFI_DIM);
+		}
+	if (look == PK_WIFI_LOOK_DOWN) {
+		/* Strecket från nedre vänstra till övre högra hörnet, s / 8 px tjockt. */
+		int t = s / 8 > 2 ? s / 8 : 2;
+		for (int i = 0; i < s; i++)
+			pk_fb_fill(fb, (struct pk_rect){ cx - half + i * 2 * half / s - t / 2, by - 1 - i, t, 1 }, fg);
+	}
+	if (digit) {
+		char t[2] = { (char)('0' + h->wifi_step), 0 };
+		int px = h->text_px * 2 / 3;
+		pk_font_draw(h->font, px, fb, r, cx + half + 1, by, t, fg);
+	}
+}
+
 static void draw_line(struct pk_home *h)
 {
 	struct pk_fb *fb = pk_surface_fb(h->comp, PK_SURF_BG);
@@ -154,6 +203,12 @@ static void draw_line(struct pk_home *h)
 			h->bat.x = clip.x + clip.w - h->bat.w;
 			clip.w -= h->bat.w;
 			draw_battery(h, fb);
+		}
+		if (h->wifi_look >= 0) {
+			int w = pk_mm_to_px_x(&h->m, PK_HOME_WIFI_MM);
+			h->wifi_r = (struct pk_rect){ clip.x + clip.w - w, h->line.y, w, h->line.h };
+			clip.w -= w;
+			draw_wifi(h, fb);
 		}
 		if (h->lab) {
 			int w = pk_mm_to_px_x(&h->m, PK_HOME_LAB_MM);
@@ -469,7 +524,7 @@ static void line_rects(struct pk_home *h)
 	h->close = pk_mm_rect(m, m->w_mm - PK_HOME_CLOSE_MM, 0, PK_HOME_CLOSE_MM, LINE_H_MM);
 	h->vol = pk_mm_rect(m, m->w_mm - PK_HOME_VOL_MM, 0, PK_HOME_VOL_MM, LINE_H_MM);
 	h->bat = pk_mm_rect(m, m->w_mm - PK_HOME_VOL_MM - PK_HOME_BAT_MM, 0, PK_HOME_BAT_MM, LINE_H_MM);
-	h->lab_r = (struct pk_rect){ 0, 0, 0, 0 };
+	h->lab_r = h->wifi_r = (struct pk_rect){ 0, 0, 0, 0 };
 }
 
 static int kbd_top(const struct pk_metrics *m)
@@ -497,6 +552,7 @@ int pk_home_init(struct pk_home *h, struct pk_comp *comp, struct pk_font *font,
 	h->finger = h->pressed = -1;
 	h->vol_pct = -1;
 	h->bat_pct = -1;
+	h->wifi_look = -1;
 	line_rects(h);
 	set_view(h, kbd_top(m));
 	/* Minst en rad rutor ska rymmas ovanför tangentbordet, annars är panelen för liten. */
@@ -681,6 +737,25 @@ void pk_home_set_lab(struct pk_home *h, bool on)
 		draw_line(h);
 }
 
+void pk_home_set_wifi(struct pk_home *h, int look, int step, int dbm)
+{
+	if (look < 0)
+		look = -1;
+	if (h->wifi_look == look && h->wifi_step == step && wifi_bars(h->wifi_dbm) == wifi_bars(dbm))
+		return;
+	h->wifi_look = look;
+	h->wifi_step = step;
+	h->wifi_dbm = dbm;
+	if (!h->app_shown)
+		draw_line(h);
+}
+
+void pk_home_set_on_wifi(struct pk_home *h, void (*cb)(void *data), void *data)
+{
+	h->on_wifi = cb;
+	h->wifi_data = data;
+}
+
 void pk_home_set_on_volume(struct pk_home *h, void (*cb)(void *data), void *data)
 {
 	h->on_volume = cb;
@@ -782,6 +857,11 @@ bool pk_home_touch(struct pk_home *h, const struct pk_touch_event *ev)
 	if (!h->app_shown && h->vol_pct >= 0 && pk_rect_contains(h->vol, pt)) {
 		if (h->on_volume)
 			h->on_volume(h->vol_data);
+		return true;
+	}
+	if (!h->app_shown && h->wifi_look >= 0 && pk_rect_contains(h->wifi_r, pt)) {
+		if (h->on_wifi)
+			h->on_wifi(h->wifi_data);
 		return true;
 	}
 	/* Ett nytt finger tar över: ett gammalt som aldrig fick sitt UP ska inte låsa hemmet. */
