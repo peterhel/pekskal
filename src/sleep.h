@@ -12,6 +12,9 @@
  *   vid ett kort tryck. Spelar något blir det ingen suspend; gick suspend inte räknas tiden om.
  *   Håller något annat plattan vaken (ops->hold, main: en SSH-session, pk_sleep_ssh_sessions)
  *   blir det ingen suspend heller: tiden räknas om, och pkctl sleep-state visar varför.
+ * - labbläget (lab): aldrig suspend, så att plattan går att nå över SSH även när ingen session är
+ *   öppen; allt annat sover som vanligt. Läget sparas i lab_path ('på' eller 'av'), och en
+ *   saknad fil betyder på (pk_sleep_lab_load).
  * Ingen klocka här inne: tiderna kommer utifrån; power.c väcker pk_sleep_tick vid pk_sleep_deadline.
  */
 #ifndef PK_SLEEP_H
@@ -25,6 +28,7 @@
 #define PK_SLEEP_GOVERNOR "powersave"
 #define PK_SLEEP_STATE "/run/pekskal-governor" /* de gamla governorerna medan skärmen är av */
 #define PK_SLEEP_POWER_STATE "/sys/power/state"
+#define PK_SLEEP_LAB "/var/lib/pekskal/labblage" /* labbläget, överlever omstart */
 #define PK_SLEEP_SUSPEND_MS 120000
 #define PK_SLEEP_WAKE_IGNORE_MS 1500 /* knapptrycket som väckte plattan släcker inte skärmen igen */
 #define PK_SLEEP_POLICIES 16
@@ -47,6 +51,8 @@ struct pk_sleep {
 	char gov[PK_SLEEP_GOV_MAX];      /* med skärmen av */
 	char state[PK_SLEEP_PATH_MAX];   /* "" = sparas inte */
 	char inhibit[PK_SLEEP_PATH_MAX]; /* pekskärmens inhibited, "" = ingen */
+	char lab_path[PK_SLEEP_PATH_MAX]; /* labbläget sparas här, "" = sparas inte */
+	bool lab;                        /* labbläge: aldrig suspend */
 	uint64_t suspend_ms;             /* 0 = aldrig */
 	bool off;
 	int npol; /* governorer som har bytts och ska tillbaka */
@@ -57,11 +63,17 @@ struct pk_sleep {
 	const char *held;     /* senaste skälet att inte göra suspend, NULL = inget */
 };
 
-/* cpufreq och state tomma, gov PK_SLEEP_GOVERNOR, suspend efter PK_SLEEP_SUSPEND_MS. */
+/* cpufreq, state och lab_path tomma, gov PK_SLEEP_GOVERNOR, suspend efter PK_SLEEP_SUSPEND_MS,
+ * labbläget av. */
 void pk_sleep_init(struct pk_sleep *s, const struct pk_sleep_ops *ops, void *data, FILE *log);
 /* Efter ett tidigare skal som kan ha dött med skärmen av: pekskärmen på, och finns state skrivs
  * governorerna i den tillbaka och den tas bort. Antalet återställda governorer. */
 int pk_sleep_recover(struct pk_sleep *s);
+/* Labbläget från lab_path: 'av' = av, annars (också ingen fil) på. */
+void pk_sleep_lab_load(struct pk_sleep *s);
+/* Labbläget på eller av, sparat i lab_path (katalogen skapas). Stängs det av med skärmen av
+ * räknas tystnaden från now_us. -1 om det inte gick att spara (läget gäller ändå). */
+int pk_sleep_set_lab(struct pk_sleep *s, bool on, uint64_t now_us);
 /* Skärmen släcks eller tänds. */
 void pk_sleep_screen(struct pk_sleep *s, bool on, uint64_t now_us);
 /* Ljudvakten har läst pcm:erna (main efter pk_audio_tick): spelar något eller inte. */

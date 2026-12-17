@@ -177,6 +177,41 @@ int pk_sleep_recover(struct pk_sleep *s)
 	return n;
 }
 
+void pk_sleep_lab_load(struct pk_sleep *s)
+{
+	char v[16];
+	if (!s->lab_path[0])
+		return;
+	s->lab = read_line(s->lab_path, v, sizeof(v)) || strcmp(v, "av");
+	if (s->log)
+		fprintf(s->log, "pekskal: labbläge %s (%s)\n", s->lab ? "på: ingen suspend" : "av", s->lab_path);
+}
+
+int pk_sleep_set_lab(struct pk_sleep *s, bool on, uint64_t now_us)
+{
+	if (s->lab != on && s->log)
+		fprintf(s->log, "pekskal: labbläge %s\n", on ? "på: ingen suspend" : "av");
+	if (s->lab && !on && s->quiet_since)
+		s->quiet_since = now_us; /* tystnaden räknas från nu, inte från när skärmen släcktes */
+	s->lab = on;
+	if (!s->lab_path[0])
+		return 0;
+	char dir[PK_SLEEP_PATH_MAX];
+	snprintf(dir, sizeof(dir), "%s", s->lab_path);
+	char *slash = strrchr(dir, '/');
+	if (slash && slash != dir) {
+		*slash = 0;
+		mkdir(dir, 0755);
+	}
+	FILE *f = fopen(s->lab_path, "we");
+	int ret = !f || fprintf(f, "%s\n", on ? "på" : "av") < 0 ? -1 : 0;
+	if (f && fclose(f))
+		ret = -1;
+	if (ret && s->log)
+		fprintf(s->log, "pekskal: %s: %s, labbläget sparas inte\n", s->lab_path, strerror(errno));
+	return ret;
+}
+
 void pk_sleep_screen(struct pk_sleep *s, bool on, uint64_t now_us)
 {
 	if (s->off == !on)
@@ -206,7 +241,7 @@ void pk_sleep_audio(struct pk_sleep *s, bool playing, uint64_t now_us)
 
 uint64_t pk_sleep_deadline(const struct pk_sleep *s)
 {
-	return s->off && s->suspend_ms && s->quiet_since ? s->quiet_since + s->suspend_ms * MS : 0;
+	return s->off && s->suspend_ms && !s->lab && s->quiet_since ? s->quiet_since + s->suspend_ms * MS : 0;
 }
 
 bool pk_sleep_tick(struct pk_sleep *s, uint64_t now_us)
@@ -260,7 +295,9 @@ void pk_sleep_describe(const struct pk_sleep *s, uint64_t now_us, char *out, siz
 	for (int i = 0; i < s->npol && n < sizeof(gov); i++)
 		n += snprintf(gov + n, sizeof(gov) - n, "%spolicy%d:%s(var %s)", i ? "," : "", s->pol[i], s->gov, s->prev[i]);
 	uint64_t d = pk_sleep_deadline(s);
-	if (!s->off)
+	if (s->lab)
+		snprintf(susp, sizeof(susp), "av (labbläge)");
+	else if (!s->off)
 		snprintf(susp, sizeof(susp), "-");
 	else if (!s->suspend_ms)
 		snprintf(susp, sizeof(susp), "aldrig");

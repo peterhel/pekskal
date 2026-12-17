@@ -21,6 +21,7 @@
  * vänster om det (längst till höger utan mixer) ett batterifält när det finns ett batteri: ikonen
  * fylld efter nivån, en blixt medan laddaren sitter i, och procenten ('~80 %' när den är
  * uppskattad); rött när batteriet är lågt. Trycket på batterifältet går vidare som vanligt.
+ * Till vänster om batteriet ett orange 'L' medan labbläget är på (sleep.h: plattan somnar inte).
  */
 #ifndef PK_UI_HOME_H
 #define PK_UI_HOME_H
@@ -56,6 +57,7 @@
 #define PK_HOME_CLOSE_MM 12.0 /* ×-zonens bredd i textraden */
 #define PK_HOME_VOL_MM 24.0   /* volymfältets bredd i textraden */
 #define PK_HOME_BAT_MM 26.0   /* batterifältets bredd i textraden */
+#define PK_HOME_LAB_MM 6.0    /* labblägets 'L' i textraden */
 #define PK_HOME_TILE_COLOR 0xf0c040 /* rutans färg när appen inte anger någon */
 
 /* on_app utan ruta: textradens Hem- och ×-zoner medan en app visas. */
@@ -133,6 +135,8 @@ struct pk_home {
 	void *vol_data;
 	int bat_pct; /* -1 = inget batterifält */
 	bool bat_est, bat_charging, bat_low;
+	bool lab;            /* labbläget: 'L' till vänster om batteriet */
+	struct pk_rect lab_r; /* där 'L' ritades senast */
 };
 
 /* Skapa bakgrundsytan över hela skärmen, med vyn ned till tangentbordet; rita och visa. -1 vid fel. */
@@ -168,6 +172,8 @@ void pk_home_set_volume(struct pk_home *h, int pct, bool muted);
 void pk_home_set_on_volume(struct pk_home *h, void (*cb)(void *data), void *data);
 /* Batterifältet: nivå i procent (pct < 0 tar bort fältet), uppskattad ('~'), laddaren i, lågt (rött). */
 void pk_home_set_battery(struct pk_home *h, int pct, bool est, bool charging, bool low);
+/* Labbläget på eller av: 'L' i textraden. */
+void pk_home_set_lab(struct pk_home *h, bool on);
 /* En app visas (name): textraden blir '< Hem   name   ×'. NULL: texten igen. */
 void pk_home_set_app_shown(struct pk_home *h, const char *name);
 /* Skriv i textraden: tecken läggs till, "\b" raderar ett tecken, "\n" tömmer raden.

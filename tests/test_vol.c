@@ -988,6 +988,42 @@ static void test_home_battery(void)
 	rig_close(&r);
 }
 
+/* Labbläget: ett orange 'L' till vänster om batteriet, borta när det stängs av eller en app visas. */
+static void test_home_lab(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	struct pk_home *h = &r.ui.home;
+	pk_home_set_volume(h, 45, false);
+	pk_home_set_battery(h, 80, false, false, false);
+	frame(&r);
+	struct pk_rect line = h->line;
+	CHECK_EQ(color_px(&r, line, 0xc86a10), 0);
+	pk_home_set_lab(h, true);
+	CHECK_EQ(r.c.cur.n, 1);
+	CHECK(pk_rect_contains(h->line, r.c.cur.r[0]));
+	frame(&r);
+	CHECK(color_px(&r, h->lab_r, 0xc86a10) > 10);
+	CHECK_EQ(h->lab_r.x + h->lab_r.w, h->bat.x); /* precis till vänster om batteriet */
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-labblage.ppm"), 0);
+	pk_home_set_lab(h, true); /* samma: inget ritas */
+	CHECK(!pk_comp_has_damage(&r.c));
+
+	/* Med en app visad: inget 'L'; tillbaka på hemmet: där igen. */
+	pk_home_set_app_shown(h, "Terminal");
+	frame(&r);
+	CHECK_EQ(color_px(&r, line, 0xc86a10), 0);
+	pk_home_set_app_shown(h, NULL);
+	frame(&r);
+	CHECK(color_px(&r, h->lab_r, 0xc86a10) > 10);
+
+	pk_home_set_lab(h, false);
+	frame(&r);
+	CHECK_EQ(color_px(&r, line, 0xc86a10), 0);
+	rig_close(&r);
+}
+
 /* ---- Allt ihop: knappar, uttag, list och fält mot det falska kortet ---- */
 
 static struct input_event iev(unsigned type, unsigned code, int value)
@@ -2389,6 +2425,7 @@ int main(void)
 	test_volbar();
 	test_home_field();
 	test_home_battery();
+	test_home_lab();
 	test_battery_ocv();
 	test_battery();
 	test_battery_stuck();

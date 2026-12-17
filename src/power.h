@@ -1,6 +1,6 @@
 /*
  * Strömknappen i skalet: skärmen av och på, och menyn Starta om skalet / Starta om / Stäng av /
- * Starta om ljudet / Avbryt.
+ * Starta om ljudet / Labbläge: på|av / Avbryt.
  * - kort tryck: skärmen av (DPMS, när ingen flip är på väg), eller på igen med full omritning;
  *   är menyn öppen stängs den i stället;
  * - långt tryck (medan knappen hålls): menyn i PK_SURF_MENU mitt på skärmen; var skärmen av
@@ -19,6 +19,8 @@
  *   Har ljudet hängt sig (pk_power_restart_audio med PK_POWER_AUDIO_NOTICE) visas samma meny som
  *   notis, med 'Ljudet hängde sig' överst, om skärmen är på; är den av startas ljudet om i
  *   mörkret. Ljudvaktens senare försök (PK_POWER_AUDIO_QUIET) visar ingenting.
+ * - Labbläge: växlar sömnens labbläge (pk_sleep_set_lab: ingen suspend); knappen visar det
+ *   nuvarande, och menyn står kvar med det nya. Utan sleep gör knappen ingenting.
  * - med sleep (sleep.h) fryses apparna, CPU:n går ned och pekskärmen stängs av medan skärmen är av,
  *   och spelar inget på 2 min blir det suspend. När plattan vaknat tänds skärmen, och det korta
  *   trycket som väckte den (läst efter väckningen) släcker den inte igen.
@@ -52,6 +54,7 @@ enum pk_power_choice {
 	PK_POWER_REBOOT,
 	PK_POWER_POWEROFF,
 	PK_POWER_AUDIO,
+	PK_POWER_LAB,
 	PK_POWER_CANCEL,
 	PK_POWER_BUTTONS
 };
@@ -115,6 +118,9 @@ int pk_power_restart_shell(struct pk_power *p, uint64_t now_us);
  */
 enum pk_power_audio_how { PK_POWER_AUDIO_MANUAL, PK_POWER_AUDIO_NOTICE, PK_POWER_AUDIO_QUIET };
 int pk_power_restart_audio(struct pk_power *p, uint64_t now_us, enum pk_power_audio_how how);
+/* Sömnens labbläge på eller av (pk_sleep_set_lab); visas menyn ritas växeln om. -1 om det inte
+ * gick att spara (läget gäller ändå); -1 utan sömn. */
+int pk_power_set_lab(struct pk_power *p, bool on, uint64_t now_us);
 /* En händelse från knappens enhet. */
 void pk_power_input(struct pk_power *p, const struct input_event *ev, uint64_t now_us);
 /* Pekhändelse före allt annat: true om den inte ska vidare (menyn tog den, eller skärmen är av). */

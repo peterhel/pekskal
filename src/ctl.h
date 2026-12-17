@@ -31,8 +31,11 @@
  *   restart-audio            som Starta om ljudet i strömmenyn (audio.h): menyn visar vad som
  *                            händer tills det är klart. Svar 'ok startar om ljudet' direkt.
  *   sleep-state              vad som sover (sleep.h): 'ok skärm=på|av frysta=NAMN,…|- governor=…
- *                            suspend=om N s|spelar|hålls (ssh)|aldrig|- suspends=N
+ *                            suspend=om N s|spelar|hålls (ssh)|av (labbläge)|aldrig|- suspends=N
  *                            pek=avstängd|på|-'.
+ *   lab on|off|state         labbläget (sleep.h: aldrig suspend), på eller av och sparat, eller
+ *                            bara läst. Svar 'ok labbläge på|av', med ' (sparas inte)' efter om
+ *                            filen inte gick att skriva; 'fel ingen sömn' utan sömn.
  *   wake APPID [hög]         från pkpush: väck appen med '|push=APPID' (wake.h). Svar 'ok kör NAMN',
  *                            'ok startar NAMN', 'fel ingen app med push=APPID' eller
  *                            'fel NAMN gick inte att starta'.
@@ -85,11 +88,13 @@ enum pk_ctl_op {
 	PK_CTL_RESTART_AUDIO,
 	PK_CTL_SLEEP_STATE,
 	PK_CTL_WAKE,
+	PK_CTL_LAB,
 };
 
 struct pk_ctl_cmd {
 	enum pk_ctl_op op;
-	int n[5];  /* tap X Y, drag X1 Y1 X2 Y2 MS, vol N, power: 1 = long, wake: 1 = hög */
+	int n[5];  /* tap X Y, drag X1 Y1 X2 Y2 MS, vol N, power: 1 = long, wake: 1 = hög,
+		    * lab: 0 = off, 1 = on, 2 = state */
 	bool ppm;  /* shot -ppm */
 	/* shot: filen ("" = standard), key: texten avkodad (en specialtangent: PK_CTL_SPECIAL NAMN }),
 	 * show: namnet, wake: APPID */
