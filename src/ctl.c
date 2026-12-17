@@ -591,7 +591,7 @@ static void show(struct pk_ctl *c, int fd, const char *name)
 	}
 	struct pk_app_entry *e = &a->e[i];
 	if (a->cur != i) {
-		/* Som ett tryck på rutan: visa, starta, eller stäng en som kör men inte går att visa. */
+		/* Som ett tryck på rutan: visa, starta, vänta på fönstret, eller stäng en process utan klient. */
 		struct pk_home *h = &a->ui->home;
 		if (h->on_app)
 			h->on_app(h->app_data, i);
@@ -600,6 +600,8 @@ static void show(struct pk_ctl *c, int fd, const char *name)
 		reply(fd, "ok visas %s", e->name);
 	else if (e->launching)
 		reply(fd, "ok startar %s", e->name);
+	else if (a->loading == i)
+		reply(fd, "ok väntar på fönster från %s", e->name);
 	else if (e->closing)
 		reply(fd, "fel %s visade inget och stängs", e->name);
 	else

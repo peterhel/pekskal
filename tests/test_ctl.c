@@ -579,6 +579,18 @@ static void test_shell(void)
 	CHECK_STR(cmd(fd, "show " "test", c), "ok visas " "test");
 	CHECK(S.app.cur >= 0);
 	CHECK_STR(cmd(fd, "show OKÄND", c), "fel ingen app"); /* bara ASCII-skiftläge */
+	/* Klienten lever men har inget fönster (gör om det): show väntar med laddaren, stänger inte. */
+	CHECK_STR(cmd(fd, "back", c), "ok hem");
+	tc_destroy_window(c);
+	pump(c);
+	CHECK_STR(cmd(fd, "show test", c), "ok väntar på fönster från test");
+	CHECK(S.app.loading >= 0 && !S.app.e[S.app.loading].closing);
+	tc_make_toplevel(c);
+	pump(c);
+	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, area.w, area.h);
+	pump(c);
+	CHECK(S.app.cur >= 0);
+	CHECK_STR(cmd(fd, "show test", c), "ok visas test");
 	pump(c);
 	/* Visad igen: servern har släppt den gamla bilden, klienten ritar om. */
 	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, area.w, area.h);

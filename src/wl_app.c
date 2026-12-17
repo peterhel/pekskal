@@ -463,10 +463,10 @@ static void on_app(void *data, int app)
 		pk_app_show(a, app);
 	else if (e->closing)
 		return; /* rutan är markerad: vänta */
-	else if (e->launching)
-		show_loader(a, e); /* startar redan: laddaren igen */
-	else if (e->client || e->pid)
-		pk_app_close(a, app); /* kör men går inte att visa: stäng, sedan kan den startas igen */
+	else if (e->launching || e->client)
+		show_loader(a, e); /* startar redan, eller gör om sitt fönster: laddaren tills den mappar */
+	else if (e->pid)
+		pk_app_close(a, app); /* processen utan klient går inte att visa: stäng, sedan kan den startas igen */
 	else if (e->cmd[0] && a->can_launch)
 		launch(e, true);
 }
@@ -512,9 +512,12 @@ static void on_map(void *data, struct wl_client *c, bool mapped)
 static int on_remap_timeout(void *data)
 {
 	struct pk_app *a = data;
-	if (a->cur >= 0 && !pk_wl_mapped(a->wl)) {
-		fprintf(stderr, "pekskal: %s har inget fönster efter %d ms, Hem\n", a->e[a->cur].name, a->remap_ms);
+	int i = a->cur;
+	if (i >= 0 && !pk_wl_mapped(a->wl)) {
+		fprintf(stderr, "pekskal: %s har inget fönster efter %d ms, Hem tills den mappar igen\n", a->e[i].name,
+			a->remap_ms);
 		pk_app_show(a, -1);
+		a->pending = i; /* som en start: visas när fönstret kommer, om inget annat valts */
 	}
 	return 0;
 }
@@ -552,7 +555,8 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 	if (!e)
 		return;
 	e->client = NULL;
-	if (a->cur == index_of(a, e))
+	/* Visad, eller laddaren för en som gjorde om sitt fönster (en start har sitt eget fel nedan). */
+	if (a->cur == index_of(a, e) || (a->loading == index_of(a, e) && !e->launching))
 		pk_app_show(a, -1);
 	if (a->pending == index_of(a, e))
 		a->pending = -1;

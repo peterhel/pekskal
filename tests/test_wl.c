@@ -2664,6 +2664,61 @@ static void test_app_remap(void)
 	CHECK(pk_now_us() - t0 >= 1000ull * S.app.remap_ms);
 	CHECK(!S.ui.home.app_shown);
 
+	/* Fönstret kommer senare (ScummVM på plattan, mer än remap_ms): appen visas igen av sig själv. */
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, area.w, area.h, 0xffff0000, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(S.ui.home.app_shown);
+	CHECK_EQ(screen_px(area.x + 20, area.y + 20), 0xff0000);
+
+	/* Igen, men Hem väljs under tiden: då visas den inte av sig själv. Ett tryck på rutan
+	 * (pkctl show) medan klienten lever utan fönster stänger den inte: laddaren tills den mappar. */
+	tc_destroy_window(c);
+	pump(c, NULL);
+	RUN_UNTIL(S.app.cur != 0, 3 * S.app.remap_ms);
+	CHECK_EQ(S.app.cur, -1);
+	S.ui.home.on_app(S.ui.home.app_data, PK_HOME_HOME);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, area.w, area.h, 0xff00ff00, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(pk_wl_client_mapped(S.wl, S.app.e[0].client));
+	show_app(0);
+	CHECK_EQ(S.app.cur, 0);
+	tc_destroy_window(c);
+	pump(c, NULL);
+	RUN_UNTIL(S.app.cur != 0, 3 * S.app.remap_ms);
+	S.ui.home.on_app(S.ui.home.app_data, PK_HOME_HOME);
+	CHECK_EQ(S.app.pending, -1);
+	show_app(0);
+	CHECK_EQ(S.app.e[0].closing, 0);
+	CHECK_EQ(S.app.loading, 0);
+	CHECK(S.app.e[0].client != NULL);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, area.w, area.h, 0xff0000ff, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(S.app.loading, -1);
+	CHECK_EQ(screen_px(area.x + 20, area.y + 20), 0x0000ff);
+
+	/* Laddaren för en som gör om sitt fönster, och klienten går: Hem, ingen laddare kvar. */
+	tc_destroy_window(c);
+	pump(c, NULL);
+	RUN_UNTIL(S.app.cur != 0, 3 * S.app.remap_ms);
+	show_app(0);
+	CHECK_EQ(S.app.loading, 0);
+	tc_disconnect(c);
+	pump(NULL, NULL);
+	CHECK_EQ(S.app.loading, -1);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK(!S.ui.home.app_shown);
+	c = connect_client(&st);
+	pump(c, NULL);
+
 	/* Klienten går medan den visas: Hem direkt. */
 	tc_make_toplevel(c);
 	pump(c, NULL);
