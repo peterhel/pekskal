@@ -167,7 +167,8 @@ inte att ta den skriver skalet en rad på stderr och låter knappen vara. Kort t
 skärmen av (DPMS) eller på igen. Medan den är av målas och flippas inget, appernas
 frame-callbacks stryps som för dolda appar och tryck på pekskärmen kastas; volymknapparna
 fungerar. Långt tryck (700 ms, medan knappen hålls): en meny mitt på skärmen med Starta om skalet,
-Starta om, Stäng av, Starta om ljudet och Avbryt (tänder först om skärmen var av). Ett kort tryck
+Starta om, Stäng av, Starta om ljudet, Labbläge: på/av och Avbryt (tänder först om skärmen var
+av). Labbläge växlar läget (se nedan) och menyn står kvar med det nya. Ett kort tryck
 eller Avbryt stänger den. De tre första valen skickar close till apparna och väntar tills de gått
 (högst 2 s). Starta om och
 Stäng av kör sedan `systemctl reboot` respektive `systemctl poweroff` (fork + exec, utdata till
@@ -203,6 +204,14 @@ Med skärmen av ska bara musiken (pkspelare, en egen tjänst) kosta batteri:
 
 `pkctl sleep-state` visar läget: `ok skärm=av frysta=Spel governor=policy0:powersave(var
 schedutil) suspend=om 87 s suspends=0 pek=avstängd`.
+
+Labbläget: medan det är på blir det aldrig någon suspend, så att plattan går att nå över SSH
+också när ingen session är öppen (SSH-skyddet ovan gäller bara medan en är det). Allt annat sover
+som vanligt: apparna fryses, governor `powersave`, pekskärmen av. Läget växlas i strömmenyn
+(Labbläge: på/av) eller med `pkctl lab on|off`, och sparas i `/var/lib/pekskal/labblage` (`på`
+eller `av`); finns filen inte är labbläget på. Medan det är på står ett orange `L` till vänster om
+batteriet i textraden, och `pkctl sleep-state` säger `suspend=av (labbläge)`. Stängs det av med
+skärmen av räknas de 2 minuterna från då.
 
 ### Ljudet hänger sig
 
@@ -296,6 +305,7 @@ släpps in. Över SSH:
     sudo ./pkctl restart-shell         # som Starta om skalet: ok startar om skalet
     sudo ./pkctl restart-audio         # som Starta om ljudet: ok startar om ljudet
     sudo ./pkctl sleep-state           # skärmen, frysta appar, governor, suspend-nedräkning
+    sudo ./pkctl lab off               # labbläget av (on, state): ok labbläge av
     sudo ./pkctl wake org.ex.chatt hög # som pkpush: väck appen med push=org.ex.chatt
 
 `wake APPID [hög]` kommer från pkpush (`apps/pkpush`) när ett push-meddelande kommit till en app

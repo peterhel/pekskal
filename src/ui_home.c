@@ -28,6 +28,7 @@
 #define HEAD_FG pk_rgb(0x90, 0xa4, 0xc0) /* rubrikerna: diskret mot HOME_BG */
 #define BAT_LOW_FG pk_rgb(0xd0, 0x10, 0x10)
 #define BAT_BOLT pk_rgb(0x20, 0x90, 0x30)
+#define LAB_FG pk_rgb(0xc8, 0x6a, 0x10) /* labblägets 'L' */
 
 static int baseline(struct pk_home *h, int size_px, struct pk_rect r)
 {
@@ -153,6 +154,12 @@ static void draw_line(struct pk_home *h)
 			h->bat.x = clip.x + clip.w - h->bat.w;
 			clip.w -= h->bat.w;
 			draw_battery(h, fb);
+		}
+		if (h->lab) {
+			int w = pk_mm_to_px_x(&h->m, PK_HOME_LAB_MM);
+			h->lab_r = (struct pk_rect){ clip.x + clip.w - w, h->line.y, w, h->line.h };
+			clip.w -= w;
+			pk_font_draw_centered(h->font, h->text_px, fb, h->lab_r, "L", LAB_FG);
 		}
 		int avail = clip.w - 2 * margin;
 		/* Ryms inte allt visas slutet: hoppa över tecken framifrån tills resten ryms. */
@@ -628,6 +635,15 @@ void pk_home_set_battery(struct pk_home *h, int pct, bool est, bool charging, bo
 	h->bat_est = est;
 	h->bat_charging = charging;
 	h->bat_low = low;
+	if (!h->app_shown)
+		draw_line(h);
+}
+
+void pk_home_set_lab(struct pk_home *h, bool on)
+{
+	if (h->lab == on)
+		return;
+	h->lab = on;
 	if (!h->app_shown)
 		draw_line(h);
 }

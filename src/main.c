@@ -260,6 +260,7 @@ static void prepare(void *data)
 	struct shell *s = data;
 	/* Skärmen av: ingen målning, och repaint-timern släpps. */
 	bool on = pk_power_prepare(&s->power, pk_now_us());
+	pk_home_set_lab(&s->ui.home, s->sleep.lab); /* menyn eller pkctl kan ha växlat */
 	if (!on && s->timer_armed)
 		set_timer(s, 0);
 	if (!on)
@@ -628,6 +629,8 @@ static void setup_sleep(struct shell *s, const char *governor, int suspend_s, bo
 	if (*governor)
 		snprintf(z->cpufreq, sizeof(z->cpufreq), "%s", PK_SLEEP_CPUFREQ);
 	snprintf(z->state, sizeof(z->state), "%s", PK_SLEEP_STATE);
+	snprintf(z->lab_path, sizeof(z->lab_path), "%s", PK_SLEEP_LAB);
+	pk_sleep_lab_load(z);
 	z->suspend_ms = (uint64_t)suspend_s * 1000;
 	if (inhibit && pk_sleep_input_sysfs(s->touch.fd, "device/inhibited", z->inhibit, sizeof(z->inhibit)) == 0 &&
 	    access(z->inhibit, W_OK)) {
