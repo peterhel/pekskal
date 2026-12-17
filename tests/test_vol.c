@@ -465,6 +465,25 @@ static void test_mixer_master_list(void)
 	fclose(log);
 }
 
+/* Kortet: 'rt5640' exakt före 'bytcrrt5640' (SST:s namn innan udev-regeln döpt om det). */
+static void test_mixer_pick(void)
+{
+	bool exact;
+	const char *renamed[] = { "HDMI", NULL, "bytcrrt5640", "rt5640" };
+	CHECK_EQ(pk_mixer_pick(renamed, 4, "rt5640", &exact), 3);
+	CHECK(exact);
+	const char *sst[] = { "bytcrrt5640", "HDMI" };
+	CHECK_EQ(pk_mixer_pick(sst, 2, "rt5640", &exact), 0);
+	CHECK(!exact);
+	CHECK_EQ(pk_mixer_pick(sst, 2, "bytcrrt5640", &exact), 0);
+	CHECK(exact);
+	const char *other[] = { "rt5640x", "PCH" };
+	CHECK_EQ(pk_mixer_pick(other, 2, "rt5640", &exact), 0);
+	CHECK(!exact);
+	CHECK_EQ(pk_mixer_pick(other, 2, "rt5651", &exact), -1);
+	CHECK_EQ(pk_mixer_pick(other, 0, "rt5640", &exact), -1);
+}
+
 /* Linjär reserv: en rad med --verbose (och bara då) om varför dB-skalan saknas. */
 static void test_mixer_linear_log(void)
 {
@@ -1779,6 +1798,7 @@ int main(void)
 	test_pct_top();
 	test_mixer();
 	test_mixer_master_list();
+	test_mixer_pick();
 	test_mixer_linear_log();
 	test_volkeys();
 	test_volbar();

@@ -69,8 +69,11 @@ void pk_mixer_parse_tlv(struct pk_mixer_elem *e, const unsigned *tlv, unsigned b
  */
 int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, const char *master, bool verbose,
 		    FILE *log);
-/* Kortet med id card_id (exakt, annars som delsträng) bland /dev/snd/controlC*: dess nummer, -1 om
- * det inte finns. */
+/* Kortet med id card_id bland ids (NULL = inget kort där): det som heter exakt så (*exact), annars
+ * det första med card_id som delsträng (SST:s 'bytcrrt5640' innan udev döpt om det); -1 = inget. */
+int pk_mixer_pick(const char *const ids[], int n, const char *card_id, bool *exact);
+/* Kortet med id card_id (som pk_mixer_pick) bland /dev/snd/controlC*: dess nummer, -1 om det inte
+ * finns. */
 int pk_mixer_find(const char *card_id, bool verbose, FILE *log);
 /* Leta kortet som pk_mixer_find och öppna dess control-fd. -1 vid fel. */
 int pk_mixer_open(struct pk_mixer *mx, const char *card_id, const char *master, bool verbose, FILE *log);
