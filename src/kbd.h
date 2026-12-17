@@ -72,6 +72,8 @@ bool pk_kbd_touch(struct pk_kbd *k, const struct pk_touch_event *ev);
  * som en tangent. Shift och läge rörs inte; tecknet behöver inte finnas på tangentbordet.
  */
 void pk_kbd_send(struct pk_kbd *k, const char *utf8);
+/* Läge 0 (bokstäver) eller 1 (123), som med 123-knappen; shift släpps. Ritas om bara om det ändras. */
+void pk_kbd_set_layer(struct pk_kbd *k, int layer);
 /* Tangenten med tecknet utf8 i nuvarande läge (gemener), -1 om den inte finns. För tester. */
 int pk_kbd_find(const struct pk_kbd *k, const char *utf8);
 

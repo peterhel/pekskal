@@ -61,6 +61,9 @@ struct tc_state {
 	bool fb_table_xrgb;   /* XRGB8888 finns i tabellen */
 	uint64_t fb_main_dev;
 	int dmabuf_created, dmabuf_failed;
+	/* zwp_text_input_v3 */
+	bool text_manager;            /* zwp_text_input_manager_v3 bunden */
+	int text_enters, text_leaves; /* textfältets enter och leave */
 };
 
 /* En dmabuf-buffert ur en memfd. Nollor ger standard: XRGB8888, LINEAR, stride w*4, offset 0,
@@ -128,6 +131,11 @@ void tc_decorate_mode(struct tc *c, bool set_mode);
  * två gånger, protokollfel); den hamnar i st.token. activate med token för fönstret. */
 void tc_get_token(struct tc *c, bool twice);
 void tc_activate(struct tc *c, const char *token);
+/* zwp_text_input_v3 för sätet (ett per klient). enable med content_type purpose (och en
+ * markörruta) + commit; disable + commit. */
+void tc_text_input(struct tc *c);
+void tc_text_enable(struct tc *c, uint32_t purpose);
+void tc_text_disable(struct tc *c);
 /* Urklipp som foot gör vid start: data_device för sätet, en källa, set_selection. */
 void tc_use_clipboard(struct tc *c);
 /* En underyta till fönstret (en per test). Positionen gäller från fönstrets nästa commit. */

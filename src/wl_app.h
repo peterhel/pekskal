@@ -31,6 +31,11 @@
  *   under en stående app: dold får appytan hela höjden ned till skärmens nederkant (ny yta och
  *   configure), visad samma yta som förut. Läget hör till appen och står kvar när man byter app och
  *   går tillbaka; en start börjar visat, eller dolt med '|utantgb';
+ * - zwp_text_input_v3 (wl_server.h): en app som skapar ett textfält får tangentbordet dolt tills ett
+ *   fält får fokus (enable), och det döljs igen när fältet tappar fokus (disable); stående som med
+ *   Tgb (appytan byter storlek), liggande över appytan. Tgb gäller tills nästa enable eller disable.
+ *   En enable med content_type siffror, tal, telefon eller pin ger 123-läget, annars bokstäver;
+ *   tangenttrycken går som förut via wl_keyboard;
  * - tryck som går till klienten loggas: input → klientens nästa commit → flip;
  * - rutan för en app som kör har en liten markering;
  * - skärmen följer plattan (pk_app_set_device_rot): hemmet, appar, raden, laddaren och
@@ -100,6 +105,7 @@ struct pk_app_entry {
 	bool wake;                /* '|väck' i applistan: får visa sig utan giltig token (wake.h) */
 	bool no_kbd;              /* '|utantgb' i applistan: startar med tangentbordet dolt */
 	bool kbd_hidden;          /* stående: tangentbordet dolt med Tgb, appytan går till nederkanten */
+	bool text_input;          /* klienten har skapat ett zwp_text_input_v3 */
 	char push[PK_APP_PUSH_MAX]; /* '|push=APPID' i applistan, "" = ingen */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */

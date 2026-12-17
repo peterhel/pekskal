@@ -31,6 +31,7 @@
 #include "prio.h"
 #include "repaint.h"
 #include "surface.h"
+#include "text-input-unstable-v3-server-protocol.h"
 #include "timelog.h"
 #include "wl_client.h"
 #include "wl_keymap.h"
@@ -3489,6 +3490,122 @@ static void test_unknown_title(void)
 	app_rig_close();
 }
 
+/*
+ * zwp_text_input_v3: en app som skapar ett textfält får tangentbordet dolt; enable visar det (123
+ * för siffror), disable döljer det, och Tgb gäller bara till nästa enable eller disable. Textfältet
+ * får enter och leave med fokus, och en dold app styr inte tangentbordet. Liggande läggs
+ * tangentbordet över appytan, utan ny storlek.
+ */
+static void test_apps_text_input(void)
+{
+	if (app_rig_open())
+		return;
+	struct pk_applist l = { .n = 0 };
+	pk_applist_parse(&l, "Kalkyl|true", "test", stderr);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	struct tc_state st;
+	struct tc *c = connect_client(&st);
+	pump(c, NULL);
+	const int i = 1;
+	CHECK(S.app.e[i].used && S.app.e[i].foreign);
+	CHECK(st.text_manager);
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP], *kbd = &S.comp.surf[PK_SURF_KBD];
+	struct pk_rect area = pk_ui_app_area(&S.ui);
+	tc_make_toplevel(c);
+	tc_draw(c, area.w, area.h, 0xff336699, 0, 0, area.w, area.h);
+	pump(c, NULL);
+	pk_app_show(&S.app, i);
+	pump(c, NULL);
+	CHECK_EQ(S.app.cur, i);
+	/* Utan textfält som förut: tangentbordet under appen. */
+	CHECK(kbd->visible && app->rect.h == S.ui.kbd.rect.y);
+
+	/* Ett textfält: dolt, appytan hela höjden, och enter till fältet. */
+	tc_text_input(c);
+	pump(c, NULL);
+	CHECK_EQ(st.text_enters, 1);
+	CHECK(!kbd->visible && app->rect.h == SCREEN_H);
+	CHECK_EQ(st.cfg_h, SCREEN_H);
+
+	/* Fokus i fältet: visat, bokstäver; tappat: dolt. */
+	tc_text_enable(c, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
+	pump(c, NULL);
+	CHECK(kbd->visible && app->rect.h == S.ui.kbd.rect.y && S.ui.kbd.layer == 0);
+	CHECK_EQ(st.cfg_h, S.ui.kbd.rect.y);
+	tc_text_disable(c);
+	pump(c, NULL);
+	CHECK(!kbd->visible && app->rect.h == SCREEN_H);
+
+	/* Sifferfält: 123; ett vanligt fält efteråt: bokstäver igen. */
+	tc_text_enable(c, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DIGITS);
+	pump(c, NULL);
+	CHECK(kbd->visible && S.ui.kbd.layer == 1);
+	CHECK(pk_kbd_find(&S.ui.kbd, "1") >= 0);
+	tc_text_enable(c, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PHONE);
+	pump(c, NULL);
+	CHECK(kbd->visible && S.ui.kbd.layer == 1);
+	tc_text_enable(c, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_EMAIL);
+	pump(c, NULL);
+	CHECK(kbd->visible && S.ui.kbd.layer == 0);
+
+	/* Tgb döljer det tills nästa enable; Tgb visar det tills nästa disable. */
+	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_BAR);
+	tap_bar(S.app.bar.kbd);
+	CHECK(!kbd->visible && app->rect.h == SCREEN_H);
+	tc_text_enable(c, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
+	pump(c, NULL);
+	CHECK(kbd->visible && app->rect.h == S.ui.kbd.rect.y);
+	tc_text_disable(c);
+	pump(c, NULL);
+	CHECK(!kbd->visible);
+	CHECK(pk_bar_visible(&S.app.bar));
+	tap_bar(S.app.bar.kbd);
+	CHECK(kbd->visible);
+	tc_text_disable(c);
+	pump(c, NULL);
+	CHECK(!kbd->visible);
+
+	/* Hem: leave. Den dolda appens disable rör inte dess läge; visad igen: enter, och visat. */
+	tc_text_enable(c, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
+	pump(c, NULL);
+	CHECK(kbd->visible);
+	pk_app_show(&S.app, -1);
+	pump(c, NULL);
+	CHECK_EQ(st.text_leaves, 1);
+	CHECK(!kbd->visible);
+	tc_text_disable(c);
+	tc_text_enable(c, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DIGITS);
+	tc_text_disable(c);
+	pump(c, NULL);
+	CHECK(!S.app.e[i].kbd_hidden && S.ui.kbd.layer == 0);
+	pk_app_show(&S.app, i);
+	pump(c, NULL);
+	CHECK_EQ(st.text_enters, 2);
+	CHECK(kbd->visible && app->rect.h == S.ui.kbd.rect.y);
+
+	/* Liggande (som '|landscape'): enable lägger tangentbordet över appytan, disable tar bort det. */
+	S.app.e[i].landscape = true;
+	pk_app_show(&S.app, -1);
+	pk_app_show(&S.app, i);
+	pump(c, NULL);
+	CHECK(S.comp.rot == 1 && !kbd->visible);
+	struct pk_rect r0 = app->rect;
+	CHECK(r0.w == SCREEN_H && r0.h == SCREEN_W);
+	tc_text_enable(c, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
+	pump(c, NULL);
+	CHECK(kbd->visible && kbd->rect.y + kbd->rect.h == SCREEN_W);
+	CHECK(app->rect.w == r0.w && app->rect.h == r0.h);
+	tc_text_disable(c);
+	pump(c, NULL);
+	CHECK(!kbd->visible && app->rect.h == r0.h);
+	CHECK_EQ(tc_error(c), 0);
+
+	tc_disconnect(c);
+	pump(NULL, NULL);
+	CHECK(!S.app.e[i].used);
+	app_rig_close();
+}
+
 /* Aktivering i skalet: wake.h:s regler, som main kopplar dem. */
 static int act_thawed;
 
@@ -4155,6 +4272,7 @@ int main(void)
 	test_loader();
 	test_unknown_full();
 	test_unknown_title();
+	test_apps_text_input();
 	test_apps_activation();
 	test_app_remap();
 	test_orphan_process();
