@@ -1,0 +1,223 @@
+#include "battery.h"
+
+#include <dirent.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ui_shell.h"
+
+/* Spänning i vila (µV) mot procent för en Li-ion-cell, fallande. */
+static const struct { long uv; int pct; } ocv[] = {
+	{ 4200000, 100 }, { 4150000, 95 }, { 4110000, 90 }, { 4080000, 85 }, { 4020000, 80 },
+	{ 3980000, 75 },  { 3950000, 70 }, { 3910000, 65 }, { 3870000, 60 }, { 3850000, 55 },
+	{ 3840000, 50 },  { 3820000, 45 }, { 3800000, 40 }, { 3790000, 35 }, { 3770000, 30 },
+	{ 3750000, 25 },  { 3730000, 20 }, { 3710000, 15 }, { 3690000, 10 }, { 3610000, 5 },
+	{ 3270000, 0 },
+};
+
+int pk_battery_ocv_pct(long uv)
+{
+	int n = (int)(sizeof(ocv) / sizeof(ocv[0]));
+	if (uv >= ocv[0].uv)
+		return 100;
+	for (int i = 1; i < n; i++)
+		if (uv >= ocv[i].uv)
+			return ocv[i].pct + (int)((uv - ocv[i].uv) * (ocv[i - 1].pct - ocv[i].pct) /
+						  (ocv[i - 1].uv - ocv[i].uv));
+	return 0;
+}
+
+/* Filen dir/name utan radslut i buf; -1 om den inte går att läsa. */
+static int read_str(const char *dir, const char *name, char *buf, size_t size)
+{
+	char path[PK_BAT_PATH_MAX + 32];
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return -1;
+	bool ok = fgets(buf, (int)size, f) != NULL;
+	fclose(f);
+	if (!ok)
+		return -1;
+	buf[strcspn(buf, "\n")] = 0;
+	return 0;
+}
+
+static long read_long(const char *dir, const char *name)
+{
+	char buf[32], *end;
+	if (read_str(dir, name, buf, sizeof(buf)))
+		return -1;
+	long v = strtol(buf, &end, 10);
+	return end == buf ? -1 : v;
+}
+
+static void find(struct pk_battery *b, const char *root)
+{
+	DIR *d = opendir(root);
+	if (!d)
+		return;
+	struct dirent *e;
+	while ((e = readdir(d))) {
+		if (e->d_name[0] == '.')
+			continue;
+		char dir[PK_BAT_PATH_MAX], type[32];
+		if (snprintf(dir, sizeof(dir), "%s/%s", root, e->d_name) >= (int)sizeof(dir) ||
+		    read_str(dir, "type", type, sizeof(type)))
+			continue;
+		if (!strcmp(type, "Battery")) {
+			if (!b->dir[0] && read_long(dir, "capacity") >= 0)
+				snprintf(b->dir, sizeof(b->dir), "%s", dir);
+		} else if (b->ncharger < PK_BAT_CHARGERS && read_long(dir, "online") >= 0) {
+			snprintf(b->charger[b->ncharger++], PK_BAT_PATH_MAX, "%s", dir);
+		}
+	}
+	closedir(d);
+	if (b->log && b->dir[0])
+		fprintf(b->log, "pekskal: batteriet %s, %d laddare\n", b->dir, b->ncharger);
+}
+
+/* Medelvärdet av voltage_now över PK_BAT_AVG_US, -1 = inga värden. */
+static long voltage(struct pk_battery *b, uint64_t now_us)
+{
+	long uv = read_long(b->dir, "voltage_now");
+	if (uv > 0) {
+		if (b->nsample == PK_BAT_SAMPLES)
+			memmove(b->sample, b->sample + 1, sizeof(b->sample[0]) * --b->nsample);
+		b->sample[b->nsample].t = now_us;
+		b->sample[b->nsample++].uv = uv;
+	}
+	int k = 0;
+	while (k < b->nsample && now_us - b->sample[k].t > PK_BAT_AVG_US)
+		k++;
+	memmove(b->sample, b->sample + k, sizeof(b->sample[0]) * (b->nsample - k));
+	b->nsample -= k;
+	if (!b->nsample)
+		return -1;
+	long long sum = 0;
+	for (int i = 0; i < b->nsample; i++)
+		sum += b->sample[i].uv;
+	return (long)(sum / b->nsample);
+}
+
+static void warn(struct pk_battery *b, int level, uint64_t now_us)
+{
+	char t[PK_NOTE_TEXT_MAX];
+	snprintf(t, sizeof(t), "Batteriet: %s%d %% – %s", b->est >= 0 ? "~" : "", b->pct,
+		 level == PK_BAT_CRIT ? "snart slut, sätt i laddaren" : "sätt i laddaren");
+	b->warned = level;
+	if (b->asleep)
+		snprintf(b->held, sizeof(b->held), "%s", t);
+	else
+		pk_note_show(&b->note, t, now_us);
+	if (b->log)
+		fprintf(b->log, "pekskal: %s\n", t);
+}
+
+static void update(struct pk_battery *b, uint64_t now_us)
+{
+	int cap = (int)read_long(b->dir, "capacity");
+	if (cap < 0) {
+		if (b->pct >= 0 && b->log)
+			fprintf(b->log, "pekskal: batteriets capacity gick inte att läsa\n");
+		b->pct = b->capacity = b->est = -1;
+		pk_home_set_battery(b->home, -1, false, false, false);
+		return;
+	}
+	char status[sizeof(b->status)];
+	if (read_str(b->dir, "status", status, sizeof(status)))
+		status[0] = 0;
+	int online = b->ncharger ? 0 : -1;
+	for (int i = 0; i < b->ncharger; i++)
+		if (read_long(b->charger[i], "online") == 1)
+			online = 1;
+	if (online != b->online && b->online >= 0 && b->log)
+		fprintf(b->log, "pekskal: laddaren %s (online = %d), %d %%\n", online ? "i" : "ur", online, cap);
+	if (strcmp(status, b->status) && b->status[0] && b->log)
+		fprintf(b->log, "pekskal: batteriet %s -> %s, %d %%\n", b->status, status, cap);
+	if (b->online < 0 && b->status[0] == 0 && b->capacity < 0 && b->log)
+		fprintf(b->log, "pekskal: batteriet %d %%, %s, laddaren %s\n", cap, status[0] ? status : "okänt",
+			online < 0 ? "saknas i sysfs" : online ? "i" : "ur");
+	b->online = online;
+	snprintf(b->status, sizeof(b->status), "%s", status);
+	if (cap != b->capacity) {
+		b->capacity = cap;
+		b->cap_since = now_us;
+	}
+
+	long uv = voltage(b, now_us);
+	bool stuck = !strcmp(status, "Discharging") && uv > 0 && now_us - b->cap_since > PK_BAT_STUCK_US;
+	if (stuck) {
+		int raw = pk_battery_ocv_pct(uv);
+		if (b->est < 0 || abs(raw - b->est) >= PK_BAT_HYST) {
+			if (b->est < 0 && b->log)
+				fprintf(b->log, "pekskal: batteriets capacity har stått på %d %% i %llu min under "
+					"urladdning; voltage_now %.3f V ger ~%d %%, som visas\n", cap,
+					(unsigned long long)((now_us - b->cap_since) / 60000000), uv / 1e6, (raw + 2) / 5 * 5);
+			b->est = (raw + 2) / 5 * 5;
+		}
+	} else if (b->est >= 0) {
+		if (b->log)
+			fprintf(b->log, "pekskal: batteriets capacity visas igen (%d %%, %s)\n", cap, status);
+		b->est = -1;
+	}
+
+	b->pct = b->est >= 0 ? b->est : cap;
+	b->charging = online >= 0 ? online == 1 : !strcmp(status, "Charging");
+	if (b->charging || b->pct >= PK_BAT_REARM)
+		b->warned = 0;
+	else if (b->pct < PK_BAT_CRIT && b->warned != PK_BAT_CRIT)
+		warn(b, PK_BAT_CRIT, now_us);
+	else if (b->pct < PK_BAT_LOW && !b->warned)
+		warn(b, PK_BAT_LOW, now_us);
+	pk_home_set_battery(b->home, b->pct, b->est >= 0, b->charging, !b->charging && b->pct < PK_BAT_LOW);
+}
+
+int pk_battery_init(struct pk_battery *b, struct pk_ui *ui, const char *root, FILE *log, uint64_t now_us)
+{
+	memset(b, 0, sizeof(*b));
+	b->home = &ui->home;
+	b->log = log;
+	b->capacity = b->online = b->est = b->pct = -1;
+	if (pk_note_init(&b->note, ui->comp, ui->font, &ui->home.m, ui->home.line.y + ui->home.line.h))
+		return -1;
+	find(b, root);
+	if (b->dir[0])
+		pk_battery_tick(b, now_us);
+	return 0;
+}
+
+void pk_battery_set_asleep(struct pk_battery *b, bool asleep, uint64_t now_us)
+{
+	if (b->asleep == asleep)
+		return;
+	b->asleep = asleep;
+	if (asleep && pk_note_visible(&b->note))
+		pk_note_tick(&b->note, b->note.hide_at); /* göms nu: ingen timer för den medan skärmen är av */
+	if (!asleep && b->held[0]) {
+		pk_note_show(&b->note, b->held, now_us);
+		b->held[0] = 0;
+	}
+}
+
+bool pk_battery_touch(struct pk_battery *b, const struct pk_touch_event *ev)
+{
+	return pk_note_touch(&b->note, ev);
+}
+
+uint64_t pk_battery_deadline(const struct pk_battery *b)
+{
+	uint64_t n = pk_note_deadline(&b->note);
+	if (!b->dir[0])
+		return n;
+	return !n || b->next < n ? b->next : n;
+}
+
+void pk_battery_tick(struct pk_battery *b, uint64_t now_us)
+{
+	if (b->dir[0] && now_us >= b->next) {
+		update(b, now_us);
+		b->next = now_us + PK_BAT_POLL_US;
+	}
+	pk_note_tick(&b->note, now_us);
+}

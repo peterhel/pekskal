@@ -135,6 +135,16 @@ hemmet visar högtalarfältet till höger i textraden nivån och visar listen vi
 Nivån sparas inte av skalet. `--verbose` loggar kortens och mixerns elementnamn, och switchar som
 saknas (på SST finns de bara i UCM).
 
+Batteri: på hemmet står batteriet till vänster om högtalarfältet (ikon och procent). Skalet letar
+vid start i `/sys/class/power_supply` efter ett batteri (`type` = Battery med `capacity`, på plattan
+`axp288_fuel_gauge`) och laddare (andra typer med `online`, `axp288_charger`), och läser dem var
+30:e s; fältet ritas om bara när något ändras. Inget batteri = inget fält. Blixten syns bara när en
+laddare har `online` = 1 (plattans `status` kan säga Charging ändå); övergångarna loggas. Plattans
+mätare kan fastna (7 % i timmar medan `voltage_now` sa ~4,07 V): har `capacity` stått still i mer
+än 30 min under urladdning visas i stället en uppskattning ur spänningen (Li-ion-kurva, medelvärde
+över 1 min, steg om 5), som `~80 %`, och det loggas. Under 15 % utan laddare blir fältet rött och
+en notis syns under textraden i 6 s (tryck gömmer den), en gång; under 5 % en gång till.
+
 Strömknappen (första `/dev/input/event*` med `KEY_POWER` som inte är pekskärmen eller
 volymknapparna, eller `--power DEV`; `--power ""` = rör den inte) tas ifrån logind med
 `EVIOCGRAB`, annars stänger logind av plattan vid ett tryck (`HandlePowerKey=poweroff`). Går det
