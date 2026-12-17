@@ -990,6 +990,82 @@ static void test_wake(void)
 	unlink(rep);
 }
 
+/* Som cmd, men barnen skördas medan svaret väntas (som SIGCHLD i main). */
+static const char *cmd_reap(int fd, const char *line)
+{
+	static char buf[PK_CTL_REPLY_MAX + 1];
+	buf[0] = 0;
+	if (send(fd, line, strlen(line), MSG_NOSIGNAL) < 0)
+		return "(send)";
+	struct pollfd p = { fd, POLLIN, 0 };
+	RUN_UNTIL(poll(&p, 1, 0) > 0, 5000);
+	ssize_t n = recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT);
+	buf[n > 0 ? n : 0] = 0;
+	return n > 0 ? buf : "(inget svar)";
+}
+
+/* close NAMN: som × i raden, svaret när appen är borta eller när tiden är ute. */
+static void test_close(void)
+{
+	if (rig_open())
+		return;
+	char why[600], cwd[256], conf[1024], rep[2][192];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep[0], sizeof(rep[0]), "%s/lyder.txt", tmpdir);
+	snprintf(rep[1], sizeof(rep[1]), "%s/envis.txt", tmpdir);
+	snprintf(conf, sizeof(conf), "Lyder|exec %s/launch_client %s\nEnvis|exec %s/launch_client -i -t %s\n", cwd, rep[0],
+		 cwd, rep[1]);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	struct pk_ctl_cmd c;
+	const char *err;
+	CHECK_EQ(pk_ctl_parse("close Musik spelare", &c, &err), 0);
+	CHECK(c.op == PK_CTL_CLOSE && !strcmp(c.arg, "Musik spelare"));
+	CHECK_EQ(pk_ctl_parse("close", &c, &err), -1);
+	CHECK_STR(err, "close NAMN");
+
+	fake_uid = 0;
+	int fd = ctl_connect(why, sizeof(why));
+	CHECK(fd >= 0);
+	if (fd < 0) {
+		rig_close();
+		return;
+	}
+	CHECK_STR(cmd_reap(fd, "close Finns-inte"), "fel ingen app heter 'Finns-inte'");
+	CHECK_STR(cmd_reap(fd, "close Lyder"), "ok Lyder kör inte");
+
+	/* En som lyder close: svaret när processen är skördad, och rutan är av. */
+	CHECK_STR(cmd(fd, "show Lyder", NULL), "ok startar Lyder");
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_STR(cmd_reap(fd, "close lyder"), "ok stängd Lyder");
+	CHECK(!S.app.e[0].pid && !S.app.e[0].client && !S.app.e[0].closing);
+	CHECK_EQ(S.app.cur, -1);
+
+	/* En som struntar i close och SIGTERM: SIGKILL, sedan svaret. */
+	S.app.close_ms = S.app.term_ms = 200;
+	CHECK_STR(cmd(fd, "show Envis", NULL), "ok startar Envis");
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_STR(cmd_reap(fd, "close Envis"), "ok stängd Envis");
+	CHECK(!S.app.e[1].pid && !S.app.e[1].client);
+
+	/* Tiden ute innan signalerna hunnit fram: fel, och appen stängs ändå. */
+	S.app.close_ms = 1000;
+	S.ctl.close_ms = 300;
+	CHECK_STR(cmd(fd, "show Envis", NULL), "ok startar Envis");
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_STR(cmd_reap(fd, "close Envis"), "fel Envis har inte stängt på 0.3 s");
+	CHECK(S.app.e[1].closing);
+	RUN_UNTIL(!S.app.e[1].pid, 3000);
+	CHECK(!S.app.e[1].pid);
+	close(fd);
+	rig_close();
+	unlink(rep[0]);
+	unlink(rep[1]);
+}
+
 /* Den riktiga socketen: katalog 0700, socket 0600, SO_PEERCRED. Hoppas över om sandlådan inte
  * låter oss binda en socket i filsystemet. */
 static void test_listen(void)
@@ -1079,6 +1155,7 @@ int main(void)
 	test_shell();
 	test_power();
 	test_wake();
+	test_close();
 	test_listen();
 	char p[256];
 	snprintf(p, sizeof(p), "%s/skärm.png", tmpdir);

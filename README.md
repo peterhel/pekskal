@@ -363,6 +363,8 @@ släpps in. Över SSH:
     sudo ./pkctl vol 40
     sudo ./pkctl back                  # Hem
     sudo ./pkctl show Musik            # visa, eller starta som ett tryck på rutan
+    sudo ./pkctl close Musik           # stäng som × i raden; svar när den är borta:
+                                       # ok stängd Musik (fel … har inte stängt på 8.0 s)
     sudo ./pkctl apps                  # en rad per app: namn, tillstånd, pid, senast=N, kat=Rubrik
     sudo ./pkctl state                 # volym, skalets RSS, visad app
     sudo ./pkctl power short           # som ett kort tryck på strömknappen: ok skärm av|på

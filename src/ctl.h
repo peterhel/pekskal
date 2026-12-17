@@ -21,6 +21,10 @@
  *   vol N                    volymen i procent (0 = tyst).
  *   back                     Hem.
  *   show NAMN                visa appen, eller starta den (som ett tryck på rutan).
+ *   close NAMN               stäng appen som × i raden (pk_app_close: close, SIGTERM, SIGKILL).
+ *                            Svar när den är borta, 'ok stängd NAMN', eller 'fel NAMN har inte
+ *                            stängt på N s' efter close_ms (PK_CTL_CLOSE_MS); 'ok NAMN kör inte'
+ *                            direkt om den inte kör.
  *   apps                     en rad per app: 'NAMN<tab>tillstånd [visas] [pid=N] [senast=N] kat=TEXT'.
  *                            senast=1 är den senast visade; kat är rubriken på hemmet, sist på
  *                            raden (den kan innehålla mellanslag).
@@ -83,6 +87,8 @@
 #define PK_CTL_TAP_MS 50
 #define PK_CTL_STEP_MS 16
 #define PK_CTL_DRAG_MAX_MS 10000
+#define PK_CTL_CLOSE_MS 8000 /* close + SIGTERM + SIGKILL (wl_app.h) och lite till */
+#define PK_CTL_CLOSE_POLL_MS 50
 #define PK_CTL_SHOT_NICE 10 /* barnet som skriver bilden ska inte ta tid från skalet */
 
 enum pk_ctl_op {
@@ -105,6 +111,7 @@ enum pk_ctl_op {
 	PK_CTL_WAKE,
 	PK_CTL_LAB,
 	PK_CTL_ROTATE,
+	PK_CTL_CLOSE,
 };
 
 struct pk_ctl_cmd {
@@ -114,7 +121,7 @@ struct pk_ctl_cmd {
 	bool ppm;  /* shot -ppm */
 	bool app;  /* tap -app */
 	/* shot: filen ("" = standard), key: texten avkodad (en specialtangent: PK_CTL_SPECIAL NAMN }),
-	 * show: namnet, wake: APPID */
+	 * show och close: namnet, wake: APPID */
 	char arg[PK_CTL_LINE_MAX];
 };
 
@@ -163,6 +170,14 @@ struct pk_ctl {
 		uint64_t t0, dur_us;
 	} g;
 	pid_t last_shot; /* senaste barnet som skriver en bild (tester väntar på det) */
+	/* close NAMN som väntar på att appen ska gå, en per anslutning; fd -1 = ledig. */
+	struct {
+		int fd, app;
+		char name[64];
+		uint64_t end_us;
+	} closing[PK_CTL_CLIENTS];
+	int cfd;      /* closings timer, -1 = ingen */
+	int close_ms; /* PK_CTL_CLOSE_MS; tester kortar den */
 };
 
 /* Timern i loopen; ingen socket än. -1 vid fel. */
