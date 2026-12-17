@@ -178,7 +178,7 @@ void pk_app_close(struct pk_app *a, int i)
 }
 
 /* 'release' till pkspelare, utan att vänta: socketen är icke-blockerande och svaret läses inte. */
-static void release_audio(const char *path)
+void pk_app_release_audio(const char *path)
 {
 	struct sockaddr_un sa = { .sun_family = AF_UNIX };
 	if (strlen(path) >= sizeof(sa.sun_path))
@@ -212,7 +212,7 @@ static void launch(struct pk_app_entry *e)
 	pk_wl_set_landscape(a->wl, c, e->landscape);
 	pk_wl_set_mouse(a->wl, c, e->mouse);
 	if (e->audio && a->audio_sock)
-		release_audio(a->audio_sock);
+		pk_app_release_audio(a->audio_sock);
 	pid_t pid = pk_launch(e->cmd, &a->user, sv[1]);
 	close(sv[1]); /* barnet har sin kopia; dör det får servern HUP och släpper klienten */
 	if (pid < 0)
@@ -464,8 +464,11 @@ void pk_app_reap(struct pk_app *a)
 	int status;
 	for (pid_t pid; (pid = waitpid(-1, &status, WNOHANG)) > 0;) {
 		struct pk_app_entry *e = by_pid(a, pid);
-		if (!e)
+		if (!e) {
+			if (a->reap_cb)
+				a->reap_cb(a->reap_data, pid, status);
 			continue;
+		}
 		e->pid = 0;
 		const char *early = e->launching ? " innan den visat något" : "";
 		if (WIFEXITED(status))

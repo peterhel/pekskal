@@ -1,6 +1,7 @@
 /*
  * Värdtester för volymen: procent mot Master-värden och dB, mixern mot ett falskt kort (ioctl via
- * funktionspekare, händelser genom en socketpair). Värdens /dev/snd rörs aldrig.
+ * funktionspekare, händelser genom en socketpair). Ljudvakten mot falska status-filer, en falsk
+ * /dev/snd och en falsk /proc, och omstarten med falska steg. Värdens /dev/snd rörs aldrig.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -9,12 +10,15 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <linux/input.h>
 #include <sound/asound.h>
 #include <sound/tlv.h>
 
+#include "audio.h"
 #include "display.h"
 #include "metakey.h"
 #include "mixer.h"
@@ -976,6 +980,675 @@ static void test_metakey(void)
 	CHECK_EQ(pk_metakey_open("/finns/inte", NULL, 0, NULL), -1);
 }
 
+/* ---- Ljudvakten ---- */
+
+static void write_file(const char *path, const char *text)
+{
+	FILE *f = fopen(path, "w");
+	CHECK(f != NULL);
+	if (f) {
+		fputs(text, f);
+		fclose(f);
+	}
+}
+
+static void status(const char *path, const char *state, unsigned long hw)
+{
+	char text[512];
+	snprintf(text, sizeof(text),
+		 "state: %s\nowner_pid   : 4242\ntrigger_time: 100.000000000\ntstamp      : 0.000000000\n"
+		 "delay       : 1024\navail       : 7168\navail_max   : 8192\n-----\n    hw_ptr      : %lu\n"
+		 "    appl_ptr    : %lu\n", state, hw, hw + 1024);
+	write_file(path, text);
+}
+
+/* Falska steg: varje anrop blir ett ord i calls, i ordning. */
+static struct {
+	char calls[512];
+	int holders;   /* så många håller kortet: pid 1 … holders */
+	int hold_term; /* så många finns kvar efter SIGTERM (resten gick) */
+	int scans;     /* skanningar av /proc */
+	bool mixer_fail; /* mixern går inte att öppna */
+	int first;       /* hung med first */
+	struct pk_audio *restart; /* hung startar om den här */
+	bool ready;
+	pid_t next_pid;
+	int hung;
+} F;
+
+static void call(const char *w)
+{
+	size_t n = strlen(F.calls);
+	snprintf(F.calls + n, sizeof(F.calls) - n, "%s%s", n ? "," : "", w);
+}
+
+static void f_mixer_close(void *d) { (void)d; call("mixer-close"); }
+static bool f_mixer_open(void *d) { (void)d; call("mixer-open"); return !F.mixer_fail; }
+static void f_release(void *d) { (void)d; call("release"); }
+static int f_holders(void *d, struct pk_audio_holder *out, int max)
+{
+	(void)d;
+	F.scans++;
+	for (int i = 0; i < F.holders && i < max; i++)
+		out[i] = (struct pk_audio_holder){ i + 1, 0 };
+	return F.holders;
+}
+/* Signalen gäller alla på en gång: ett ord per signal, inte per hållare. */
+static void f_signal(void *d, const struct pk_audio_holder *h, int sig)
+{
+	(void)d;
+	if (h->pid != 1)
+		return;
+	call(sig == SIGTERM ? "term" : "kill");
+	F.holders = sig == SIGTERM ? F.hold_term : 0;
+}
+static bool f_alive(void *d, pid_t pid) { (void)d; return pid <= F.holders; }
+static pid_t f_spawn(void *d, char *const argv[])
+{
+	(void)d;
+	char w[128] = "";
+	/* argv[0] är /usr/sbin/NAMN om det finns där, annars NAMN: bara namnet i calls. */
+	const char *slash = strrchr(argv[0], '/');
+	CHECK(!slash || (!strncmp(argv[0], "/usr/sbin/", 10) && access(argv[0], X_OK) == 0));
+	for (int i = 0; argv[i]; i++)
+		snprintf(w + strlen(w), sizeof(w) - strlen(w), "%s%s", i ? " " : "", i || !slash ? argv[i] : slash + 1);
+	call(w);
+	return F.next_pid ? F.next_pid++ : -1;
+}
+static bool f_card_ready(void *d) { (void)d; return F.ready; }
+/* Som main: hänget startar om ljudet om F.restart pekar på vakten. */
+static void f_hung(void *d, uint64_t now, bool first)
+{
+	(void)d;
+	F.hung++;
+	F.first += first;
+	if (F.restart)
+		pk_audio_restart(F.restart, now);
+}
+
+static const struct pk_audio_ops fake_ops = { .mixer_close = f_mixer_close, .mixer_open = f_mixer_open,
+					     .release = f_release, .holders = f_holders, .signal = f_signal,
+					     .alive = f_alive, .spawn = f_spawn, .card_ready = f_card_ready,
+					     .hung = f_hung };
+
+static void test_audio_parse(void)
+{
+	unsigned long hw;
+	CHECK_EQ(pk_audio_parse_status("closed\n", &hw), PK_PCM_CLOSED);
+	CHECK_EQ(hw, 0);
+	CHECK_EQ(pk_audio_parse_status("state: RUNNING\nowner_pid   : 1\n-----\n    hw_ptr      : 1368064\n", &hw),
+		 PK_PCM_RUNNING);
+	CHECK_EQ(hw, 1368064);
+	CHECK_EQ(pk_audio_parse_status("state: PREPARED\nhw_ptr      : 0\n", &hw), PK_PCM_OPEN);
+	CHECK_EQ(pk_audio_parse_status("state: XRUN\nhw_ptr      : 77\n", &hw), PK_PCM_OPEN);
+	CHECK_EQ(hw, 77);
+	CHECK_EQ(pk_audio_parse_status("access: RW_INTERLEAVED\n", &hw), PK_PCM_OPEN);
+}
+
+/* Upptäckten: RUNNING med samma hw_ptr i mer än 2 s, lästa var 1 s medan något är öppet. */
+static void test_audio_detect(void)
+{
+	char root[] = "audio_XXXXXX", dir[64], path[128];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(dir, sizeof(dir), "%s/card0", root);
+	mkdir(dir, 0700);
+	snprintf(path, sizeof(path), "%s/pcm0p", dir);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/pcm0p/sub0", dir);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/pcm0p/sub0/status", dir);
+	write_file(path, "closed\n");
+
+	memset(&F, 0, sizeof(F));
+	struct pk_audio a;
+	FILE *log = fopen("/dev/null", "w");
+	pk_audio_init(&a, &fake_ops, NULL, log);
+	uint64_t t = 1000 * MS;
+	CHECK_EQ(pk_audio_deadline(&a), 0); /* inget kort: ingen vakt */
+	pk_audio_set_card(&a, dir, t);
+	CHECK_EQ(pk_audio_deadline(&a), t); /* läses direkt */
+
+	/* Utan inotify: i vila var 5 s. */
+	pk_audio_tick(&a, t);
+	CHECK(!a.active);
+	CHECK_EQ(pk_audio_deadline(&a), t + PK_AUDIO_IDLE_MS * MS);
+
+	/* Spelar och hw_ptr rör sig: läses var 1 s, inget häng. */
+	t += PK_AUDIO_IDLE_MS * MS;
+	for (int i = 0; i < 6; i++) {
+		status(path, "RUNNING", 1000 + 1024 * i);
+		pk_audio_tick(&a, t + i * 1000 * MS);
+		CHECK_EQ(pk_audio_deadline(&a), t + (i + 1) * 1000 * MS);
+	}
+	CHECK_EQ(F.hung, 0);
+
+	/* hw_ptr står still: 0, 1, 2 s är inte mer än 2 s; vid 3 s har det hängt sig, en gång. */
+	t += 6000 * MS;
+	status(path, "RUNNING", 1368064);
+	pk_audio_tick(&a, t);
+	pk_audio_tick(&a, t + 1000 * MS);
+	pk_audio_tick(&a, t + 2000 * MS);
+	CHECK_EQ(F.hung, 0);
+	pk_audio_tick(&a, t + 3000 * MS);
+	CHECK_EQ(F.hung, 1);
+	pk_audio_tick(&a, t + 4000 * MS);
+	CHECK_EQ(F.hung, 1); /* börjar räkna om */
+
+	/* Still men inte RUNNING (paus): inget häng. */
+	t += 10000 * MS;
+	status(path, "PAUSED", 500);
+	for (int i = 0; i < 5; i++)
+		pk_audio_tick(&a, t + i * 1000 * MS);
+	CHECK_EQ(F.hung, 1);
+	CHECK(a.active);
+
+	/* Stängd: vila igen. */
+	t += 10000 * MS;
+	write_file(path, "closed\n");
+	pk_audio_tick(&a, t);
+	CHECK(!a.active);
+
+	/* Med inotify: i vila ingen väckning alls; en pcm för uppspelning som öppnas väcker. */
+	char snd[64], node[96];
+	snprintf(snd, sizeof(snd), "%s/snd", root);
+	mkdir(snd, 0700);
+	snprintf(node, sizeof(node), "%s/pcmC0D0c", snd);
+	write_file(node, "");
+	snprintf(node, sizeof(node), "%s/pcmC0D0p", snd);
+	write_file(node, "");
+	int ifd = pk_audio_watch(&a, snd);
+	CHECK(ifd >= 0);
+	CHECK_EQ(pk_audio_deadline(&a), 0);
+	snprintf(node, sizeof(node), "%s/pcmC0D0c", snd);
+	close(open(node, O_RDONLY)); /* inspelning: inget */
+	pk_audio_inotify(&a, t);
+	CHECK_EQ(pk_audio_deadline(&a), 0);
+	snprintf(node, sizeof(node), "%s/pcmC0D0p", snd);
+	int fd = open(node, O_RDONLY);
+	pk_audio_inotify(&a, t);
+	CHECK_EQ(pk_audio_deadline(&a), t + 1000 * MS);
+	status(path, "RUNNING", 1);
+	pk_audio_tick(&a, t + 1000 * MS);
+	CHECK(a.active);
+	CHECK_EQ(pk_audio_deadline(&a), t + 2000 * MS);
+	close(fd);
+	write_file(path, "closed\n");
+	pk_audio_tick(&a, t + 2000 * MS);
+	CHECK_EQ(pk_audio_deadline(&a), 0);
+
+	/* Katalogen försvinner (IN_IGNORED): läses direkt, sedan som utan inotify tills den finns
+	 * igen och bevakas på nytt. */
+	snprintf(node, sizeof(node), "rm -rf %s", snd);
+	CHECK_EQ(system(node), 0);
+	pk_audio_inotify(&a, t + 2200 * MS);
+	CHECK(!a.watching);
+	CHECK_EQ(pk_audio_deadline(&a), t + 2200 * MS);
+	pk_audio_tick(&a, t + 2200 * MS); /* inget öppet, katalogen finns inte: var 5 s */
+	CHECK_EQ(pk_audio_deadline(&a), t + 2200 * MS + PK_AUDIO_IDLE_MS * MS);
+	CHECK_EQ(mkdir(snd, 0700), 0);
+	pk_audio_tick(&a, t + 2200 * MS + PK_AUDIO_IDLE_MS * MS);
+	CHECK(a.watching);
+	CHECK_EQ(pk_audio_deadline(&a), 0);
+	snprintf(node, sizeof(node), "%s/pcmC0D0p", snd);
+	write_file(node, ""); /* öppnas: väcker */
+	pk_audio_inotify(&a, t + 8000 * MS);
+	CHECK_EQ(pk_audio_deadline(&a), t + 9000 * MS);
+	t += 10000 * MS;
+
+	/* Medan omstarten pågår läses inget: hänget räknas inte. */
+	status(path, "RUNNING", 1);
+	pk_audio_inotify(&a, t); /* inget nytt */
+	F.next_pid = 100;
+	CHECK_EQ(pk_audio_restart(&a, t + 3000 * MS), 0);
+	for (int i = 4; i < 10; i++)
+		pk_audio_tick(&a, t + i * 1000 * MS);
+	CHECK_EQ(F.hung, 1);
+
+	pk_audio_finish(&a);
+	fclose(log);
+	char cmd[128];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
+/* Omstarten: release, döda, modprobe -r, modprobe, kortet, alsactl restore, mixern igen. */
+static void test_audio_restart(void)
+{
+	memset(&F, 0, sizeof(F));
+	struct pk_audio a;
+	FILE *log = fopen("/dev/null", "w");
+	pk_audio_init(&a, &fake_ops, NULL, log);
+	uint64_t t = 1000 * MS;
+	F.next_pid = 100;
+	F.holders = 2; /* pkspelare släpper inte, en app håller kortet */
+	F.hold_term = 1; /* den ena går inte på SIGTERM */
+	CHECK(!pk_audio_busy(&a));
+	CHECK_EQ(pk_audio_restart(&a, t), 0);
+	CHECK(pk_audio_busy(&a));
+	CHECK_EQ(pk_audio_restart(&a, t), -1);
+	CHECK(!strcmp(F.calls, "mixer-close,release"));
+	CHECK_EQ(pk_audio_deadline(&a), t + PK_AUDIO_STEP_MS * MS);
+
+	/* pkspelare får PK_AUDIO_RELEASE_MS på sig, sedan SIGTERM, efter PK_AUDIO_TERM_MS SIGKILL. */
+	pk_audio_tick(&a, t + PK_AUDIO_STEP_MS * MS);
+	pk_audio_tick(&a, t + (PK_AUDIO_RELEASE_MS - 1) * MS);
+	CHECK(!strcmp(F.calls, "mixer-close,release"));
+	t += PK_AUDIO_RELEASE_MS * MS;
+	pk_audio_tick(&a, t);
+	CHECK(!strcmp(F.calls, "mixer-close,release,term"));
+	pk_audio_tick(&a, t + PK_AUDIO_STEP_MS * MS);
+	CHECK_EQ(a.step, PK_AUDIO_TERM);
+	t += PK_AUDIO_TERM_MS * MS;
+	pk_audio_tick(&a, t);
+	CHECK(!strcmp(F.calls, "mixer-close,release,term,kill"));
+	/* Alla har gått: modprobe -r vid nästa koll. */
+	pk_audio_tick(&a, t + PK_AUDIO_STEP_MS * MS);
+	CHECK(!strcmp(F.calls, "mixer-close,release,term,kill,modprobe -r " PK_AUDIO_MODULE));
+	CHECK_EQ(a.step, PK_AUDIO_RMMOD);
+	/* /proc skannades vid start, vid SIGTERM och vid SIGKILL; däremellan bara de kända pid:arna. */
+	CHECK_EQ(F.scans, 3);
+	CHECK_EQ(a.child, 100);
+	CHECK_EQ(pk_audio_deadline(&a), t + PK_AUDIO_STEP_MS * MS + PK_AUDIO_EXEC_MS * MS);
+
+	/* Ett annat barn: inte omstartens. modprobe -r klar: modprobe. */
+	CHECK(!pk_audio_child(&a, 55, 0, t));
+	CHECK(pk_audio_child(&a, 100, 0, t + 300 * MS));
+	CHECK_EQ(a.child, 101);
+	CHECK(!pk_audio_child(&a, 100, 0, t));
+	/* modprobe klar, kortet inte där än: väntar, var 200 ms. */
+	CHECK(pk_audio_child(&a, 101, 0, t + 400 * MS));
+	CHECK_EQ(a.step, PK_AUDIO_CARD);
+	CHECK_EQ(pk_audio_deadline(&a), t + 600 * MS);
+	pk_audio_tick(&a, t + 600 * MS);
+	CHECK_EQ(a.step, PK_AUDIO_CARD);
+	F.ready = true;
+	pk_audio_tick(&a, t + 800 * MS);
+	CHECK_EQ(a.step, PK_AUDIO_RESTORE);
+	CHECK(!strstr(F.calls, "mixer-open"));
+	CHECK(pk_audio_child(&a, 102, 0, t + 900 * MS));
+	CHECK(!pk_audio_busy(&a));
+	CHECK(!strcmp(F.calls, "mixer-close,release,term,kill,modprobe -r " PK_AUDIO_MODULE
+			       ",modprobe " PK_AUDIO_MODULE ",alsactl restore,mixer-open"));
+	CHECK_EQ(a.failed, 0);
+
+	/* Ingen håller kortet: direkt till modprobe -r. Allt går fel: varje steg tas ändå, och mixern
+	 * öppnas på slutet. */
+	F.calls[0] = 0;
+	F.ready = false;
+	t += 10000 * MS;
+	CHECK_EQ(pk_audio_restart(&a, t), 0);
+	pk_audio_tick(&a, t + PK_AUDIO_STEP_MS * MS);
+	CHECK_EQ(a.step, PK_AUDIO_RMMOD);
+	CHECK(pk_audio_child(&a, a.child, 1 << 8, t + 200 * MS)); /* status 1 */
+	CHECK_EQ(a.step, PK_AUDIO_MODPROBE);
+	/* modprobe svarar inte: går vidare efter PK_AUDIO_EXEC_MS. */
+	pk_audio_tick(&a, t + 200 * MS + PK_AUDIO_EXEC_MS * MS - 1);
+	CHECK_EQ(a.step, PK_AUDIO_MODPROBE);
+	t += 200 * MS + PK_AUDIO_EXEC_MS * MS;
+	pk_audio_tick(&a, t);
+	CHECK_EQ(a.step, PK_AUDIO_CARD);
+	/* Kortet kommer aldrig: alsactl efter PK_AUDIO_CARD_MS, som inte går att starta. */
+	F.next_pid = 0;
+	pk_audio_tick(&a, t + PK_AUDIO_CARD_MS * MS);
+	CHECK(!pk_audio_busy(&a));
+	CHECK_EQ(a.failed, 4);
+	CHECK(!strcmp(F.calls, "mixer-close,release,modprobe -r " PK_AUDIO_MODULE ",modprobe " PK_AUDIO_MODULE
+			       ",alsactl restore,mixer-open"));
+	CHECK_EQ(pk_audio_deadline(&a), 0); /* ingen vakt (inget kort), mixern öppen */
+
+	/* Mixern går inte att öppna efter omstarten: nytt försök efter 30 s, och direkt när en pcm
+	 * öppnas. */
+	F.calls[0] = 0;
+	F.ready = true;
+	F.next_pid = 200;
+	F.mixer_fail = true;
+	t += 100000 * MS;
+	CHECK_EQ(pk_audio_restart(&a, t), 0);
+	pk_audio_tick(&a, t + PK_AUDIO_STEP_MS * MS);
+	CHECK(pk_audio_child(&a, a.child, 0, t + 200 * MS));
+	CHECK(pk_audio_child(&a, a.child, 0, t + 300 * MS));
+	CHECK(pk_audio_child(&a, a.child, 0, t + 400 * MS));
+	CHECK(!pk_audio_busy(&a));
+	CHECK_EQ(a.failed, 1);
+	t += 400 * MS;
+	CHECK_EQ(pk_audio_deadline(&a), t + PK_AUDIO_MIXER_RETRY_MS * MS);
+	F.calls[0] = 0;
+	pk_audio_tick(&a, t + PK_AUDIO_MIXER_RETRY_MS * MS - 1);
+	CHECK(!strcmp(F.calls, ""));
+	pk_audio_tick(&a, t + PK_AUDIO_MIXER_RETRY_MS * MS);
+	CHECK(!strcmp(F.calls, "mixer-open"));
+	t += PK_AUDIO_MIXER_RETRY_MS * MS;
+	CHECK_EQ(pk_audio_deadline(&a), t + PK_AUDIO_MIXER_RETRY_MS * MS);
+	/* En pcm öppnas (inotify): försök nu, och nu går det. */
+	char snd[] = "snd_XXXXXX", node[64];
+	CHECK(mkdtemp(snd) != NULL);
+	CHECK(pk_audio_watch(&a, snd) >= 0);
+	snprintf(node, sizeof(node), "%s/pcmC0D0p", snd);
+	write_file(node, "");
+	F.mixer_fail = false;
+	pk_audio_inotify(&a, t + 5000 * MS);
+	CHECK_EQ(pk_audio_deadline(&a), t + 5000 * MS);
+	pk_audio_tick(&a, t + 5000 * MS);
+	CHECK(!strcmp(F.calls, "mixer-open,mixer-open"));
+	CHECK_EQ(a.mixer_retry, 0);
+	CHECK_EQ(pk_audio_deadline(&a), 0);
+	pk_audio_finish(&a);
+	remove(node);
+	rmdir(snd);
+	fclose(log);
+}
+
+/* Modulen ur en falsk sysfs: kortets enhet (maskindrivrutinen) har ljudprocessorn som förälder. */
+static void test_audio_module(void)
+{
+	char root[] = "sys_XXXXXX", p[256], t[256];
+	CHECK(mkdtemp(root) != NULL);
+	const char *dirs[] = { "module", "module/snd_intel_sst_acpi", "module/snd_soc_sst_bytcr_rt5640",
+			       "drivers", "devices", "devices/80860F28:00", "devices/80860F28:00/bytcr_rt5640",
+			       "devices/lone", "class", "class/sound", "class/sound/card0", "class/sound/card1",
+			       "class/sound/card2", "class/sound/card3", "class/sound/card4", "class/sound/card5",
+			       "module/pcieportdrv", "module/snd_sof_pci_intel_tgl", "devices/pci0",
+			       "devices/pci0/usb1", "devices/sof" };
+	for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		snprintf(p, sizeof(p), "%s/%s", root, dirs[i]);
+		CHECK_EQ(mkdir(p, 0700), 0);
+	}
+	/* Drivrutinerna: katalog med module -> ../../module/NAMN. */
+	const char *drv[][2] = { { "intel_sst_acpi", "snd_intel_sst_acpi" }, { "bytcr_rt5640", "snd_soc_sst_bytcr_rt5640" },
+				 { "pcieport", "pcieportdrv" }, { "sof-audio-pci", "snd_sof_pci_intel_tgl" } };
+	for (int i = 0; i < 4; i++) {
+		snprintf(p, sizeof(p), "%s/drivers/%s", root, drv[i][0]);
+		mkdir(p, 0700);
+		snprintf(p, sizeof(p), "%s/drivers/%s/module", root, drv[i][0]);
+		snprintf(t, sizeof(t), "../../module/%s", drv[i][1]);
+		CHECK_EQ(symlink(t, p), 0);
+	}
+	snprintf(p, sizeof(p), "%s/devices/80860F28:00/driver", root);
+	CHECK_EQ(symlink("../../drivers/intel_sst_acpi", p), 0);
+	snprintf(p, sizeof(p), "%s/devices/80860F28:00/bytcr_rt5640/driver", root);
+	CHECK_EQ(symlink("../../../drivers/bytcr_rt5640", p), 0);
+	snprintf(p, sizeof(p), "%s/devices/lone/driver", root);
+	CHECK_EQ(symlink("../../drivers/bytcr_rt5640", p), 0);
+	/* card0: förälderns modul. card1: bara enhetens egen, som inte är en ljudprocessor. card2: ingen
+	 * modul alls (inbyggd). card3: ingen enhet. card4: en orelaterad förälder (pcieport). card5:
+	 * enhetens egen är en SOF-modul. */
+	snprintf(p, sizeof(p), "%s/class/sound/card0/device", root);
+	CHECK_EQ(symlink("../../../devices/80860F28:00/bytcr_rt5640", p), 0);
+	snprintf(p, sizeof(p), "%s/class/sound/card1/device", root);
+	CHECK_EQ(symlink("../../../devices/lone", p), 0);
+	snprintf(p, sizeof(p), "%s/class/sound/card2/device", root);
+	CHECK_EQ(symlink("../../../devices", p), 0);
+	snprintf(p, sizeof(p), "%s/devices/pci0/driver", root);
+	CHECK_EQ(symlink("../../drivers/pcieport", p), 0);
+	snprintf(p, sizeof(p), "%s/class/sound/card4/device", root);
+	CHECK_EQ(symlink("../../../devices/pci0/usb1", p), 0);
+	snprintf(p, sizeof(p), "%s/devices/sof/driver", root);
+	CHECK_EQ(symlink("../../drivers/sof-audio-pci", p), 0);
+	snprintf(p, sizeof(p), "%s/class/sound/card5/device", root);
+	CHECK_EQ(symlink("../../../devices/sof", p), 0);
+
+	char mod[PK_AUDIO_MODULE_MAX] = "";
+	snprintf(p, sizeof(p), "%s/class/sound/card0", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), 0);
+	CHECK(!strcmp(mod, "snd_intel_sst_acpi"));
+	/* card1: föräldern har ingen drivrutin, enhetens egen är ingen ljudprocessor: ingen. */
+	snprintf(p, sizeof(p), "%s/class/sound/card1", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), -1);
+	snprintf(p, sizeof(p), "%s/class/sound/card2", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), -1);
+	snprintf(p, sizeof(p), "%s/class/sound/card3", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), -1);
+	snprintf(p, sizeof(p), "%s/class/sound/card4", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), -1);
+	snprintf(p, sizeof(p), "%s/class/sound/card5", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, sizeof(mod)), 0);
+	CHECK(!strcmp(mod, "snd_sof_pci_intel_tgl"));
+	snprintf(p, sizeof(p), "%s/class/sound/card0", root);
+	CHECK_EQ(pk_audio_find_module(p, mod, 5), -1); /* får inte plats */
+
+	/* Omstarten laddar om den modul som står i a.module. */
+	memset(&F, 0, sizeof(F));
+	struct pk_audio a;
+	pk_audio_init(&a, &fake_ops, NULL, NULL);
+	CHECK(!strcmp(a.module, PK_AUDIO_MODULE));
+	snprintf(a.module, sizeof(a.module), "snd_intel_sst_acpi");
+	F.next_pid = 100;
+	F.ready = true;
+	CHECK_EQ(pk_audio_restart(&a, 1000 * MS), 0);
+	pk_audio_tick(&a, 1100 * MS);
+	CHECK(pk_audio_child(&a, 100, 0, 1200 * MS));
+	CHECK(pk_audio_child(&a, 101, 0, 1300 * MS));
+	CHECK(pk_audio_child(&a, 102, 0, 1400 * MS));
+	CHECK(!strcmp(F.calls, "mixer-close,release,modprobe -r snd_intel_sst_acpi,modprobe snd_intel_sst_acpi,"
+			       "alsactl restore,mixer-open"));
+
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
+/* Kör en pågående omstart till slut: ingen håller kortet, barnen avslutas med status 0. */
+static uint64_t finish_restart(struct pk_audio *a, uint64_t t)
+{
+	pk_audio_tick(a, t + PK_AUDIO_STEP_MS * MS);
+	for (int i = 0; i < 3 && a->child; i++)
+		CHECK(pk_audio_child(a, a->child, 0, t + (i + 2) * PK_AUDIO_STEP_MS * MS));
+	CHECK(!pk_audio_busy(a));
+	return t + 5 * PK_AUDIO_STEP_MS * MS;
+}
+
+/* Läs var sekund tills vakten anropat hung (högst max s). Tiden efteråt. */
+static uint64_t until_hung(struct pk_audio *a, uint64_t t, int max)
+{
+	int before = F.hung;
+	for (int i = 0; i < max && F.hung == before; i++) {
+		t += 1000 * MS;
+		pk_audio_tick(a, t);
+	}
+	return t;
+}
+
+/* Tak och backoff: hänger det kvar efter omstarten väntar nästa 30 s, sedan 2 min, och efter tre
+ * misslyckade ingen automatik förrän något spelat eller ljudet startats om för hand. */
+static void test_audio_backoff(void)
+{
+	char root[] = "backoff_XXXXXX", path[128];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(path, sizeof(path), "%s/pcm0p", root);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/pcm0p/sub0", root);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/pcm0p/sub0/status", root);
+	status(path, "RUNNING", 4096);
+
+	memset(&F, 0, sizeof(F));
+	struct pk_audio a;
+	FILE *log = fopen("/dev/null", "w");
+	pk_audio_init(&a, &fake_ops, NULL, log);
+	F.restart = &a;
+	F.ready = true;
+	F.next_pid = 100;
+	uint64_t t = 1000 * MS;
+	pk_audio_set_card(&a, root, t);
+
+	/* Första hänget: notisen (first), omstart. */
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(F.hung, 1);
+	CHECK_EQ(F.first, 1);
+	CHECK(pk_audio_busy(&a));
+	t = finish_restart(&a, t);
+	CHECK(a.unproven);
+
+	/* Hänger kvar: misslyckad, ingen omstart på 30 s. */
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(F.hung, 1);
+	CHECK_EQ(a.fails, 1);
+	CHECK(!pk_audio_busy(&a));
+	uint64_t after = a.auto_after;
+	CHECK(after > t && after <= t + PK_AUDIO_BACKOFF1_MS * MS);
+	while (t + 1000 * MS < after) {
+		t += 1000 * MS;
+		pk_audio_tick(&a, t);
+	}
+	CHECK_EQ(F.hung, 1);
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(F.hung, 2);
+	CHECK_EQ(F.first, 1); /* ingen notis igen */
+	t = finish_restart(&a, t);
+
+	/* Hänger kvar igen: 2 min. */
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(a.fails, 2);
+	CHECK_EQ(F.hung, 2);
+	CHECK(a.auto_after > t + (PK_AUDIO_BACKOFF2_MS - 15000) * MS); /* hänget kom några s före t */
+	t = until_hung(&a, t, PK_AUDIO_BACKOFF1_MS / 1000 + 10);
+	CHECK_EQ(F.hung, 2); /* 30 s räcker inte längre */
+	t = until_hung(&a, t, PK_AUDIO_BACKOFF2_MS / 1000);
+	CHECK_EQ(F.hung, 3);
+	t = finish_restart(&a, t);
+
+	/* Tredje misslyckade: ingen automatik, inte ens efter 10 min. */
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(a.fails, 3);
+	CHECK(a.auto_off);
+	t = until_hung(&a, t, 700);
+	CHECK_EQ(F.hung, 3);
+
+	/* Något spelar (hw_ptr rör sig): automatiken på igen, nästa häng är ett första. */
+	status(path, "RUNNING", 8192);
+	t += 1000 * MS;
+	pk_audio_tick(&a, t);
+	CHECK(!a.auto_off);
+	CHECK_EQ(a.fails, 0);
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(F.hung, 4);
+	CHECK_EQ(F.first, 2);
+	t = finish_restart(&a, t);
+
+	/* En omstart där ett steg går fel räknas direkt; för hand nollställer. */
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(a.fails, 1);
+	F.next_pid = 0; /* modprobe går inte att starta */
+	a.fails = 2;
+	a.auto_after = 0;
+	t = until_hung(&a, t, 10);
+	CHECK_EQ(F.hung, 5);
+	t = finish_restart(&a, t);
+	CHECK(a.auto_off);
+	F.restart = NULL;
+	CHECK_EQ(pk_audio_restart(&a, t), 0); /* för hand */
+	CHECK(!a.auto_off);
+	CHECK_EQ(a.fails, 0);
+	F.next_pid = 300;
+	t = finish_restart(&a, t);
+	CHECK_EQ(a.fails, 0);
+	CHECK(a.unproven);
+
+	fclose(log);
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
+static void fake_proc2(const char *root, int pid, const char *comm, int pgrp, int sid, const char *fd_target);
+static void fake_proc(const char *root, int pid, const char *comm, int sid, const char *fd_target)
+{
+	fake_proc2(root, pid, comm, sid, sid, fd_target);
+}
+
+static void fake_proc2(const char *root, int pid, const char *comm, int pgrp, int sid, const char *fd_target)
+{
+	char path[256];
+	snprintf(path, sizeof(path), "%s/%d", root, pid);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/%d/fd", root, pid);
+	mkdir(path, 0700);
+	char text[128];
+	snprintf(text, sizeof(text), "%d (%s) S 1 %d %d 0 -1 4194560\n", pid, comm, pgrp, sid);
+	snprintf(path, sizeof(path), "%s/%d/stat", root, pid);
+	write_file(path, text);
+	snprintf(path, sizeof(path), "%s/%d/fd/0", root, pid);
+	CHECK_EQ(symlink("/dev/null", path), 0);
+	if (fd_target) {
+		snprintf(path, sizeof(path), "%s/%d/fd/7", root, pid);
+		CHECK_EQ(symlink(fd_target, path), 0);
+	}
+}
+
+/* Vilka som får dödas: appar i skalets sessioner och pkspelare, aldrig skalet eller andra. */
+static void test_audio_holders(void)
+{
+	char root[] = "proc_XXXXXX";
+	CHECK(mkdtemp(root) != NULL);
+	fake_proc(root, 10, "pekskal", 10, "/dev/snd/pcmC0D0p");      /* skalet själv */
+	fake_proc(root, 20, "pkspelare", 20, "/dev/snd/pcmC0D0p");    /* får dödas */
+	fake_proc(root, 30, "scummvm", 25, "/dev/snd/pcmC0D0p");      /* appen 25:s session */
+	fake_proc(root, 40, "pulseaudio", 40, "/dev/snd/pcmC0D0p");   /* rörs inte */
+	fake_proc(root, 50, "foot", 25, "/dev/pts/0");                /* håller inget */
+	fake_proc(root, 60, "my (pkspelare) x", 60, "/dev/snd/pcmC0D0c"); /* namn med ')' */
+	fake_proc2(root, 70, "scummvm-ljud", 71, 25, "/dev/snd/pcmC0D0p"); /* annan grupp, appens session */
+	write_file("proc_dummy", "");
+	struct pk_audio_holder h[8];
+	pid_t apps[] = { 0, 25 };
+	FILE *log = fopen("/dev/null", "w");
+	int n = pk_audio_holders(root, 10, 0, getuid(), apps, 2, h, 8, log);
+	CHECK_EQ(n, 3);
+	bool spelare = false, app = false, other = false;
+	for (int i = 0; i < n && i < 8; i++) {
+		if (h[i].pid == 20 && h[i].pgrp == 0)
+			spelare = true;
+		if (h[i].pid == 30 && h[i].pgrp == 25)
+			app = true;
+		if (h[i].pid == 70 && h[i].pgrp == 71) /* hållarens egen grupp, inte appens */
+			other = true;
+	}
+	CHECK(spelare);
+	CHECK(app);
+	CHECK(other);
+	/* Ingen app: bara pkspelare. max 0: räknas inte in. */
+	CHECK_EQ(pk_audio_holders(root, 10, 0, getuid(), NULL, 0, h, 8, NULL), 1);
+	CHECK_EQ(pk_audio_holders(root, 10, 0, getuid(), NULL, 0, h, 0, NULL), 0);
+	CHECK_EQ(pk_audio_holders("finns_inte", 10, 0, getuid(), NULL, 0, h, 8, NULL), 0);
+	/* pkspelare som en annan användare: rörs inte. Vem som helst: (uid_t)-1. */
+	CHECK_EQ(pk_audio_holders(root, 10, 0, getuid() + 1, NULL, 0, h, 8, NULL), 0);
+	CHECK_EQ(pk_audio_holders(root, 10, 0, (uid_t)-1, NULL, 0, h, 8, NULL), 1);
+	/* Ett annat kort: bara de som håller det räknas; -1 = alla kort. */
+	fake_proc(root, 80, "pkspelare", 80, "/dev/snd/pcmC1D0p");
+	CHECK_EQ(pk_audio_holders(root, 10, 0, getuid(), NULL, 0, h, 8, NULL), 1);
+	CHECK_EQ(pk_audio_holders(root, 10, 1, getuid(), NULL, 0, h, 8, NULL), 1);
+	CHECK_EQ(h[0].pid, 80);
+	CHECK_EQ(pk_audio_holders(root, 10, -1, getuid(), NULL, 0, h, 8, NULL), 2);
+	fake_proc(root, 90, "pkspelare", 90, "/dev/snd/pcmC10D0p"); /* C10 är inte C1 */
+	CHECK_EQ(pk_audio_holders(root, 10, 1, getuid(), NULL, 0, h, 8, NULL), 1);
+	fclose(log);
+	remove("proc_dummy");
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
+/* Riktig spawn: argv utan shell, status via waitpid. */
+static void test_audio_spawn(void)
+{
+	char *ok[] = { "true", NULL }, *bad[] = { "false", NULL }, *none[] = { "finns-inte-pekskal", NULL };
+	int st;
+	pid_t pid = pk_audio_spawn(ok, NULL);
+	CHECK(pid > 0);
+	CHECK_EQ(waitpid(pid, &st, 0), pid);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	pid = pk_audio_spawn(bad, NULL);
+	CHECK_EQ(waitpid(pid, &st, 0), pid);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1);
+	int saved = dup(STDERR_FILENO), null = open("/dev/null", O_WRONLY);
+	dup2(null, STDERR_FILENO);
+	pid = pk_audio_spawn(none, NULL);
+	CHECK_EQ(waitpid(pid, &st, 0), pid);
+	dup2(saved, STDERR_FILENO);
+	close(saved);
+	close(null);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 127);
+}
+
 int main(void)
 {
 	test_metakey();
@@ -987,6 +1660,13 @@ int main(void)
 	test_volbar();
 	test_home_field();
 	test_volume();
+	test_audio_parse();
+	test_audio_detect();
+	test_audio_restart();
+	test_audio_backoff();
+	test_audio_holders();
+	test_audio_module();
+	test_audio_spawn();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;

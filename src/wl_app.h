@@ -82,6 +82,9 @@ struct pk_app {
 	int launch_ms, close_ms, term_ms, remap_ms; /* PK_APP_*_MS; tester kortar dem */
 	struct wl_event_source *remap_timer; /* den visade har avkartats: Hem när den löper ut */
 	const char *audio_sock; /* PK_APP_AUDIO_SOCK; NULL = skicka inget */
+	/* Ett dött barn som inte är någon app (pk_app_reap), NULL = inget */
+	void (*reap_cb)(void *data, pid_t pid, int status);
+	void *reap_data;
 	struct pk_bar bar;      /* raden över en liggande app */
 };
 
@@ -107,8 +110,10 @@ int pk_app_set_command(struct pk_app *a, const char *cmd, const char *user);
 /* Släpp timrarna och callbacks (före pk_wl_destroy). Startade appar får leva vidare; de tappar
  * sin server. */
 void pk_app_finish(struct pk_app *a);
-/* Skörda döda barn (SIGCHLD; anropas också före varje poll). */
+/* Skörda döda barn (SIGCHLD; anropas också före varje poll). Andras barn går till reap_cb. */
 void pk_app_reap(struct pk_app *a);
+/* 'release' till pkspelare på path, utan att vänta på svaret. */
+void pk_app_release_audio(const char *path);
 /* Visa app i (en ansluten klient), eller hemmet (-1). */
 void pk_app_show(struct pk_app *a, int i);
 /* Stäng app i: hemmet visas, close till klienten, sedan SIGTERM och SIGKILL om den dröjer. */

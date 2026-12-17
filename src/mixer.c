@@ -269,11 +269,10 @@ int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, b
 	return 0;
 }
 
-int pk_mixer_open(struct pk_mixer *mx, const char *card_id, bool verbose, FILE *log)
+int pk_mixer_find(const char *card_id, bool verbose, FILE *log)
 {
-	memset(mx, 0, sizeof(*mx));
-	mx->fd = -1;
 	int found = -1;
+	bool exact = false;
 	char path[32];
 	for (int i = 0; i < 32; i++) {
 		snprintf(path, sizeof(path), "/dev/snd/controlC%d", i);
@@ -291,16 +290,30 @@ int pk_mixer_open(struct pk_mixer *mx, const char *card_id, bool verbose, FILE *
 			fprintf(log, "pekskal: ljudkort %d '%.16s'\n", i, id);
 		if (!strncmp(id, card_id, sizeof(info.id))) {
 			found = i;
+			exact = true;
 			break;
 		}
 		if (found < 0 && strstr(id, card_id))
 			found = i;
 	}
+	if (found >= 0 && log)
+		fprintf(log, "pekskal: ljudkort %d för '%s'%s\n", found, card_id,
+			exact ? "" : " (delsträng: inget kort heter exakt så)");
+	return found;
+}
+
+int pk_mixer_open(struct pk_mixer *mx, const char *card_id, bool verbose, FILE *log)
+{
+	memset(mx, 0, sizeof(*mx));
+	mx->fd = -1;
+	mx->card = -1;
+	int found = pk_mixer_find(card_id, verbose, log);
 	if (found < 0) {
 		if (log)
 			fprintf(log, "pekskal: inget ljudkort '%s', ingen volym\n", card_id);
 		return -1;
 	}
+	char path[32];
 	snprintf(path, sizeof(path), "/dev/snd/controlC%d", found);
 	int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) {
@@ -315,6 +328,7 @@ int pk_mixer_open(struct pk_mixer *mx, const char *card_id, bool verbose, FILE *
 		mx->fd = -1;
 		return -1;
 	}
+	mx->card = found;
 	return 0;
 }
 

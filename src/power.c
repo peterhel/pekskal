@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "audio.h"
 #include "font.h"
 #include "timelog.h"
 #include "ui_shell.h"
@@ -25,16 +26,24 @@
 #define TEXT_MM 5.0
 #define GAP_MM 3.0
 
-static const char *const labels[PK_POWER_BUTTONS] = { "Starta om skalet", "Starta om", "Stäng av", "Avbryt" };
-static const char *const busy[PK_POWER_CANCEL] = { "Startar om skalet …", "Startar om …", "Stänger av …" };
-static const char *const verbs[PK_POWER_CANCEL] = { NULL, "reboot", "poweroff" };
+static const char *const labels[PK_POWER_BUTTONS] = { "Starta om skalet", "Starta om", "Stäng av",
+							"Starta om ljudet", "Avbryt" };
+static const char *const busy[PK_POWER_CANCEL] = { "Startar om skalet …", "Startar om …", "Stänger av …",
+						   "Startar om ljudet …" };
+static const char *const verbs[PK_POWER_CANCEL] = { NULL, "reboot", "poweroff", NULL };
 
 static void draw(struct pk_power *p)
 {
 	struct pk_fb *fb = pk_surface_fb(p->comp, PK_SURF_MENU);
 	struct pk_rect all = { 0, 0, p->rect.w, p->rect.h };
 	pk_fb_fill(fb, all, MENU_BG);
-	if (p->chosen >= 0) {
+	if (p->chosen >= 0 && p->hung) {
+		/* Notisen: två rader mitt i menyn. */
+		int lh = p->text_px * 3 / 2;
+		struct pk_rect top = { 0, p->rect.h / 2 - lh, p->rect.w, lh }, bottom = { 0, p->rect.h / 2, p->rect.w, lh };
+		pk_font_draw_centered(p->font, p->text_px, fb, top, "Ljudet hängde sig", TEXT_FG);
+		pk_font_draw_centered(p->font, p->text_px, fb, bottom, busy[p->chosen], TEXT_FG);
+	} else if (p->chosen >= 0) {
 		/* Valt: bara vad som händer, inga knappar. */
 		pk_font_draw_centered(p->font, p->text_px, fb, all, busy[p->chosen], TEXT_FG);
 	} else {
@@ -111,6 +120,17 @@ static void show_menu(struct pk_power *p, bool show)
 void pk_power_action(struct pk_power *p, enum pk_power_action a, uint64_t now_us)
 {
 	(void)now_us;
+	if (a != PK_POWER_NONE && p->chosen == PK_POWER_AUDIO) {
+		/* Ljudet startas om: skärmen går att släcka och tända, menyn visar vad som händer. */
+		if (a == PK_POWER_SHORT) {
+			screen(p, p->off);
+		} else {
+			screen(p, true);
+			if (!p->menu)
+				show_menu(p, true);
+		}
+		return;
+	}
 	if (a == PK_POWER_NONE || p->chosen >= 0)
 		return; /* valt: inget ångrar det */
 	if (a == PK_POWER_SHORT) {
@@ -151,10 +171,32 @@ static bool apps_gone(const struct pk_power *p)
 	return true;
 }
 
+/* Ljudet startas om; menyn (om den visas) säger det tills det är klart. -1 om det inte gick. */
+static int start_audio(struct pk_power *p, uint64_t now_us, bool hung)
+{
+	if (!p->audio || pk_audio_restart(p->audio, now_us)) {
+		if (p->log)
+			fprintf(p->log, "pekskal: ljudet går inte att starta om%s\n", p->audio ? " (pågår redan)" : "");
+		return -1;
+	}
+	p->chosen = PK_POWER_AUDIO;
+	p->ran = true;
+	p->hung = hung;
+	p->pressed = -1;
+	if (p->menu)
+		draw(p);
+	return 0;
+}
+
 static void choose(struct pk_power *p, int i, uint64_t now_us)
 {
 	if (i == PK_POWER_CANCEL) {
 		show_menu(p, false);
+		return;
+	}
+	if (i == PK_POWER_AUDIO) {
+		if (start_audio(p, now_us, false))
+			show_menu(p, false);
 		return;
 	}
 	p->chosen = i;
@@ -177,9 +219,36 @@ int pk_power_restart_shell(struct pk_power *p, uint64_t now_us)
 	return 0;
 }
 
-/* Apparna har gått eller tiden är ute: avsluta skalet, eller kör kommandot. */
+int pk_power_restart_audio(struct pk_power *p, uint64_t now_us, enum pk_power_audio_how how)
+{
+	if (p->chosen >= 0 || !p->audio || pk_audio_busy(p->audio))
+		return -1;
+	if (how == PK_POWER_AUDIO_MANUAL)
+		screen(p, true);
+	bool shown = how != PK_POWER_AUDIO_QUIET && !p->off && !p->menu;
+	if (shown)
+		show_menu(p, true);
+	if (start_audio(p, now_us, how != PK_POWER_AUDIO_MANUAL)) {
+		if (shown)
+			show_menu(p, false);
+		return -1;
+	}
+	return 0;
+}
+
+/* Apparna har gått eller tiden är ute: avsluta skalet, eller kör kommandot. Ljudet: klart, menyn
+ * stängs. */
 static void run(struct pk_power *p, uint64_t now_us)
 {
+	if (p->chosen == PK_POWER_AUDIO) {
+		if (pk_audio_busy(p->audio))
+			return;
+		p->chosen = -1;
+		p->ran = p->hung = false;
+		if (p->menu)
+			show_menu(p, false);
+		return;
+	}
 	if (p->chosen < 0 || p->ran || (!apps_gone(p) && now_us < p->close_end))
 		return;
 	if (p->chosen == PK_POWER_SHELL) {

@@ -19,6 +19,7 @@
 
 #include <linux/input-event-codes.h>
 
+#include "audio.h"
 #include "ctl.h"
 #include "display.h"
 #include "loop.h"
@@ -102,6 +103,8 @@ static void test_parse(void)
 	CHECK(c.op == PK_CTL_RESTART_SHELL);
 	CHECK_EQ(pk_ctl_parse("key-meta", &c, &err), 0);
 	CHECK(c.op == PK_CTL_META);
+	CHECK_EQ(pk_ctl_parse("restart-audio\n", &c, &err), 0);
+	CHECK(c.op == PK_CTL_RESTART_AUDIO);
 	/* Specialtangenter: kvar som PK_CTL_SPECIAL NAMN }. */
 	CHECK_EQ(pk_ctl_parse("key a\\{esc}\\{ctrl+f5}\\{ctrl+shift+c}{}", &c, &err), 0);
 	CHECK(!strcmp(c.arg, "a\x01" "esc}\x01" "ctrl+f5}\x01" "ctrl+shift+c}{}"));
@@ -122,6 +125,7 @@ static void test_parse(void)
 		"drag 1 2 3 4 10001", "vol", "vol tio", "key", "key \\q", "show", "shot rel.png",
 		"shot /a /b", "shot -ppm rel.ppm", "back nu", "state x", "tap 1 99999999999",
 		"power", "power kort", "power short long", "screen on", "restart-shell nu",
+		"restart-audio nu",
 		"key-meta nu", "key \\{", "key \\{esc", "key \\{}", "key \\{f13}", "key \\{f0}", "key \\{f05}",
 		"key \\{ctrl+}", "key \\{ctrl+ab}", "key \\{Esc}", "key \\{☺}", "key \x01",
 	};
@@ -622,6 +626,17 @@ static void test_shell(void)
 
 /* Strömknappen simulerad: skärmen av och på, menyn, och ett val på menyn med tap fångas av den
  * falska exec:en (reboot körs aldrig i tester). */
+/* Ljudet med falska steg som aldrig blir klara: omstarten pågår under testet. */
+static void a_nop(void *d) { (void)d; }
+static bool a_open(void *d) { (void)d; return true; }
+static int a_holders(void *d, struct pk_audio_holder *h, int max) { (void)d, (void)h, (void)max; return 0; }
+static pid_t a_spawn(void *d, char *const argv[]) { (void)d, (void)argv; return 1000; }
+static bool a_ready(void *d) { (void)d; return true; }
+static void a_hung(void *d, uint64_t now, bool first) { (void)d, (void)now, (void)first; }
+static const struct pk_audio_ops audio_ops = { .mixer_close = a_nop, .mixer_open = a_open, .release = a_nop,
+					       .holders = a_holders, .spawn = a_spawn, .card_ready = a_ready,
+					       .hung = a_hung };
+
 static void test_power(void)
 {
 	if (rig_open())
@@ -661,6 +676,7 @@ static void test_power(void)
 	CHECK_EQ(S.execs, 1);
 	CHECK(!strcmp(S.exec_cmd, "systemctl reboot"));
 	CHECK_STR(cmd(fd, "restart-shell", NULL), "fel ett val i strömmenyn pågår redan");
+	CHECK_STR(cmd(fd, "restart-audio", NULL), "fel inget ljud att starta om");
 	close(fd);
 	rig_close();
 
@@ -680,6 +696,28 @@ static void test_power(void)
 	CHECK_EQ(S.quits, 1);
 	CHECK_EQ(S.quit_status, PK_POWER_RESTART_STATUS);
 	CHECK_EQ(S.execs, 0);
+	close(fd);
+	rig_close();
+
+	/* restart-audio: svar direkt, menyn visar vad som händer; en gång i taget. */
+	if (rig_open())
+		return;
+	fd = ctl_connect(why, sizeof(why));
+	CHECK(fd >= 0);
+	if (fd < 0)
+		return;
+	struct pk_audio audio;
+	pk_audio_init(&audio, &audio_ops, NULL, NULL);
+	CHECK_STR(cmd(fd, "restart-audio", NULL), "fel inget ljud att starta om");
+	S.power.audio = &audio;
+	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm av");
+	CHECK_STR(cmd(fd, "restart-audio", NULL), "ok startar om ljudet");
+	CHECK_STR(cmd(fd, "screen", NULL), "ok on");
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, PK_POWER_AUDIO);
+	CHECK(pk_audio_busy(&audio));
+	CHECK_STR(cmd(fd, "restart-audio", NULL), "fel ett val i strömmenyn pågår redan");
+	CHECK_STR(cmd(fd, "restart-shell", NULL), "fel ett val i strömmenyn pågår redan");
 	close(fd);
 	rig_close();
 }

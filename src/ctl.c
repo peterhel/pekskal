@@ -31,7 +31,7 @@ static const struct {
 	{ "key", PK_CTL_KEY, 0 },   { "vol", PK_CTL_VOL, 1 },   { "back", PK_CTL_BACK, 0 },
 	{ "show", PK_CTL_SHOW, 0 }, { "apps", PK_CTL_APPS, 0 }, { "state", PK_CTL_STATE, 0 },
 	{ "power", PK_CTL_POWER, 0 }, { "screen", PK_CTL_SCREEN, 0 }, { "restart-shell", PK_CTL_RESTART_SHELL, 0 },
-	{ "key-meta", PK_CTL_META, 0 },
+	{ "key-meta", PK_CTL_META, 0 }, { "restart-audio", PK_CTL_RESTART_AUDIO, 0 },
 };
 
 static const struct {
@@ -137,7 +137,7 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 			k = (int)i;
 	if (k < 0) {
 		*err = "okänt kommando (shot, tap, drag, key, key-meta, vol, back, show, apps, state, power, screen, "
-		       "restart-shell)";
+		       "restart-shell, restart-audio)";
 		return -1;
 	}
 	c->op = cmds[k].op;
@@ -636,6 +636,16 @@ static void restart_shell(struct pk_ctl *c, int fd)
 		reply(fd, "ok startar om skalet");
 }
 
+static void restart_audio(struct pk_ctl *c, int fd)
+{
+	if (!c->power || !c->power->audio)
+		reply(fd, "fel inget ljud att starta om");
+	else if (pk_power_restart_audio(c->power, pk_now_us(), PK_POWER_AUDIO_MANUAL))
+		reply(fd, "fel ett val i strömmenyn pågår redan");
+	else
+		reply(fd, "ok startar om ljudet");
+}
+
 static void run(struct pk_ctl *c, int fd, const char *line)
 {
 	struct pk_ctl_cmd cmd;
@@ -666,6 +676,7 @@ static void run(struct pk_ctl *c, int fd, const char *line)
 	case PK_CTL_STATE: state(c, fd); break;
 	case PK_CTL_POWER: power(c, fd, cmd.n[0]); break;
 	case PK_CTL_RESTART_SHELL: restart_shell(c, fd); break;
+	case PK_CTL_RESTART_AUDIO: restart_audio(c, fd); break;
 	case PK_CTL_META: {
 		enum pk_app_meta m = pk_app_meta(c->app, pk_now_us());
 		reply(fd, "ok %s", m == PK_APP_META_BAR ? "rad" : m == PK_APP_META_HOME ? "hem" : "inget");

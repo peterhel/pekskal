@@ -35,6 +35,7 @@ typedef int (*pk_mixer_ioctl)(void *ctx, unsigned long req, void *arg);
 
 struct pk_mixer {
 	int fd; /* -1 = ingen mixer */
+	int card; /* kortets nummer (controlC<card>), -1 = okänt */
 	pk_mixer_ioctl ioctl;
 	void *ctx;
 	struct pk_mixer_elem master, sw[PK_MIX_SW_COUNT];
@@ -56,7 +57,10 @@ void pk_mixer_parse_tlv(struct pk_mixer_elem *e, const unsigned *tlv, unsigned b
  * vanlig ioctl på fd. verbose: logga alla elementnamn. -1 om Master saknas.
  */
 int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, bool verbose, FILE *log);
-/* Leta kortet med id card_id (exakt, annars som delsträng) bland /dev/snd/controlC*. -1 vid fel. */
+/* Kortet med id card_id (exakt, annars som delsträng) bland /dev/snd/controlC*: dess nummer, -1 om
+ * det inte finns. */
+int pk_mixer_find(const char *card_id, bool verbose, FILE *log);
+/* Leta kortet som pk_mixer_find och öppna dess control-fd. -1 vid fel. */
 int pk_mixer_open(struct pk_mixer *mx, const char *card_id, bool verbose, FILE *log);
 void pk_mixer_close(struct pk_mixer *mx);
 

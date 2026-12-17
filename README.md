@@ -125,12 +125,50 @@ inte att ta den skriver skalet en rad på stderr och låter knappen vara. Kort t
 skärmen av (DPMS) eller på igen. Medan den är av målas och flippas inget, appernas
 frame-callbacks stryps som för dolda appar och tryck på pekskärmen kastas; volymknapparna
 fungerar. Långt tryck (700 ms, medan knappen hålls): en meny mitt på skärmen med Starta om skalet,
-Starta om, Stäng av och Avbryt (tänder först om skärmen var av). Ett kort tryck eller Avbryt stänger
-den. Alla tre valen skickar close till apparna och väntar tills de gått (högst 2 s). Starta om och
+Starta om, Stäng av, Starta om ljudet och Avbryt (tänder först om skärmen var av). Ett kort tryck
+eller Avbryt stänger den. De tre första valen skickar close till apparna och väntar tills de gått
+(högst 2 s). Starta om och
 Stäng av kör sedan `systemctl reboot` respektive `systemctl poweroff` (fork + exec, utdata till
 loggen); går kommandot fel stängs menyn och skalet går vidare. Starta om skalet avslutar skalet
 rent (CRTC:n återställs) med status 75, och systemd startar det igen (se nedan); musiken i
 pkspelare är en egen tjänst och spelar vidare.
+
+### Ljudet hänger sig
+
+Plattans ljudprocessor (SOF-DSP:n) kan hänga sig mitt i uppspelning:
+pcm:en står som `RUNNING` i `/proc/asound/cardN/pcm0p/sub0/status`, men `hw_ptr` rör sig inte, en
+ton loopar och volymen verkar inte. Skalet läser status-filerna var sekund medan någon pcm för
+uppspelning är öppen (att en öppnas syns med inotify på `/dev/snd`; i vila läses inget). Står en
+`RUNNING` med samma `hw_ptr` i mer än 2 s loggas det, menyn visas som notis ('Ljudet hängde sig /
+Startar om ljudet …', bara om skärmen är på) och ljudet startas om. Starta om ljudet i menyn och
+`pkctl restart-audio` gör samma sak för hand:
+
+1. skalet släpper mixern och skickar `release` till pkspelare;
+2. de som fortfarande håller kortets pcm och som skalet får röra (processer i en apps session,
+   med sin processgrupp, och pkspelare; aldrig skalet själv, andra loggas) får SIGTERM efter
+   0,5 s och SIGKILL efter ytterligare 1 s. `/proc` skannas en gång per steg, däremellan följs
+   bara de kända pid:arna;
+3. `modprobe -r MODUL`, `modprobe MODUL`. MODUL är ljudprocessorns drivrutin: `--audio-module
+   NAMN`, annars härledd ur sysfs (kortets enhet `/sys/class/sound/cardN/device` är
+   maskindrivrutinens, och dess förälder är ljudprocessorn: förälderns `driver/module`, t.ex.
+   `snd_sof_acpi_intel_byt` eller det äldre SST-lagrets `snd_intel_sst_acpi`), annars
+   `snd_sof_acpi_intel_byt`. Vilken det blev loggas vid start;
+4. skalet väntar på kortet (högst 10 s), kör `alsactl restore` och öppnar mixern, volymknapparna
+   och hörlursuttaget igen.
+
+Allt går i loopen: modprobe och alsactl är barnprocesser (fork + exec, ingen shell) vars slut kommer
+via SIGCHLD; ett barn som inte svarat på 15 s lämnas och nästa steg tas ändå. Går ett steg fel
+loggas det och resten körs, så mixern öppnas alltid igen; går den ändå inte att öppna försöker
+skalet igen var 30 s och när en pcm öppnas. Menyn stängs när det är klart; under tiden går
+skärmen att släcka och tända med strömknappen.
+
+En omstart har misslyckats om ett steg gick fel eller om ljudet hänger sig igen innan något
+spelat efter den. Då väntar nästa automatiska omstart 30 s, efter två misslyckade i rad 2 min,
+och efter tre i rad görs ingen automatisk omstart alls förrän något spelat igen (`hw_ptr` rör sig)
+eller ljudet startats om för hand (menyn, `pkctl restart-audio`). Notisen och den utförliga
+loggraden kommer bara vid första försöket. Bara hållare av det kort som laddas om dödas, och
+pkspelare bara om den kör som appanvändaren. Modulen som laddas om måste heta `snd_sof_*` eller
+`snd_intel_sst*`, annars används standardmodulen.
 
 Under last (tar/gzip mot eMMC, swap) ska skalet inte stanna: det går med nice `--nice` (-10) och
 ioprio best-effort 0, och apparna det startar får nice 0 och vanlig ioprio. Efter start låses
@@ -177,6 +215,7 @@ släpps in. Över SSH:
     sudo ./pkctl power long            # som ett långt: ok meny
     sudo ./pkctl screen                # ok on|off
     sudo ./pkctl restart-shell         # som Starta om skalet: ok startar om skalet
+    sudo ./pkctl restart-audio         # som Starta om ljudet: ok startar om ljudet
 
 Svaret skrivs på stdout och börjar med `ok` (status 0) eller `fel` (status 1); status 2 om skalet
 inte gick att nå. Skärmdumpen är det skalet komponerat (det som visas eller visas i nästa
