@@ -22,6 +22,7 @@
 
 #include "applist.h"
 #include "audio.h"
+#include "battery.h"
 #include "appwatch.h"
 #include "ctl.h"
 #include "display.h"
@@ -58,6 +59,7 @@ struct shell {
 	bool repaint_due; /* fönstret är nått: måla */
 	int sfd;
 	struct pk_volume vol;
+	struct pk_battery bat; /* batterifältet och notisen när det blir lågt */
 	int keys_fd, jack_fd; /* volymknapparna och hörlursuttaget, -1 = inga */
 	bool keys_dropped, jack_dropped; /* SYN_DROPPED: vänta på SYN_REPORT */
 	int vfd;              /* knapparnas timer: volymens upprepning, listen göms, strömknappens långa
@@ -92,6 +94,8 @@ static void on_touch(void *data, const struct pk_touch_event *ev)
 	if (pk_power_touch(&s->power, ev, pk_now_us())) /* strömmenyn överst; skärmen av: kastas */
 		return;
 	if (pk_volume_touch(&s->vol, ev, pk_now_us())) /* sedan volymlisten */
+		return;
+	if (pk_battery_touch(&s->bat, ev)) /* och batteriets notis */
 		return;
 	pk_app_touch(&s->app, ev); /* klienten, annars tangentbord och hem */
 }
@@ -168,6 +172,7 @@ static void on_vol_timer(void *data, int fd, short revents)
 		pk_power_tick(&s->power, pk_now_us());
 		pk_app_tick(&s->app, pk_now_us());
 		pk_audio_tick(&s->audio, pk_now_us());
+		pk_battery_tick(&s->bat, pk_now_us());
 	}
 }
 
@@ -176,12 +181,13 @@ static uint64_t earliest(uint64_t a, uint64_t b)
 	return !a ? b : !b || a < b ? a : b;
 }
 
-/* Volymens, strömknappens, radens och ljudvaktens nästa tid på vfd; inget som väntar = ingen timer,
- * så skalet sover. */
+/* Volymens, strömknappens, radens, ljudvaktens och batteriets nästa tid på vfd; inget som väntar =
+ * ingen timer, så skalet sover. */
 static void arm_vol_timer(struct shell *s)
 {
 	uint64_t d = earliest(earliest(pk_volume_deadline(&s->vol), pk_power_deadline(&s->power)),
 			      earliest(pk_app_deadline(&s->app), pk_audio_deadline(&s->audio)));
+	d = earliest(d, pk_battery_deadline(&s->bat));
 	if (s->vfd < 0 || d == s->vol_armed)
 		return;
 	struct itimerspec it = { .it_value = { d / 1000000, d % 1000000 * 1000 } };
@@ -876,6 +882,8 @@ int main(int argc, char **argv)
 	if (pk_app_init(&s.app, &s.ui, s.wl, &s.log))
 		goto out;
 	if (pk_volume_init(&s.vol, &s.ui, stderr))
+		goto out;
+	if (pk_battery_init(&s.bat, &s.ui, PK_BAT_ROOT, stderr, pk_now_us()))
 		goto out;
 	s.vfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	if (s.vfd < 0)
