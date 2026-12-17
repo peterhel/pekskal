@@ -5,12 +5,13 @@
  * till en rad i RAPPORT per händelse: enter, leave, key (och 'keycode K mods M'), close,
  * 'touch X Y' (wl_touch down), 'configure B H', 'caps C' (wl_seat.capabilities).
  *
- *   launch_client [-c RRGGBB] [-m] [-i] [-t] [-e] [RAPPORT]
+ *   launch_client [-c RRGGBB] [-m] [-i] [-t] [-e] [-r] [RAPPORT]
  *   -c  färgen (2468ac)
  *   -m  ett vitt hörn, 8x8, uppe till vänster i bilden (syns om bilden visas vriden)
  *   -i  strunta i close och tangenter (annars avslutar båda)
  *   -t  strunta i SIGTERM
  *   -e  vid tangent: ett protokollfel (klienten kopplas bort) och sedan vänta, levande
+ *   -r  en ny buffert i den nya storleken när configure ändrar den (annars samma buffert igen)
  */
 #include <dirent.h>
 #include <linux/ioprio.h>
@@ -35,7 +36,7 @@ static struct wl_surface *surf;
 static struct wl_buffer *buf;
 static struct xdg_surface *xs;
 static struct wl_display *dpy;
-static int cfg_w, cfg_h, configured, quit, ignore, fail, mark;
+static int cfg_w, cfg_h, configured, quit, ignore, fail, mark, resize, buf_w, buf_h;
 static uint32_t mods; /* wl_keyboard.modifiers: depressed */
 static uint32_t color = 0xff2468ac;
 static FILE *rep;
@@ -167,9 +168,35 @@ static void ping(void *d, struct xdg_wm_base *w, uint32_t serial)
 
 static const struct xdg_wm_base_listener wm_l = { .ping = ping };
 
-/* Hela bilden igen (samma buffert), som en riktig klient gör efter configure. */
+/* En ny buffert w x h i färgen (med det vita hörnet). -1 vid fel. */
+static int make_buffer(int w, int h)
+{
+	int size = w * h * 4;
+	int fd = memfd_create("launch-client", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, size))
+		return -1;
+	uint32_t *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (px == MAP_FAILED)
+		return -1;
+	for (int i = 0; i < w * h; i++)
+		px[i] = mark && i % w < 8 && i / w < 8 ? 0xffffffff : color;
+	munmap(px, size);
+	struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
+	if (buf)
+		wl_buffer_destroy(buf);
+	buf = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_XRGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	buf_w = w;
+	buf_h = h;
+	return 0;
+}
+
+/* Hela bilden igen (samma buffert, eller med -r en ny i ny storlek), som en riktig klient gör efter configure. */
 static void redraw(void)
 {
+	if (resize && cfg_w > 0 && cfg_h > 0 && (cfg_w != buf_w || cfg_h != buf_h))
+		make_buffer(cfg_w, cfg_h);
 	wl_surface_attach(surf, buf, 0, 0);
 	wl_surface_damage_buffer(surf, 0, 0, INT32_MAX, INT32_MAX);
 	wl_surface_commit(surf);
@@ -228,13 +255,14 @@ static const struct wl_registry_listener reg_l = { .global = global, .global_rem
 
 int main(int argc, char **argv)
 {
-	for (int o; (o = getopt(argc, argv, "c:mite")) != -1;) {
+	for (int o; (o = getopt(argc, argv, "c:miter")) != -1;) {
 		switch (o) {
 		case 'c': color = 0xff000000 | (uint32_t)strtoul(optarg, NULL, 16); break;
 		case 'm': mark = 1; break;
 		case 'i': ignore = 1; break;
 		case 't': signal(SIGTERM, SIG_IGN); break;
 		case 'e': fail = 1; break;
+		case 'r': resize = 1; break;
 		default: return 2;
 		}
 	}
@@ -258,15 +286,8 @@ int main(int argc, char **argv)
 	wl_surface_commit(surf);
 	while (!configured && wl_display_dispatch(dpy) >= 0)
 		;
-	int w = cfg_w > 0 ? cfg_w : 100, h = cfg_h > 0 ? cfg_h : 100, size = w * h * 4;
-	int fd = memfd_create("launch-client", MFD_CLOEXEC);
-	if (fd < 0 || ftruncate(fd, size))
+	if (make_buffer(cfg_w > 0 ? cfg_w : 100, cfg_h > 0 ? cfg_h : 100))
 		return 5;
-	uint32_t *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	for (int i = 0; i < w * h; i++)
-		px[i] = mark && i % w < 8 && i / w < 8 ? 0xffffffff : color;
-	struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
-	buf = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_XRGB8888);
 	redraw();
 	while (!quit && wl_display_dispatch(dpy) >= 0)
 		;

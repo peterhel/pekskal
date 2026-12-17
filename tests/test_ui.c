@@ -20,6 +20,8 @@
 #include "ui_bar.h"
 #include "ui_home.h"
 #include "ui_load.h"
+#include "ui_note.h"
+#include "ui_vol.h"
 #include "ui_shell.h"
 #include "zones.h"
 
@@ -1866,6 +1868,110 @@ static void test_load(void)
 	rig_close(&r);
 }
 
+static int rot_app = -1;
+static void rot_on_app(void *data, int app)
+{
+	(void)data;
+	rot_app = app;
+}
+
+/* Rutor i samma rad som ruta 0. */
+static int first_row(const struct pk_home *h)
+{
+	int n = 0;
+	for (int i = 0; i < h->ntiles; i++)
+		n += h->tile[i].used && h->tile[i].r.y == h->tile[0].r.y;
+	return n;
+}
+
+/*
+ * Hemmet på vriden skärm, alla fyra lägen: textraden överst och dashboarden i skärmens bredd (fler
+ * kolumner liggande), vyn till skärmens kant, rutornas storlek orörd, tangentbordet längs
+ * nederkanten; bilden vriden på panelen; ett tryck på en ruta (skärmens koordinater) når appen.
+ * Volymlisten och notisen under textraden följer med och ritas igen om de syns.
+ */
+static void test_home_rot(void)
+{
+	struct rig r;
+	if (rig_open(&r, 94, 151))
+		return;
+	struct pk_home *h = &r.ui.home;
+	for (int i = 0; i < 12; i++) {
+		char n[16];
+		snprintf(n, sizeof(n), "App%d", i);
+		pk_home_set_tile(h, i, n, 0x40a060);
+	}
+	pk_home_set_on_app(h, rot_on_app, NULL);
+	pk_surface_set_visible(&r.c, PK_SURF_KBD, false); /* som wl_app: hemmet utan tangentbord */
+	pk_home_set_bottom(h, r.c.h);
+	int y = h->line.y + h->line.h;
+	struct pk_volbar vb;
+	struct pk_note note;
+	CHECK_EQ(pk_volbar_init(&vb, &r.c, r.ui.font, &r.m, y), 0);
+	CHECK_EQ(pk_note_init(&note, &r.c, r.ui.font, &r.m, y), 0);
+	int cols0 = first_row(h), tile_w = h->tile_w, tile_h = h->tile_h;
+	CHECK(cols0 >= 3);
+	for (int q = 0; q < 4; q++) {
+		CHECK_EQ(pk_ui_rotate(&r.ui, q), 0);
+		CHECK_EQ(pk_volbar_set_metrics(&vb, &h->m, h->line.y + h->line.h), 0);
+		CHECK_EQ(pk_note_set_metrics(&note, &h->m, h->line.y + h->line.h), 0);
+		CHECK(r.c.rot == q && h->m.w_px == (q & 1 ? 1280 : 800) && h->m.h_px == (q & 1 ? 800 : 1280));
+		CHECK(h->m.w_mm == (q & 1 ? 151 : 94));
+		CHECK(h->line.x == 0 && h->line.y == 0 && h->line.w == r.c.w);
+		CHECK(h->vol.x + h->vol.w == r.c.w);
+		CHECK(h->view.y == h->line.h && h->view.y + h->view.h == r.c.h);
+		CHECK(h->tile_w == tile_w && h->tile_h == tile_h);
+		CHECK(q & 1 ? first_row(h) > cols0 : first_row(h) == cols0);
+		int out = 0;
+		for (int i = 0; i < 12; i++)
+			out += h->tile[i].r.x < 0 || h->tile[i].r.x + h->tile[i].r.w > r.c.w;
+		CHECK_EQ(out, 0);
+		CHECK(r.ui.kbd.rect.x == 0 && r.ui.kbd.rect.w == r.c.w && r.ui.kbd.rect.y + r.ui.kbd.rect.h == r.c.h);
+		CHECK(!r.c.surf[PK_SURF_KBD].visible && r.c.surf[PK_SURF_BG].visible);
+		CHECK(vb.rect.w == r.c.w && note.rect.w == r.c.w && note.rect.y == h->line.h);
+		frame(&r);
+		frame(&r);
+		char name[32];
+		snprintf(name, sizeof(name), "home_rot%d.ppm", q);
+		CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), name), 0);
+		/* Textradens mitt på panelen: vid kanten som är skärmens överkant. */
+		int px, py;
+		pk_comp_to_phys(&r.c, r.c.w / 2, 2, &px, &py);
+		CHECK(q == 0 ? py == 2 : q == 1 ? px == 797 : q == 2 ? py == 1277 : px == 2);
+		const struct pk_fb *bg = &r.c.surf[PK_SURF_BG].fb, *scr = pk_display_front(r.d);
+		CHECK_EQ(*pk_fb_at(scr, px, py), *pk_fb_at(bg, r.c.w / 2, 2));
+		/* En ruta: rutans färg nära hörnet, på panelen. */
+		struct pk_rect t = h->tile[5].r;
+		pk_comp_to_phys(&r.c, t.x + t.w / 2, t.y + 6, &px, &py);
+		CHECK_EQ(*pk_fb_at(scr, px, py) & 0xffffff, 0x40a060);
+		rot_app = -1;
+		struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, t.x + t.w / 2, t.y + t.h / 2, 0 };
+		pk_ui_touch(&r.ui, &ev);
+		ev.type = PK_TOUCH_UP;
+		pk_ui_touch(&r.ui, &ev);
+		CHECK_EQ(rot_app, 5);
+	}
+	/* Synliga när skärmen vrids: ritade igen på sin nya plats. */
+	pk_volbar_show(&vb, 40, false, 1000);
+	CHECK_EQ(pk_ui_rotate(&r.ui, 1), 0);
+	CHECK_EQ(pk_volbar_set_metrics(&vb, &h->m, h->line.y + h->line.h), 0);
+	CHECK(pk_volbar_visible(&vb) && vb.rect.w == 1280);
+	frame(&r);
+	frame(&r);
+	int px, py;
+	pk_comp_to_phys(&r.c, vb.rect.x + vb.track.x + 3, vb.rect.y + vb.rect.h / 2, &px, &py);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), px, py) & 0xffffff, 0x3090e0); /* stapelns fyllda del */
+	pk_volbar_tick(&vb, 1000 + PK_VOLBAR_SHOW_US);
+	pk_note_show(&note, "Batteriet är lågt", 1000);
+	CHECK_EQ(pk_ui_rotate(&r.ui, 0), 0);
+	CHECK_EQ(pk_note_set_metrics(&note, &h->m, h->line.y + h->line.h), 0);
+	CHECK(pk_note_visible(&note) && note.rect.w == 800 && !strcmp(note.text, "Batteriet är lågt"));
+	frame(&r);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 3, note.rect.y + 2) & 0xffffff, 0x901010);
+	rig_close(&r);
+}
+
 int main(void)
 {
 	test_applist();
@@ -1875,6 +1981,7 @@ int main(void)
 	test_icon_load();
 	test_home_icons();
 	test_dashboard();
+	test_home_rot();
 	test_zones();
 	test_font();
 	test_layout();

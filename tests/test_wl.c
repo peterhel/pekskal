@@ -2337,6 +2337,149 @@ static void test_apps(void)
 		unlink(rep[i]);
 }
 
+/* Panelens punkt (som pekskärmen ger den) genom samma vridning som main gör. */
+static void tap_panel(int px, int py)
+{
+	int x, y;
+	pk_comp_from_phys(&S.comp, px, py, &x, &y);
+	tap_at(x, y);
+}
+
+/*
+ * Plattan vrids (pk_app_set_device_rot): hemmet följer; en app utan krav följer i alla fyra lägen
+ * (configure i appytans storlek, tangentbordet längs nederkanten, bilden vriden på panelen, pek
+ * från panelen i appens koordinater); en '|landscape' stannar liggande och vänder bara inom
+ * liggande, en '|stående' stannar stående. Står plattan i fel läge för appen gäller det senaste
+ * läget av rätt slag.
+ */
+static void test_apps_rotate(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], rep[3][128], conf[2048] = "", want[64];
+	const char *names[3] = { "Följ", "Ligg", "Stå" }, *opts[3] = { "", "|landscape", "|stående" };
+	const char *hex[3] = { "ff0000", "00ff00", "0000ff" };
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	for (int i = 0; i < 3; i++) {
+		snprintf(rep[i], sizeof(rep[i]), "%s/rot%d.txt", rundir, i);
+		unlink(rep[i]);
+		snprintf(conf + strlen(conf), sizeof(conf) - strlen(conf), "%s|exec %s/launch_client -m -i -r -c %s %s%s\n",
+			 names[i], cwd, hex[i], rep[i], opts[i]);
+	}
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 3);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	CHECK(!S.app.e[0].landscape && !S.app.e[0].portrait && S.app.e[1].landscape && S.app.e[2].portrait);
+	pump(NULL, NULL);
+	S.app.close_ms = 200;
+	S.app.term_ms = 200;
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP], *kbd = &S.comp.surf[PK_SURF_KBD];
+
+	/* Hemmet följer plattan: textraden och dashboarden i skärmens bredd, inget tangentbord. */
+	for (int q = 0; q < 4; q++) {
+		pk_app_set_device_rot(&S.app, q);
+		CHECK_EQ(S.comp.rot, q);
+		CHECK_EQ(S.ui.home.m.w_px, q & 1 ? SCREEN_H : SCREEN_W);
+		CHECK(S.ui.home.line.w == S.comp.w && S.ui.home.view.y + S.ui.home.view.h == S.comp.h);
+		CHECK(S.ui.kbd.rect.w == S.comp.w && !kbd->visible);
+		CHECK(S.comp.surf[PK_SURF_BG].visible && S.comp.surf[PK_SURF_BG].rect.w == S.comp.w);
+		CHECK(S.ui.home.tile[2].r.x + S.ui.home.tile[2].r.w <= S.comp.w);
+	}
+
+	/* Följ: ny configure och bild i varje läge, pek från panelen hamnar i (20, 30). */
+	pk_app_set_device_rot(&S.app, 0);
+	tap_tile(0);
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	const int cx[4] = { 1, SCREEN_W - 2, SCREEN_W - 2, 1 }, cy[4] = { 1, 1, SCREEN_H - 2, SCREEN_H - 2 };
+	const int tx[4] = { 20, SCREEN_W - 1 - 30, SCREEN_W - 1 - 20, 30 }, ty[4] = { 30, 20, SCREEN_H - 1 - 30, SCREEN_H - 1 - 20 };
+	for (int q = 0; q < 4; q++) {
+		pk_app_set_device_rot(&S.app, q);
+		struct pk_rect area = pk_ui_app_area(&S.ui);
+		CHECK_EQ(S.comp.rot, q);
+		CHECK(kbd->visible && S.ui.kbd.rect.w == S.comp.w && S.ui.kbd.rect.y + S.ui.kbd.rect.h == S.comp.h);
+		CHECK(app->visible && app->rect.x == 0 && app->rect.y == 0 && app->rect.w == S.comp.w && app->rect.h == S.ui.kbd.rect.y);
+		snprintf(want, sizeof(want), "configure %d %d", area.w, area.h);
+		RUN_UNTIL(count_lines(rep[0], want) > 0, 1000);
+		CHECK(count_lines(rep[0], want) > 0);
+		RUN_UNTIL(screen_px(cx[q], cy[q]) == 0xffffff && rot_px(area.w - 2, area.h - 2) == 0xff0000, 1000);
+		CHECK_EQ(screen_px(cx[q], cy[q]), 0xffffff); /* appens övre vänstra hörn i panelens hörn */
+		CHECK_EQ(rot_px(1, 1), 0xffffff);
+		CHECK_EQ(rot_px(area.w - 2, area.h - 2), 0xff0000);
+		CHECK(rot_px(area.w / 2, area.h + 5) != 0xff0000); /* tangentbordet under */
+		int n = count_lines(rep[0], "touch 20 30");
+		tap_panel(tx[q], ty[q]);
+		RUN_UNTIL(count_lines(rep[0], "touch 20 30") == n + 1, 1000);
+		CHECK_EQ(count_lines(rep[0], "touch 20 30"), n + 1);
+	}
+	CHECK_EQ(S.app.last_land, 3);
+	pk_app_set_device_rot(&S.app, 0);
+	tap_home();
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_EQ(S.comp.rot, 0);
+
+	/* Ligg medan plattan står: det senaste liggande läget (3), hela skärmen, inget tangentbord.
+	 * Plattan liggande åt andra hållet: vänder; upp och ned: står kvar. */
+	tap_tile(1);
+	CHECK_EQ(S.comp.rot, 3); /* redan laddaren */
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(S.comp.rot == 3 && !kbd->visible && app->rect.w == SCREEN_H && app->rect.h == SCREEN_W);
+	RUN_UNTIL(count_lines(rep[1], "configure 1280 800") > 0, 1000);
+	RUN_UNTIL(screen_px(1, SCREEN_H - 2) == 0xffffff, 1000);
+	CHECK_EQ(screen_px(1, SCREEN_H - 2), 0xffffff);
+	pk_app_set_device_rot(&S.app, 1);
+	CHECK_EQ(S.comp.rot, 1);
+	RUN_UNTIL(screen_px(SCREEN_W - 2, 1) == 0xffffff, 1000);
+	CHECK_EQ(screen_px(SCREEN_W - 2, 1), 0xffffff);
+	int n = count_lines(rep[1], "touch 20 30");
+	tap_panel(SCREEN_W - 1 - 30, 20);
+	RUN_UNTIL(count_lines(rep[1], "touch 20 30") == n + 1, 1000);
+	CHECK_EQ(count_lines(rep[1], "touch 20 30"), n + 1);
+	pk_app_set_device_rot(&S.app, 2);
+	CHECK_EQ(S.comp.rot, 1);
+	CHECK_EQ(count_lines(rep[1], "configure 800 1280"), 0); /* aldrig stående */
+	CHECK_EQ(count_lines(rep[1], "configure 800 880"), 0);
+	tap_home(); /* raden och '< Hem', på den liggande skärmen */
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_EQ(S.comp.rot, 2); /* hemmet: plattans läge */
+
+	/* Stå medan plattan ligger: det senaste stående läget (2). */
+	pk_app_set_device_rot(&S.app, 3);
+	CHECK_EQ(S.comp.rot, 3);
+	tap_tile(2);
+	CHECK_EQ(S.comp.rot, 2);
+	RUN_UNTIL(S.app.cur == 2, 3000);
+	CHECK_EQ(S.app.cur, 2);
+	CHECK(S.comp.rot == 2 && kbd->visible && app->rect.w == SCREEN_W);
+	RUN_UNTIL(screen_px(SCREEN_W - 2, SCREEN_H - 2) == 0xffffff, 1000);
+	CHECK_EQ(screen_px(SCREEN_W - 2, SCREEN_H - 2), 0xffffff);
+	pk_app_set_device_rot(&S.app, 0);
+	CHECK_EQ(S.comp.rot, 0);
+	pk_app_set_device_rot(&S.app, 1);
+	CHECK_EQ(S.comp.rot, 0);
+	snprintf(want, sizeof(want), "configure %d %d", SCREEN_H, S.ui.kbd.rect.y);
+	CHECK_EQ(count_lines(rep[2], want), 0); /* aldrig liggande */
+
+	/* Den dolda Följ behåller sin storlek tills den visas: då den liggande skärmens. */
+	tap_home();
+	CHECK_EQ(S.comp.rot, 1);
+	tap_tile(0);
+	CHECK_EQ(S.app.cur, 0);
+	RUN_UNTIL(screen_px(SCREEN_W - 2, 1) == 0xffffff, 1000);
+	CHECK_EQ(screen_px(SCREEN_W - 2, 1), 0xffffff);
+
+	for (int i = 0; i < 3; i++)
+		pk_app_close(&S.app, i);
+	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[1].pid && !S.app.e[2].pid, 3000);
+	CHECK(!S.app.e[0].pid && !S.app.e[1].pid && !S.app.e[2].pid);
+	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
+	app_rig_close();
+	for (int i = 0; i < 3; i++)
+		unlink(rep[i]);
+}
+
 /*
  * En app med '|landscape' i listan: liggande över hela skärmen (configure 1280x800), utan textrad
  * och tangentbord. Windows-knappen visar raden i 4 s (falsk klocka via pk_app_tick); Esc och Meny
@@ -3565,6 +3708,7 @@ int main(void)
 	test_launch();
 	test_apps();
 	test_apps_landscape();
+	test_apps_rotate();
 	test_apps_audio();
 	test_apps_switch();
 	test_loader();

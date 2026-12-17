@@ -305,6 +305,12 @@ static void test_screen(void)
 	rig_close();
 }
 
+static void rotated(void *data, const struct pk_metrics *m)
+{
+	(void)data;
+	CHECK_EQ(pk_power_set_metrics(&S.power, m), 0);
+}
+
 /* Menyn i 107x172 mm (800x1280): mitt på, knappar minst 12 mm höga, inga överlapp. */
 static void test_menu_layout(void)
 {
@@ -342,6 +348,31 @@ static void test_menu_layout(void)
 	CHECK(cancel != reboot);
 	CHECK(screen_px(p->rect.x + 1, p->rect.y + 1) != reboot);
 	pk_fb_write_ppm(pk_display_front(S.disp), "power_menu.ppm");
+
+	/* Skärmen vrids medan menyn är öppen (som main: rot_cb): mitt på den liggande skärmen, lägre
+	 * knappar som ryms, ritad igen; Avbryt fungerar i skärmens koordinater. */
+	S.app.rot_cb = rotated;
+	pk_app_set_device_rot(&S.app, 1);
+	CHECK(S.power.menu && S.comp.surf[PK_SURF_MENU].visible);
+	CHECK(p->rect.x >= 0 && p->rect.y > 0 && p->rect.x + p->rect.w <= SCREEN_H && p->rect.y + p->rect.h < SCREEN_W);
+	CHECK(abs(p->rect.x + p->rect.w / 2 - SCREEN_H / 2) <= 1);
+	CHECK(abs(p->rect.y + p->rect.h / 2 - SCREEN_W / 2) <= 1);
+	for (int i = 0; i < PK_POWER_BUTTONS; i++) {
+		struct pk_rect b = p->btn[i];
+		CHECK(b.h >= PK_ZONE_MIN_MM * px_per_mm);
+		CHECK(pk_rect_contains((struct pk_rect){ 0, 0, p->rect.w, p->rect.h }, b));
+		for (int j = 0; j < i; j++)
+			CHECK(pk_rect_empty(pk_rect_intersect(b, p->btn[j])));
+	}
+	frame(1100 * MS);
+	frame(1110 * MS);
+	pk_comp_to_phys(&S.comp, p->rect.x + p->btn[PK_POWER_REBOOT].x + 2, p->rect.y + p->btn[PK_POWER_REBOOT].y + 2, &x, &y);
+	CHECK_EQ(screen_px(x, y), reboot);
+	pk_fb_write_ppm(pk_display_front(S.disp), "power_menu_rot.ppm");
+	btn_center(PK_POWER_CANCEL, &x, &y);
+	touch(PK_TOUCH_DOWN, 0, x, y, 1200 * MS);
+	touch(PK_TOUCH_UP, 0, x, y, 1250 * MS);
+	CHECK(!S.power.menu);
 	rig_close();
 }
 
