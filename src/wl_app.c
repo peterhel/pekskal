@@ -269,6 +269,7 @@ static void thaw(struct pk_app_entry *e)
 int pk_app_freeze(struct pk_app *a, bool frozen)
 {
 	int n = 0;
+	a->asleep = frozen;
 	for (int i = 0; i < PK_APP_MAX; i++) {
 		struct pk_app_entry *e = &a->e[i];
 		if (!e->used)
@@ -714,12 +715,13 @@ enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us)
 void pk_app_tick(struct pk_app *a, uint64_t now_us)
 {
 	pk_bar_tick(&a->bar, now_us);
-	pk_load_tick(&a->load, now_us);
+	if (!a->asleep)
+		pk_load_tick(&a->load, now_us);
 }
 
 uint64_t pk_app_deadline(const struct pk_app *a)
 {
-	uint64_t b = pk_bar_deadline(&a->bar), l = pk_load_deadline(&a->load);
+	uint64_t b = pk_bar_deadline(&a->bar), l = a->asleep ? 0 : pk_load_deadline(&a->load);
 	return !b ? l : !l || b < l ? b : l;
 }
 

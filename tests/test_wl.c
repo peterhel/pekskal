@@ -3254,6 +3254,18 @@ static void test_loader(void)
 	CHECK_EQ(S.app.load.phase, 1);
 	pump(NULL, NULL);
 	CHECK_EQ(loader_dot_px(), dot_on);
+	/* Skärmen av: appen fryses som andra, laddaren står kvar med ringen stilla; skärmen på: den
+	 * går vidare. */
+	pk_app_freeze(&S.app, true);
+	CHECK_EQ(pk_app_deadline(&S.app), 0);
+	pk_app_tick(&S.app, d + 10 * PK_LOAD_STEP_US);
+	CHECK_EQ(S.app.load.phase, 1);
+	pk_app_freeze(&S.app, false);
+	check_loading(3, "Sover", false);
+	CHECK(pk_app_deadline(&S.app) > 0);
+	pk_app_tick(&S.app, d + 10 * PK_LOAD_STEP_US);
+	CHECK_EQ(S.app.load.phase, 2);
+	pump(NULL, NULL);
 	tap_at(area.x + 10, S.ui.home.line.y + 5); /* Hem */
 	check_home();
 	CHECK(!ld->visible && S.app.e[3].launching);

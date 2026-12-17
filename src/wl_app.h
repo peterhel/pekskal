@@ -106,6 +106,7 @@ struct pk_app {
 	struct wl_event_source *remap_timer; /* den visade har avkartats: Hem när den löper ut */
 	const char *audio_sock; /* PK_APP_AUDIO_SOCK; NULL = skicka inget */
 	struct pk_cgroup *cg;   /* apparnas cgroups, NULL = inga (fryses inte) */
+	bool asleep;            /* skärmen är av (pk_app_freeze): laddarens ring står still */
 	/* Ett dött barn som inte är någon app (pk_app_reap), NULL = inget */
 	void (*reap_cb)(void *data, pid_t pid, int status);
 	void *reap_data;
@@ -158,7 +159,8 @@ void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev);
  * eller en stående app eller laddare) eller inget (hemmet). Vad som hände. */
 enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us);
 /* Frys (skärmen av) eller tina alla appar som skalet startat i en cgroup, utom '|bakgrund'.
- * Antalet frysta efteråt. */
+ * En app som startar fryses som de andra; dess laddare står kvar, med ringen stilla tills
+ * skärmen tänds. Antalet frysta efteråt. */
 int pk_app_freeze(struct pk_app *a, bool frozen);
 /* Klockan har gått: göm raden om dess tid är ute, och nästa steg i laddarens ring. */
 void pk_app_tick(struct pk_app *a, uint64_t now_us);
