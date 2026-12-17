@@ -14,6 +14,7 @@
 #include "icon.h"
 #include "kbd.h"
 #include "pngw.h"
+#include "recent.h"
 #include "surface.h"
 #include "timelog.h"
 #include "ui_bar.h"
@@ -169,37 +170,55 @@ static void check_layout(int w_mm, int h_mm)
 		CHECK_EQ(row_w[r], m.w_px); /* raderna täcker hela bredden utan glapp */
 	double unit = (double)w_mm / PK_KBD_COLS;
 	CHECK(unit >= 8.0 && unit <= 10.0);
-	/* Hemmet: textraden överst, rutnätet mellan den och tangentbordet: rutor minst 12 mm,
-	 * minst 2 mm mellan dem, namnet under rutan, inget utanför ytan eller över något annat. */
+	/* Hemmet: textraden överst, vyn mellan den och tangentbordet. Med alla rutor använda (två
+	 * kategorier, två som kör, tre senast använda): rutor minst 12 mm, namnet direkt under, minst
+	 * 2 mm mellan grannar, inget utanför skärmens bredd eller över något annat; resten rullar. */
 	struct pk_rect area = pk_ui_app_area(&ui);
 	struct pk_home *h = &ui.home;
 	CHECK_EQ(h->line.y, 0);
 	CHECK(!overlaps(h->line, k->rect));
 	CHECK(area.h > 0);
-	CHECK(h->ntiles >= 1);
+	CHECK_EQ(h->ntiles, PK_HOME_TILES_MAX);
+	CHECK_EQ(h->view.y, h->line.y + h->line.h);
+	CHECK_EQ(h->view.y + h->view.h, k->rect.y);
 	CHECK(h->close.w >= pk_mm_to_px_x(&m, 8) && pk_rect_contains(h->line, h->close));
 	CHECK_EQ(h->close.x + h->close.w, m.w_px);
-	int min_px = pk_mm_to_px_x(&m, 12), gap_px = pk_mm_to_px_x(&m, 2);
 	for (int i = 0; i < h->ntiles; i++) {
-		struct pk_rect t = h->tile[i].r, l = h->tile[i].label;
+		char name[16];
+		snprintf(name, sizeof(name), "App%d", i);
+		pk_home_set_tile(h, i, name, 0x808080);
+		pk_home_set_tile_cat(h, i, i % 3 ? "verktyg" : "spel");
+	}
+	pk_home_set_tile_state(h, 1, true, false, false);
+	pk_home_set_tile_state(h, 2, true, false, false);
+	const int recent[] = { 5, 6, 2, 0 };
+	pk_home_set_recent(h, recent, 4);
+	CHECK_EQ(h->nheads, 4);
+	CHECK_EQ(h->nitems, 2 + 3 + PK_HOME_TILES_MAX);
+	int min_px = pk_mm_to_px_x(&m, 12), gap_px = pk_mm_to_px_x(&m, 2);
+	for (int i = 0; i < h->nitems; i++) {
+		struct pk_rect t = h->item[i].r, l = h->item[i].label;
 		CHECK(t.w >= min_px && t.h >= pk_mm_to_px_y(&m, 12));
-		CHECK(pk_rect_contains(area, t) && pk_rect_contains(area, l));
+		CHECK(t.x >= 0 && l.x >= 0 && l.x + l.w <= m.w_px);
 		CHECK_EQ(l.y, t.y + t.h); /* namnet direkt under */
 		CHECK(l.x <= t.x && l.x + l.w >= t.x + t.w);
 		for (int j = 0; j < i; j++) {
-			struct pk_rect u = h->tile[j].r;
-			CHECK(!overlaps(l, h->tile[j].label));
+			struct pk_rect u = h->item[j].r, ul = h->item[j].label;
+			CHECK(!overlaps(pk_rect_union(t, l), pk_rect_union(u, ul)));
 			/* Mellanrum: grannar i samma rad, eller raden ovanför med sitt namn. */
 			if (u.y == t.y)
 				CHECK(t.x - (u.x + u.w) >= gap_px);
 			else
-				CHECK(t.y - (h->tile[j].label.y + h->tile[j].label.h) >= pk_mm_to_px_y(&m, 2));
+				CHECK(t.y - (ul.y + ul.h) >= pk_mm_to_px_y(&m, 2));
 		}
 	}
-	/* Det som inte ryms: en rad till får inte plats ovanför tangentbordet. */
-	struct pk_rect last = h->tile[h->ntiles - 1].label;
-	CHECK(last.y + last.h + pk_mm_to_px_y(&m, 2 + 16 + 5) > k->rect.y);
-	printf("hem %dx%d mm: %d rutor\n", w_mm, h_mm, h->ntiles);
+	for (int i = 0; i < h->nheads; i++)
+		for (int j = 0; j < h->nitems; j++)
+			CHECK(!overlaps(h->head[i].r, pk_rect_union(h->item[j].r, h->item[j].label)));
+	CHECK(pk_home_scroll_max(h) > 0);
+	CHECK_EQ(pk_home_scroll_max(h), h->content_h - h->view.h);
+	printf("hem %dx%d mm: vyn %d px, innehållet %d px med %d rutor\n", w_mm, h_mm, h->view.h, h->content_h,
+	       h->nitems);
 	pk_ui_finish(&ui);
 	pk_comp_finish(&c);
 }
@@ -436,12 +455,15 @@ static void test_typing(void)
 
 	/* Appens ruta. */
 	pk_home_set_on_app(&r.ui.home, on_app, NULL);
-	struct pk_rect t = r.ui.home.tile[0].r;
-	struct pk_touch_event ev = { PK_TOUCH_DOWN, 2, t.x + 2, t.y + 2, 0 };
-	CHECK(!pk_ui_touch(&r.ui, &ev)); /* tom ruta: ingen app */
+	struct pk_rect v = r.ui.home.view;
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 2, v.x + v.w / 2, v.y + v.h / 2, 0 };
+	CHECK(!pk_ui_touch(&r.ui, &ev)); /* inga rutor: ingen app */
 	CHECK_EQ(app_hits, 0);
 	pk_home_set_tile(&r.ui.home, 0, "Terminal", PK_HOME_TILE_COLOR);
 	pk_home_set_tile(&r.ui.home, 1, "Ett mycket långt appnamn", 0x3366cc);
+	CHECK_EQ(pk_home_scroll_max(&r.ui.home), 0); /* två rutor ryms: trycket verkar på DOWN */
+	struct pk_rect t = r.ui.home.tile[0].r;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 2, t.x + 2, t.y + 2, 0 };
 	CHECK(pk_ui_touch(&r.ui, &ev));
 	CHECK_EQ(app_hits, 1);
 	/* Namnet under rutan träffar också; ruta 1 ger index 1. */
@@ -992,16 +1014,256 @@ static void test_home_icons(void)
 		CHECK_EQ(pk_home_set_tile_icon(h, i, path[0], stderr), 0);
 	}
 	long per = (rss_kb() - before) / (n ? n : 1);
-	long tile_kb = (long)t0.w * t0.h * 4 / 1024;
-	printf("ikoner: %d px x %d px, %ld kB per ikon, RSS +%ld kB per ikon\n", t0.w, t0.h, tile_kb, per);
+	long tile_kb = ((long)h->tile_w * h->tile_h + (long)h->big_w * h->big_h) * 4 / 1024;
+	printf("ikoner: %d px och %d px (kör), %ld kB per ikon, RSS +%ld kB per ikon\n", h->tile_w, h->big_w, tile_kb,
+	       per);
 	CHECK(per <= tile_kb + 16);
 
 	/* En ny app på rutan tar bort ikonen. */
 	pk_home_set_tile(h, 0, "Ny", 0x123456);
-	CHECK(!h->tile[0].icon);
+	CHECK(!h->tile[0].icon && !h->tile[0].icon_big);
+	t0 = h->tile[0].r;
 	CHECK_EQ(bg_px(&r, t0.x, t0.y), 0x123456);
 	for (int i = 0; i < 4; i++)
 		unlink(path[i]);
+	rig_close(&r);
+}
+
+static int last_app = -1;
+static void on_app_last(void *data, int app)
+{
+	(void)data;
+	last_app = app;
+}
+
+static int head_index(const struct pk_home *h, const char *text)
+{
+	for (int i = 0; i < h->nheads; i++)
+		if (!strcmp(h->head[i].text, text))
+			return i;
+	return -1;
+}
+
+/* Rutorna i sektionen under rubriken text, i ordning (rubrikens y till nästa rubrik). */
+static int section_tiles(const struct pk_home *h, const char *text, int *out)
+{
+	int i = head_index(h, text), n = 0;
+	if (i < 0)
+		return 0;
+	int top = h->head[i].r.y, bottom = i + 1 < h->nheads ? h->head[i + 1].r.y : h->content_h;
+	for (int k = 0; k < h->nitems; k++)
+		if (h->item[k].r.y > top && h->item[k].r.y < bottom)
+			out[n++] = h->item[k].tile;
+	return n;
+}
+
+static void finger(struct rig *r, enum pk_touch_type type, int x, int y)
+{
+	struct pk_touch_event ev = { type, 3, x, y, pk_now_us() };
+	pk_ui_touch(&r->ui, &ev);
+}
+
+/* Vyns pixlar i ytan. */
+static uint32_t *copy_view(struct rig *r)
+{
+	struct pk_home *h = &r->ui.home;
+	struct pk_fb *fb = pk_surface_fb(&r->c, PK_SURF_BG);
+	size_t n = (size_t)h->view.h * fb->stride;
+	uint32_t *px = malloc(n * sizeof(*px));
+	if (px)
+		memcpy(px, pk_fb_at(fb, 0, h->view.y), n * sizeof(*px));
+	return px;
+}
+
+static bool same_view(struct rig *r, const uint32_t *px)
+{
+	struct pk_home *h = &r->ui.home;
+	struct pk_fb *fb = pk_surface_fb(&r->c, PK_SURF_BG);
+	return px && !memcmp(px, pk_fb_at(fb, 0, h->view.y), (size_t)h->view.h * fb->stride * sizeof(*px));
+}
+
+static void test_dashboard(void)
+{
+	struct rig r;
+	if (rig_open(&r, 94, 151))
+		return;
+	struct pk_home *h = &r.ui.home;
+	pk_home_set_on_app(h, on_app_last, NULL);
+	/* Hemmet utan tangentbord: vyn ned till skärmens kant. */
+	pk_surface_set_visible(&r.c, PK_SURF_KBD, false);
+	pk_home_set_bottom(h, r.m.h_px);
+	CHECK_EQ(h->view.y + h->view.h, r.m.h_px);
+	int list[PK_HOME_ITEMS_MAX];
+
+	/* Kategorierna i den ordning de först förekommer, Övrigt sist; versal först; ingen app kör
+	 * och ingen är senast använd: bara kategorirubrikerna. */
+	const char *cats[] = { NULL, "spel", "verktyg", "Spel", "övrigt", "spel" };
+	for (int i = 0; i < 6; i++) {
+		char name[16];
+		snprintf(name, sizeof(name), "App%d", i);
+		pk_home_set_tile(h, i, name, 0x40a050 + i);
+		pk_home_set_tile_cat(h, i, cats[i]);
+	}
+	CHECK_EQ(h->nheads, 3);
+	CHECK(!strcmp(h->head[0].text, "Spel") && !strcmp(h->head[1].text, "Verktyg") &&
+	      !strcmp(h->head[2].text, PK_HOME_OTHER));
+	CHECK_EQ(section_tiles(h, "Spel", list), 3);
+	CHECK(list[0] == 1 && list[1] == 3 && list[2] == 5);
+	CHECK_EQ(section_tiles(h, PK_HOME_OTHER, list), 2);
+	CHECK(list[0] == 0 && list[1] == 4);
+	CHECK_EQ(head_index(h, PK_HOME_RUNNING), -1);
+	CHECK_EQ(head_index(h, PK_HOME_RECENT), -1);
+	CHECK_EQ(pk_home_scroll_max(h), 0);
+
+	/* En app kör: 'Spelas just nu' överst med en stor ruta, och den står kvar i sin kategori. */
+	pk_home_set_tile_state(h, 3, true, false, false);
+	CHECK_EQ(head_index(h, PK_HOME_RUNNING), 0);
+	CHECK(h->item[0].big && h->item[0].tile == 3 && !h->item[0].cat);
+	CHECK_EQ(h->item[0].r.w, pk_mm_to_px_x(&r.m, PK_HOME_BIG_MM));
+	CHECK_EQ(section_tiles(h, "Spel", list), 3);
+	/* Senast använda: de som inte kör och finns, i ordning; en tom ruta (9) visas inte. */
+	const int recent[] = { 2, 3, 9, 0 };
+	pk_home_set_recent(h, recent, 4);
+	CHECK_EQ(head_index(h, PK_HOME_RECENT), 1);
+	CHECK_EQ(section_tiles(h, PK_HOME_RECENT, list), 2);
+	CHECK(list[0] == 2 && list[1] == 0);
+	/* Rubrikerna i ordning uppifrån. */
+	for (int i = 1; i < h->nheads; i++)
+		CHECK(h->head[i].r.y > h->head[i - 1].r.y);
+	/* Högst en rad senast använda. */
+	const int many[] = { 0, 1, 2, 4, 5 };
+	pk_home_set_recent(h, many, 5);
+	int cols = (int)((94 - 2 * PK_HOME_MARGIN_MM + PK_HOME_GAP_MM) / (PK_HOME_TILE_MM + PK_HOME_GAP_MM));
+	CHECK_EQ(section_tiles(h, PK_HOME_RECENT, list), cols < PK_HOME_RECENT_MAX ? cols : PK_HOME_RECENT_MAX);
+	CHECK_EQ(list[0], 0);
+	/* Slutar den köra försvinner sektionen. */
+	pk_home_set_tile_state(h, 3, false, false, false);
+	CHECK_EQ(head_index(h, PK_HOME_RUNNING), -1);
+	pk_home_set_tile_state(h, 3, true, false, false);
+
+	/* Fler appar än vyn rymmer: rullar. */
+	for (int i = 6; i < 26; i++) {
+		char name[16];
+		snprintf(name, sizeof(name), "Fler%d", i);
+		pk_home_set_tile(h, i, name, 0x3080d0);
+		pk_home_set_tile_cat(h, i, i % 2 ? "verktyg" : "spel");
+	}
+	int max = pk_home_scroll_max(h);
+	CHECK(max > 0);
+	CHECK_EQ(h->scroll, 0);
+	frame(&r);
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-dashboard.ppm"), 0);
+
+	/* Ett tryck utan rörelse: rutan markeras på DOWN (något ritas, tidsloggen får sin bild), appen
+	 * på UP. */
+	int vis = -1;
+	for (int i = 6; i < 26 && vis < 0; i++)
+		if (pk_rect_contains(h->view, pk_rect_union(h->tile[i].r, h->tile[i].label)))
+			vis = i;
+	CHECK(vis >= 0);
+	if (vis < 0) {
+		rig_close(&r);
+		return;
+	}
+	struct pk_rect t = h->tile[vis].r;
+	unsigned seq = r.c.seq;
+	last_app = -1;
+	finger(&r, PK_TOUCH_DOWN, t.x + t.w / 2, t.y + t.h / 2);
+	CHECK(r.c.seq != seq);
+	CHECK_EQ(last_app, -1);
+	CHECK_EQ(bg_px(&r, t.x + 1, t.y + 1), 0x80b0e0);
+	finger(&r, PK_TOUCH_MOTION, t.x + t.w / 2 + 3, t.y + t.h / 2 + pk_mm_to_px_y(&r.m, 2)); /* darrar */
+	finger(&r, PK_TOUCH_UP, t.x + t.w / 2 + 3, t.y + t.h / 2 + pk_mm_to_px_y(&r.m, 2));
+	CHECK_EQ(last_app, vis);
+	CHECK_EQ(h->scroll, 0);
+	CHECK_EQ(bg_px(&r, t.x + 1, t.y + 1), 0x3080d0);
+
+	/* Ett drag över 3 mm rullar med fingret, och är inget tryck. Skadan är bara vyn. */
+	frame(&r);
+	frame(&r);
+	last_app = -1;
+	int y0 = h->view.y + h->view.h - 40, x0 = t.x + t.w / 2;
+	finger(&r, PK_TOUCH_DOWN, x0, y0);
+	finger(&r, PK_TOUCH_MOTION, x0, y0 - 10);
+	CHECK_EQ(h->scroll, 0);
+	finger(&r, PK_TOUCH_MOTION, x0, y0 - 300);
+	CHECK_EQ(h->scroll, 300);
+	CHECK(r.c.cur.n >= 1);
+	for (int i = 0; i < r.c.cur.n; i++) {
+		CHECK(pk_rect_contains(h->view, r.c.cur.r[i]));
+		CHECK(!overlaps(r.c.cur.r[i], h->line));
+	}
+	finger(&r, PK_TOUCH_MOTION, x0, y0 - 250);
+	CHECK_EQ(h->scroll, 250);
+	finger(&r, PK_TOUCH_UP, x0, y0 - 250);
+	CHECK_EQ(last_app, -1);
+	/* Rutorna har flyttat med; ett tryck träffar rätt ruta efter rullningen. */
+	struct pk_rect t2 = h->tile[vis].r;
+	CHECK_EQ(t2.y, t.y - 250);
+	CHECK_EQ(t2.x, t.x);
+	int target = -1;
+	for (int i = 6; i < 26 && target < 0; i++)
+		if (pk_rect_contains(h->view, h->tile[i].r) && h->tile[i].r.y > h->view.y + h->view.h / 2)
+			target = i;
+	CHECK(target >= 0);
+	if (target >= 0) {
+		struct pk_rect tt = h->tile[target].r;
+		finger(&r, PK_TOUCH_DOWN, tt.x + 2, tt.y + 2);
+		finger(&r, PK_TOUCH_UP, tt.x + 2, tt.y + 2);
+		CHECK_EQ(last_app, target);
+		/* Namnet under rutan träffar också. */
+		last_app = -1;
+		struct pk_rect tl = h->tile[target].label;
+		finger(&r, PK_TOUCH_DOWN, tt.x + 2, tl.y + tl.h / 2);
+		finger(&r, PK_TOUCH_UP, tt.x + 2, tl.y + tl.h / 2);
+		CHECK_EQ(last_app, target);
+	}
+	/* Mellan rutorna (marginalen till vänster): inget. */
+	last_app = -1;
+	finger(&r, PK_TOUCH_DOWN, 2, h->view.y + h->view.h / 2);
+	finger(&r, PK_TOUCH_UP, 2, h->view.y + h->view.h / 2);
+	CHECK_EQ(last_app, -1);
+	/* Rullning stannar vid kanterna. */
+	pk_home_scroll_to(h, -50);
+	CHECK_EQ(h->scroll, 0);
+	pk_home_scroll_to(h, max + 50);
+	CHECK_EQ(h->scroll, max);
+
+	/* Små steg (flytta pixlarna, rita remsan) ger samma bild som att rita allt. */
+	pk_home_scroll_to(h, 0);
+	pk_home_scroll_to(h, 333); /* hopp längre än vyn när max räcker, annars en remsa */
+	uint32_t *ref = copy_view(&r);
+	pk_home_scroll_to(h, max);
+	pk_home_scroll_to(h, 0);
+	for (int y = 0; y < 333; y += 17)
+		pk_home_scroll_to(h, y);
+	pk_home_scroll_to(h, 333);
+	CHECK(same_view(&r, ref));
+	for (int y = 333 + 120; y > 333; y -= 7)
+		pk_home_scroll_to(h, y);
+	pk_home_scroll_to(h, 333);
+	CHECK(same_view(&r, ref));
+	free(ref);
+
+	/* Tiden: ett steg i rullningen och en hel omritning av vyn (plattan är långsammare). */
+	frame(&r);
+	uint64_t a = pk_now_us();
+	int steps = 0;
+	for (int y = 0; y <= max; y += 8, steps++)
+		pk_home_scroll_to(h, y);
+	uint64_t b = pk_now_us();
+	pk_home_set_bottom(h, r.m.h_px - 1);
+	pk_home_set_bottom(h, r.m.h_px);
+	uint64_t c = pk_now_us();
+	printf("hem: rullning %.0f µs per steg (8 px), hel vy %.0f µs\n", (double)(b - a) / steps,
+	       (double)(c - b) / 2);
+
+	/* Med tangentbordet igen: vyn slutar vid det och rutor där bakom går inte att trycka på. */
+	pk_surface_set_visible(&r.c, PK_SURF_KBD, true);
+	pk_home_set_bottom(h, r.ui.kbd.rect.y);
+	CHECK_EQ(h->view.y + h->view.h, r.ui.kbd.rect.y);
+	CHECK(pk_home_scroll_max(h) > max);
 	rig_close(&r);
 }
 
@@ -1034,10 +1296,20 @@ static void test_applist(void)
 			   "Ikon4|ikon4|icon\n"
 			   "Alla|alla|icon=alla|ljud|#010203|landscape\n"
 			   "Mus|mus| mus |landscape\n"
-			   "Mus2|mus2|Mus";
-	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 11);
+			   "Mus2|mus2|Mus\n"
+			   "Kat|kat| kat=spel |#123456|landscape\n"
+			   "Kat2|kat2|icon=x|kat= Verktyg för text |ljud\n"
+			   "Kat3|kat3|kat=\n"
+			   "Kat4|kat4|Kat=spel\n"
+			   "Kat5|kat5|kat=0123456789012345678901234567890123";
+	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 13);
 	fclose(err);
-	CHECK_EQ(l.n, 11);
+	CHECK_EQ(l.n, 13);
+	/* kat= i valfri ordning bland de andra fälten, trimmad; utan kat= tom (Övrigt). */
+	CHECK(!strcmp(l.a[11].cat, "spel") && l.a[11].landscape && l.a[11].color == 0x123456);
+	CHECK(!strcmp(l.a[12].cat, "Verktyg för text") && l.a[12].audio && !strcmp(l.a[12].icon, "x"));
+	for (int i = 0; i < 11; i++)
+		CHECK(!l.a[i].cat[0]);
 	CHECK(l.a[10].mouse && l.a[10].landscape && !l.a[10].audio && !strcmp(l.a[10].cmd, "mus"));
 	for (int i = 0; i < 10; i++)
 		CHECK(!l.a[i].mouse);
@@ -1059,11 +1331,14 @@ static void test_applist(void)
 	int lines = 0;
 	for (size_t i = 0; i < errlen; i++)
 		lines += errbuf[i] == '\n';
-	CHECK_EQ(lines, 11);
+	CHECK_EQ(lines, 14);
+	CHECK(strstr(errbuf, "test.conf:27: tom kategori"));
+	CHECK(strstr(errbuf, "test.conf:28: fälten"));
+	CHECK(strstr(errbuf, "test.conf:29: för lång kategori"));
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus eller icon=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus, icon=… eller kat=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
@@ -1075,9 +1350,9 @@ static void test_applist(void)
 
 	/* Användarens fil efter systemets: samma namn ersätts på sin plats, nya sist. */
 	CHECK_EQ(pk_applist_parse(&l, "Webb|firefox\nNy|ny|#ffffff\n", "user.conf", NULL), 2);
-	CHECK_EQ(l.n, 12);
+	CHECK_EQ(l.n, 14);
 	CHECK(!strcmp(l.a[1].name, "Webb") && !strcmp(l.a[1].cmd, "firefox") && !l.a[1].has_color);
-	CHECK(!strcmp(l.a[11].name, "Ny"));
+	CHECK(!strcmp(l.a[13].name, "Ny"));
 
 	/* För långa fält, och en full lista. */
 	char longline[400];
@@ -1146,6 +1421,79 @@ static void write_file(const char *path, const char *text)
 		fputs(text, f);
 		fclose(f);
 	}
+}
+
+static void test_recent(void)
+{
+	struct pk_recent r = { .n = 0 };
+	pk_recent_touch(&r, "A");
+	pk_recent_touch(&r, "B");
+	pk_recent_touch(&r, "C");
+	CHECK(r.dirty);
+	CHECK_EQ(r.n, 3);
+	CHECK_EQ(pk_recent_rank(&r, "C"), 0);
+	CHECK_EQ(pk_recent_rank(&r, "A"), 2);
+	CHECK_EQ(pk_recent_rank(&r, "D"), -1);
+	/* Visas en igen flyttas den först; de andra behåller sin ordning. */
+	pk_recent_touch(&r, "A");
+	CHECK(!strcmp(r.name[0], "A") && !strcmp(r.name[1], "C") && !strcmp(r.name[2], "B"));
+	CHECK_EQ(r.n, 3);
+	/* Full: den äldsta faller bort. */
+	struct pk_recent full = { .n = 0 };
+	for (int i = 0; i < PK_RECENT_MAX + 2; i++) {
+		char name[16];
+		snprintf(name, sizeof(name), "App%d", i);
+		pk_recent_touch(&full, name);
+	}
+	CHECK_EQ(full.n, PK_RECENT_MAX);
+	CHECK_EQ(pk_recent_rank(&full, "App1"), -1);
+	CHECK_EQ(pk_recent_rank(&full, "App2"), PK_RECENT_MAX - 1);
+	CHECK_EQ(pk_recent_rank(&full, "App17"), 0);
+
+	/* Sparad och läst igen: samma ordning; katalogen skapas; ingen .ny kvar. */
+	char dir[256], path[300], tmp[310];
+	snprintf(dir, sizeof(dir), "%s/pk-senast-XXXXXX", tmpdir());
+	if (!mkdtemp(dir)) {
+		CHECK(!"mkdtemp");
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/lib/senast", dir);
+	snprintf(tmp, sizeof(tmp), "%s.ny", path);
+	CHECK_EQ(pk_recent_save(&r, path, stderr), 0);
+	CHECK(!r.dirty);
+	CHECK(access(tmp, F_OK) != 0);
+	struct pk_recent back = { .n = 0 };
+	CHECK_EQ(pk_recent_load(&back, path, stderr), 0);
+	CHECK_EQ(back.n, 3);
+	CHECK(!strcmp(back.name[0], "A") && !strcmp(back.name[1], "C") && !strcmp(back.name[2], "B"));
+	CHECK(!back.dirty);
+	/* En fil skriven för hand: tomma rader, dubbletter och för långa rader hoppas över. */
+	char longname[PK_APP_NAME_MAX + 10], text[200];
+	memset(longname, 'x', sizeof(longname) - 1);
+	longname[sizeof(longname) - 1] = 0;
+	snprintf(text, sizeof(text), "Spel\n\n%s\nSpel\nMusik", longname);
+	write_file(path, text);
+	CHECK_EQ(pk_recent_load(&back, path, stderr), 0);
+	CHECK_EQ(back.n, 2);
+	CHECK(!strcmp(back.name[0], "Spel") && !strcmp(back.name[1], "Musik"));
+	/* Saknad fil: -1 utan rad; listan orörd. Går inte att skriva: -1 och en rad. */
+	char *errbuf = NULL;
+	size_t errlen = 0;
+	FILE *err = open_memstream(&errbuf, &errlen);
+	snprintf(tmp, sizeof(tmp), "%s/finns-inte", dir);
+	CHECK_EQ(pk_recent_load(&back, tmp, err), -1);
+	CHECK_EQ(back.n, 2);
+	snprintf(tmp, sizeof(tmp), "%s/finns/inte/senast", dir);
+	back.dirty = true;
+	CHECK_EQ(pk_recent_save(&back, tmp, err), -1);
+	CHECK(back.dirty);
+	fclose(err);
+	CHECK_EQ(count_lines(errbuf), 1);
+	free(errbuf);
+	unlink(path);
+	snprintf(tmp, sizeof(tmp), "%s/lib", dir);
+	rmdir(tmp);
+	rmdir(dir);
 }
 
 static void test_appwatch(void)
@@ -1299,9 +1647,11 @@ int main(void)
 {
 	test_applist();
 	test_appwatch();
+	test_recent();
 	test_icon_find();
 	test_icon_load();
 	test_home_icons();
+	test_dashboard();
 	test_zones();
 	test_font();
 	test_layout();

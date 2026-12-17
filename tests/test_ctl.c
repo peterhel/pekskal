@@ -409,7 +409,10 @@ static void test_shell(void)
 	CHECK_STR(cmd(fd, "key hå\\b\\bej", NULL), "ok 6 tecken");
 	CHECK(!strcmp(S.ui.home.text, "ej"));
 
-	/* tap på en tangent: samma väg som pekskärmen, egen slot, DOWN … UP efter ~50 ms. */
+	/* tap på en tangent: samma väg som pekskärmen, egen slot, DOWN … UP efter ~50 ms. Hemmet
+	 * visas utan tangentbord; här tas det fram för hand. */
+	CHECK(!S.comp.surf[PK_SURF_KBD].visible);
+	pk_surface_set_visible(&S.comp, PK_SURF_KBD, true);
 	int a = pk_kbd_find(&S.ui.kbd, "a");
 	struct pk_rect kz = S.ui.kbd.zones.z[a].px;
 	char line[600];
@@ -424,6 +427,7 @@ static void test_shell(void)
 	CHECK(S.ui.kbd.pressed[PK_TOUCH_SYNTH_SLOT] < 0); /* släppt */
 	fflush(logf);
 	CHECK(strstr(logtext, "touch x=") != NULL); /* tidsloggen fick trycket */
+	pk_surface_set_visible(&S.comp, PK_SURF_KBD, false);
 
 	/* En app (klient via socketpair, 'okänd') som visas mellan textraden och tangentbordet. */
 	int sv[2];
@@ -443,7 +447,18 @@ static void test_shell(void)
 	CHECK(S.app.cur >= 0);
 	CHECK(strstr(cmd(fd, "state", c), "visad=" PK_APP_UNKNOWN_NAME) != NULL);
 	const char *ap = cmd(fd, "apps", c);
-	CHECK_STR(ap, "ok 1\n" PK_APP_UNKNOWN_NAME "\tkör visas");
+	CHECK_STR(ap, "ok 1\n" PK_APP_UNKNOWN_NAME "\tkör visas kat=Övrigt"); /* okända kommer inte i senast-listan */
+	/* En app ur listan: senast-platsen och kategorin (rubriken, sist på raden). */
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, "Spel lek|true|kat=spel lek", "test", stderr), 1);
+	pk_app_update_apps(&S.app, &l);
+	pk_recent_touch(&S.app.recent, "Spel lek");
+	ap = cmd(fd, "apps", c);
+	CHECK(strstr(ap, "ok 2\n") == ap);
+	CHECK(strstr(ap, "\nSpel lek\tav senast=1 kat=Spel lek") != NULL);
+	CHECK(strstr(ap, "\n" PK_APP_UNKNOWN_NAME "\tkör visas kat=Övrigt") != NULL);
+	l.n = 0;
+	pk_app_update_apps(&S.app, &l);
 
 	/* tap i appen: klienten får DOWN och UP i appens koordinater, i den syntetiska sloten. */
 	st.ntouch = 0;

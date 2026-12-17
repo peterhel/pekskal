@@ -919,6 +919,7 @@ int main(int argc, char **argv)
 	load_apps(&apps_list, apps, app_cmd, app_user);
 	if (pk_app_set_apps(&s.app, &apps_list, app_user))
 		fprintf(stderr, "pekskal: app-rutorna startar inga appar\n");
+	pk_app_set_recent_path(&s.app, PK_RECENT_PATH);
 	lock_memory(&s);
 
 	pk_loop_init(&s.loop);
