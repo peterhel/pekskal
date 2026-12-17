@@ -12,6 +12,7 @@
 
 #include <wayland-server-core.h>
 
+#include "text-input-unstable-v3-server-protocol.h"
 #include "wl_keymap.h"
 
 #define UNKNOWN_COLOR 0xa0a0a0
@@ -523,6 +524,7 @@ static void launch(struct pk_app_entry *e, bool show)
 	}
 	e->client = c;
 	e->kbd_hidden = e->no_kbd;
+	e->text_input = false;
 	pk_wl_set_mouse(a->wl, c, e->mouse);
 	if (e->audio && a->audio_sock)
 		pk_app_release_audio(a->audio_sock);
@@ -640,7 +642,7 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 			return;
 		}
 		e->used = e->unknown = e->foreign = true;
-		e->kbd_hidden = false;
+		e->kbd_hidden = e->text_input = false;
 		snprintf(e->name, sizeof(e->name), "%s", PK_APP_UNKNOWN_NAME);
 		e->color = UNKNOWN_COLOR;
 		e->client = c;
@@ -812,6 +814,7 @@ void pk_app_finish(struct pk_app *a)
 	pk_wl_set_map_cb(a->wl, NULL, NULL);
 	pk_wl_set_client_cb(a->wl, NULL, NULL);
 	pk_wl_set_title_cb(a->wl, NULL, NULL);
+	pk_wl_set_text_cb(a->wl, NULL, NULL);
 	pk_wl_set_commit_cb(a->wl, NULL, NULL);
 }
 
@@ -854,6 +857,8 @@ static void on_commit(void *data, uint64_t t_us)
 		pk_timelog_commit(a->log, t_us);
 }
 
+static void on_text(void *data, struct wl_client *c, enum pk_wl_text ev, uint32_t purpose);
+
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log)
 {
 	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .pending = -1, .loading = -1, .launch_ms = PK_APP_LAUNCH_MS,
@@ -876,6 +881,7 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	pk_wl_set_map_cb(wl, on_map, a);
 	pk_wl_set_client_cb(wl, on_client, a);
 	pk_wl_set_title_cb(wl, on_title, a);
+	pk_wl_set_text_cb(wl, on_text, a);
 	pk_wl_set_commit_cb(wl, on_commit, a);
 	return 0;
 }
@@ -906,6 +912,48 @@ uint64_t pk_app_deadline(const struct pk_app *a)
 	return !b ? l : !l || b < l ? b : l;
 }
 
+/* Tangentbordet dolt eller visat för e: liggande bara över appytan medan den visas; stående
+ * hör läget till appen, och visas den får appytan ny storlek. */
+static void set_kbd(struct pk_app *a, struct pk_app_entry *e, bool hidden)
+{
+	struct pk_comp *c = a->ui->comp;
+	bool cur = a->cur == index_of(a, e);
+	if (e->landscape) {
+		if (cur)
+			pk_surface_set_visible(c, PK_SURF_KBD, !hidden);
+		return;
+	}
+	e->kbd_hidden = hidden;
+	if (cur) {
+		pk_surface_set_visible(c, PK_SURF_KBD, !hidden);
+		apply_view(a);
+	}
+}
+
+/* zwp_text_input_v3: ett nytt textfält döljer tangentbordet tills något fält får fokus; enable
+ * visar det (123 för sifferfält), disable döljer det. */
+static void on_text(void *data, struct wl_client *c, enum pk_wl_text ev, uint32_t purpose)
+{
+	struct pk_app *a = data;
+	struct pk_app_entry *e = by_client(a, c);
+	if (!e)
+		return;
+	if (ev == PK_WL_TEXT_NEW) {
+		if (!e->text_input)
+			set_kbd(a, e, true);
+		e->text_input = true;
+		return;
+	}
+	if (ev == PK_WL_TEXT_ON) {
+		bool num = purpose == ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DIGITS ||
+			   purpose == ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NUMBER ||
+			   purpose == ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PHONE ||
+			   purpose == ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PIN;
+		pk_kbd_set_layer(&a->ui->kbd, num);
+	}
+	set_kbd(a, e, ev == PK_WL_TEXT_OFF);
+}
+
 /* Tgb i raden: i en liggande app tangentbordet på eller av, över appytans nederkant (appytan står
  * kvar; pk_app_show gömmer det igen). I en stående app döljs eller visas det under appen, och appytan
  * får ny storlek och configure; läget hör till appen och står kvar när den visas igen. */
@@ -914,14 +962,7 @@ static void toggle_kbd(struct pk_app *a)
 	if (a->cur < 0)
 		return;
 	struct pk_app_entry *e = &a->e[a->cur];
-	struct pk_comp *c = a->ui->comp;
-	if (e->landscape) {
-		pk_surface_set_visible(c, PK_SURF_KBD, !c->surf[PK_SURF_KBD].visible);
-		return;
-	}
-	e->kbd_hidden = !e->kbd_hidden;
-	pk_surface_set_visible(c, PK_SURF_KBD, !e->kbd_hidden);
-	apply_view(a);
+	set_kbd(a, e, e->landscape ? a->ui->comp->surf[PK_SURF_KBD].visible : !e->kbd_hidden);
 }
 
 /* Raden över appen: Hem och × som textraden, Esc och Meny som tangenter till appen, Tgb

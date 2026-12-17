@@ -138,7 +138,15 @@ igen; det göms också vid Hem och appbyte. I en stående app döljer `Tgb` tang
 webbläsaren) och appen får hela höjden ned till skärmens nederkant (ny storlek och configure);
 `Tgb` igen visar det och ger samma yta som förut. Läget hör till appen och står kvar när man byter
 app och går tillbaka. En start börjar med tangentbordet synligt, eller dolt med `|utantgb` i
-listan (Campeur, kartan). Ett andra tryck på
+listan (Campeur, kartan).
+
+Appar som talar `zwp_text_input_v3` (GTK4 och WebKitGTK, alltså pkwebb, Qt, foot) styr
+tangentbordet själva: när appen skapar sitt textfält döljs tangentbordet, när ett textfält får
+fokus (enable) visas det och när det tappar fokus (disable) döljs det igen, stående som med `Tgb`
+(appytan byter storlek) och liggande över appens nederkant. `Tgb` gäller tills nästa enable eller
+disable, och `|utantgb` spelar bara roll för appar utan textfält. Ett fält för siffror, tal,
+telefonnummer eller pin öppnar tangentbordet i 123-läget, andra i bokstäver. Tangenttrycken går
+som förut via `wl_keyboard`; skalet skickar ingen text över protokollet. Ett andra tryck på
 Windows-knappen medan raden syns går Hem. På hemmet gör den inget. Själva tangenten går aldrig till appen. Skalet tar den från pekskärmens ström (Goodix
 annonserar KEY_LEFTMETA som hemknapp) och från den första andra enheten med KEY_LEFTMETA som inte
 är pekskärmen, volymknapparna eller strömknappen (på plattan `gpio-keys`); den enheten tas med
