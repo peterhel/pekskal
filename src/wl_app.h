@@ -60,6 +60,7 @@ struct pk_app_entry {
 	bool landscape;           /* '|landscape' i applistan */
 	bool audio;               /* '|ljud' i applistan */
 	bool mouse;               /* '|mus' i applistan */
+	bool background;          /* '|bakgrund' i applistan: fryses inte när skärmen släcks */
 	struct wl_client *client; /* ansluten klient, NULL = ingen */
 	pid_t pid;                /* startad process som lever, 0 = ingen */
 	bool launching;           /* startad men har inte visat något än */

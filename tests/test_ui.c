@@ -1034,10 +1034,14 @@ static void test_applist(void)
 			   "Ikon4|ikon4|icon\n"
 			   "Alla|alla|icon=alla|ljud|#010203|landscape\n"
 			   "Mus|mus| mus |landscape\n"
-			   "Mus2|mus2|Mus";
-	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 11);
+			   "Mus2|mus2|Mus\n"
+			   "Telefon|linphone| bakgrund |mus";
+	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 12);
 	fclose(err);
-	CHECK_EQ(l.n, 11);
+	CHECK_EQ(l.n, 12);
+	CHECK(l.a[11].background && l.a[11].mouse && !strcmp(l.a[11].cmd, "linphone"));
+	for (int i = 0; i < 11; i++)
+		CHECK(!l.a[i].background);
 	CHECK(l.a[10].mouse && l.a[10].landscape && !l.a[10].audio && !strcmp(l.a[10].cmd, "mus"));
 	for (int i = 0; i < 10; i++)
 		CHECK(!l.a[i].mouse);
@@ -1063,7 +1067,7 @@ static void test_applist(void)
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus eller icon=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, ljud, mus, bakgrund eller icon=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
@@ -1075,9 +1079,9 @@ static void test_applist(void)
 
 	/* Användarens fil efter systemets: samma namn ersätts på sin plats, nya sist. */
 	CHECK_EQ(pk_applist_parse(&l, "Webb|firefox\nNy|ny|#ffffff\n", "user.conf", NULL), 2);
-	CHECK_EQ(l.n, 12);
+	CHECK_EQ(l.n, 13);
 	CHECK(!strcmp(l.a[1].name, "Webb") && !strcmp(l.a[1].cmd, "firefox") && !l.a[1].has_color);
-	CHECK(!strcmp(l.a[11].name, "Ny"));
+	CHECK(!strcmp(l.a[12].name, "Ny"));
 
 	/* För långa fält, och en full lista. */
 	char longline[400];
