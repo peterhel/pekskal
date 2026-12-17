@@ -255,9 +255,21 @@ minuter (inget nät i närheten?), sedan om från början. Efter varje väckning
 suspend ska gatewayen svara inom 10 s, annars första steget direkt. Stegen körs i ett barn och
 loggas, liksom tappet (med om skärmen var av, då governorn är `powersave`) och hur länge nätet var
 borta. `--wifi IFACE` byter gränssnitt, `--wifi ""` stänger av vakten; finns gränssnittet inte
-vid start blir det ingen vakt. `pkctl wifi-state` visar `ok wifi=på svar=för 12 s sedan steg=-
-tapp=0 steg=0` (steg `anslut`, `radio`, `modul` eller
-`vila` medan det pågår).
+vid start blir det ingen vakt (men symbolen och menyn nedan finns). `pkctl wifi-state` visar
+`ok wifi=på svar=för 12 s sedan steg=- tapp=0 steg=0 läge=ok adress=… signal=-54 dBm fel=-` (steg
+`anslut`, `radio`, `modul` eller `vila` medan det pågår; `wifi=av` när ekot inte går; `fel=för N s
+sedan: …` med senaste felet).
+
+På hemmets textrad står en wifisymbol till vänster om batteriet: svart när gatewayen svarar (bågarna
+efter signalen i `/proc/net/wireless`, grå för det som saknas), gul när ekot inte kommer tillbaka,
+blå med stegets nummer (1 anslut, 2 radio, 3 modul) medan vakten återansluter, och röd och
+överstruken när `wlan0` saknas eller är nere (radion av). Tryck på den öppnar wifimenyn i
+strömmenyns stil: läget, adressen (eller `ingen adress`), signalen, senaste felet och hur länge
+sedan, och knapparna Anslut igen (`nmcli device connect`), Starta om wifi (radion av och på) och
+Starta om drivrutinen (modulen ur och i), samt Stäng. Knapparna kör vaktens egna kommandon i ett
+barn, ett i taget, och loggas (`wifi: för hand: steg N: …`); medan ett steg kör är de gråa och
+menyn visar vad som pågår. Svarar gatewayen inte efter steget går vakten vidare därifrån som vanligt.
+Symbolen syns inte medan en app visas, och inte alls med `--wifi ""`.
 
 Wifi-kretsens strömsparläge ska vara av: `wifi.powersave = 2` under `[connection]` i en fil i
 `/etc/NetworkManager/conf.d/`.
