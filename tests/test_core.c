@@ -1225,7 +1225,8 @@ static void test_orient_parse(void)
 static bool at(struct pk_orient *o, double deg, double tilt, uint64_t ms)
 {
 	double r = deg * M_PI / 180, t = tilt * M_PI / 180;
-	return pk_orient_decide(o, 9.8 * sin(t) * sin(r), 9.8 * sin(t) * cos(r), 9.8 * cos(t), ms * 1000);
+	/* Plattans konvention: upprätt stående ger y < 0. */
+	return pk_orient_decide(o, 9.8 * sin(t) * sin(r), -9.8 * sin(t) * cos(r), 9.8 * cos(t), ms * 1000);
 }
 
 static void test_orient_decide(void)

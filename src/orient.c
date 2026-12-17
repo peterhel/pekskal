@@ -264,7 +264,8 @@ bool pk_orient_decide(struct pk_orient *o, double x, double y, double z, uint64_
 		o->cand = -1; /* nästan plant: vinkeln i planet säger inget */
 		return false;
 	}
-	double a = atan2(x, y) * 180 / M_PI;
+	/* Upprätt stående ger y < 0 på Laminan (SMO8500, identitetsmatris): -y pekar uppåt. */
+	double a = atan2(x, -y) * 180 / M_PI;
 	int k = (((int)lround(a / 90)) % 4 + 4) % 4;
 	/* Avståndet från det nuvarande lägets mitt, 0..180. */
 	double d = fmod(fabs(a - o->cur * 90.0), 360);
