@@ -93,6 +93,12 @@ void pk_surface_from_screen(const struct pk_surface *s, int x, int y, int *sx, i
 	*sy = s->rot ? s->rect.w - 1 - x : y;
 }
 
+void pk_surface_to_screen(const struct pk_surface *s, int sx, int sy, int *x, int *y)
+{
+	*x = s->rect.x + (s->rot ? s->rect.w - 1 - sy : sx);
+	*y = s->rect.y + (s->rot ? sx : sy);
+}
+
 struct pk_fb *pk_surface_fb(struct pk_comp *c, enum pk_surface_id id)
 {
 	return &c->surf[id].fb;

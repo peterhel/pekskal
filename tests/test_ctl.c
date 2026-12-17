@@ -77,7 +77,9 @@ static void test_parse(void)
 	struct pk_ctl_cmd c;
 	const char *err = NULL;
 	CHECK_EQ(pk_ctl_parse("tap 10 20\n", &c, &err), 0);
-	CHECK(c.op == PK_CTL_TAP && c.n[0] == 10 && c.n[1] == 20);
+	CHECK(c.op == PK_CTL_TAP && c.n[0] == 10 && c.n[1] == 20 && !c.app);
+	CHECK_EQ(pk_ctl_parse("tap -app 10 20", &c, &err), 0);
+	CHECK(c.op == PK_CTL_TAP && c.n[0] == 10 && c.n[1] == 20 && c.app);
 	CHECK_EQ(pk_ctl_parse("drag 1 2 3 4 500", &c, &err), 0);
 	CHECK(c.op == PK_CTL_DRAG && c.n[0] == 1 && c.n[3] == 4 && c.n[4] == 500);
 	CHECK_EQ(pk_ctl_parse("vol 40", &c, &err), 0);
@@ -410,6 +412,7 @@ static void test_shell(void)
 	/* Fel syns som 'fel …' och anslutningen lever vidare. */
 	CHECK_STR(cmd(fd, "hopp", NULL), "fel okänt kommando");
 	CHECK_STR(cmd(fd, "tap 900 10", NULL), "fel utanför skärmen");
+	CHECK_STR(cmd(fd, "tap -app 10 10", NULL), "fel ingen app visas");
 	CHECK_STR(cmd(fd, "vol 30", NULL), "fel ingen mixer");
 	char huge[PK_CTL_LINE_MAX + 50];
 	memset(huge, 'x', sizeof(huge) - 1);
@@ -497,6 +500,13 @@ static void test_shell(void)
 	pump(c);
 	fflush(logf);
 	CHECK(loglen > log0 && strstr(logtext + log0, "touch x=100") && strstr(logtext + log0, "(klient: commit="));
+	/* tap -app: punkten i appens koordinater (stående: bara förskjuten med appytan). */
+	st.ntouch = 0;
+	CHECK_STR(cmd(fd, "tap -app 120 250", c), "ok");
+	pump(c);
+	CHECK(st.ntouch > 0 && st.touch[0].type == TC_DOWN && st.touch[0].x == 120 && st.touch[0].y == 250);
+	snprintf(line, sizeof(line), "tap -app %d 10", area.w);
+	CHECK_STR(cmd(fd, line, c), "fel utanför appen");
 
 	/* drag: DOWN, MOTION i steg om ~16 ms längs linjen, UP i målet efter MS. */
 	st.ntouch = 0;

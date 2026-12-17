@@ -184,6 +184,12 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 		}
 		c->n[0] = !strcmp(rest, "long");
 		return 0;
+	case PK_CTL_TAP:
+		if (!strncmp(rest, "-app ", 5)) {
+			c->app = true;
+			rest += 5;
+		}
+		break;
 	case PK_CTL_SHOT: {
 		char *tok = strtok(rest, " ");
 		if (tok && !strcmp(tok, "-ppm")) {
@@ -218,7 +224,7 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 	}
 	return 0;
 bad:
-	*err = c->op == PK_CTL_TAP ? "tap X Y" : c->op == PK_CTL_DRAG ? "drag X1 Y1 X2 Y2 MS" :
+	*err = c->op == PK_CTL_TAP ? "tap [-app] X Y" : c->op == PK_CTL_DRAG ? "drag X1 Y1 X2 Y2 MS" :
 	       c->op == PK_CTL_VOL ? "vol N" : "inga argument";
 	return -1;
 }
@@ -503,6 +509,26 @@ static void gesture(struct pk_ctl *c, int fd, int x1, int y1, int x2, int y2, in
 	send_touch(c, PK_TOUCH_DOWN, x1, y1);
 	c->g.t0 = pk_now_us();
 	arm(c, c->g.t0 + (drag && ms > PK_CTL_STEP_MS ? PK_CTL_STEP_MS : ms) * 1000ULL);
+}
+
+/* tap -app: appens punkt vriden till skärmen (liggande: tap -app X Y = tap 799-Y X). */
+static void tap(struct pk_ctl *c, int fd, const struct pk_ctl_cmd *cmd)
+{
+	int x = cmd->n[0], y = cmd->n[1];
+	if (cmd->app) {
+		const struct pk_surface *s = &c->app->ui->comp->surf[PK_SURF_APP];
+		int w = s->rot ? s->rect.h : s->rect.w, h = s->rot ? s->rect.w : s->rect.h;
+		if (c->app->cur < 0 || !s->visible) {
+			reply(fd, "fel ingen app visas");
+			return;
+		}
+		if (x < 0 || y < 0 || x >= w || y >= h) {
+			reply(fd, "fel utanför appen (%dx%d)", w, h);
+			return;
+		}
+		pk_surface_to_screen(s, cmd->n[0], cmd->n[1], &x, &y);
+	}
+	gesture(c, fd, x, y, x, y, PK_CTL_TAP_MS, false);
 }
 
 /* --- skärmdump --- */
@@ -798,7 +824,7 @@ static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 		fprintf(c->log, "pekskal: ctl: %s\n", line);
 	switch (cmd.op) {
 	case PK_CTL_SHOT: shot(c, fd, &cmd); break;
-	case PK_CTL_TAP: gesture(c, fd, cmd.n[0], cmd.n[1], cmd.n[0], cmd.n[1], PK_CTL_TAP_MS, false); break;
+	case PK_CTL_TAP: tap(c, fd, &cmd); break;
 	case PK_CTL_DRAG: gesture(c, fd, cmd.n[0], cmd.n[1], cmd.n[2], cmd.n[3], cmd.n[4], true); break;
 	case PK_CTL_KEY: key(c, fd, cmd.arg); break;
 	case PK_CTL_VOL:
