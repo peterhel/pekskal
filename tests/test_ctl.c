@@ -24,6 +24,7 @@
 #include "display.h"
 #include "loop.h"
 #include "power.h"
+#include "sleep.h"
 #include "surface.h"
 #include "timelog.h"
 #include "ui_shell.h"
@@ -105,6 +106,8 @@ static void test_parse(void)
 	CHECK(c.op == PK_CTL_META);
 	CHECK_EQ(pk_ctl_parse("restart-audio\n", &c, &err), 0);
 	CHECK(c.op == PK_CTL_RESTART_AUDIO);
+	CHECK_EQ(pk_ctl_parse("sleep-state", &c, &err), 0);
+	CHECK(c.op == PK_CTL_SLEEP_STATE);
 	/* Specialtangenter: kvar som PK_CTL_SPECIAL NAMN }. */
 	CHECK_EQ(pk_ctl_parse("key a\\{esc}\\{ctrl+f5}\\{ctrl+shift+c}{}", &c, &err), 0);
 	CHECK(!strcmp(c.arg, "a\x01" "esc}\x01" "ctrl+f5}\x01" "ctrl+shift+c}{}"));
@@ -125,7 +128,7 @@ static void test_parse(void)
 		"drag 1 2 3 4 10001", "vol", "vol tio", "key", "key \\q", "show", "shot rel.png",
 		"shot /a /b", "shot -ppm rel.ppm", "back nu", "state x", "tap 1 99999999999",
 		"power", "power kort", "power short long", "screen on", "restart-shell nu",
-		"restart-audio nu",
+		"restart-audio nu", "sleep-state nu",
 		"key-meta nu", "key \\{", "key \\{esc", "key \\{}", "key \\{f13}", "key \\{f0}", "key \\{f05}",
 		"key \\{ctrl+}", "key \\{ctrl+ab}", "key \\{Esc}", "key \\{☺}", "key \x01",
 	};
@@ -648,8 +651,10 @@ static void test_power(void)
 	if (fd < 0)
 		return;
 	CHECK_STR(cmd(fd, "screen", NULL), "ok on");
+	CHECK_STR(cmd(fd, "sleep-state", NULL), "ok skärm=på frysta=- governor=orörd suspend=- suspends=0 pek=-");
 	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm av");
 	CHECK_STR(cmd(fd, "screen", NULL), "ok off");
+	CHECK_STR(cmd(fd, "sleep-state", NULL), "ok skärm=av frysta=- governor=orörd suspend=- suspends=0 pek=-");
 	CHECK(!pk_display_on(S.disp));
 	int nev = S.nev;
 	CHECK_STR(cmd(fd, "tap 400 1200", NULL), "ok"); /* kastas */
@@ -657,6 +662,20 @@ static void test_power(void)
 	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm på");
 	CHECK_STR(cmd(fd, "screen", NULL), "ok on");
 	CHECK(pk_display_on(S.disp));
+
+	/* Med sömnen: de frysta apparna och suspend. */
+	struct pk_sleep sl;
+	pk_sleep_init(&sl, NULL, NULL, NULL);
+	sl.suspend_ms = 0;
+	S.power.sleep = &sl;
+	struct pk_app_entry *e = &S.app.e[0];
+	e->used = e->frozen = true;
+	snprintf(e->name, sizeof(e->name), "Spel");
+	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm av");
+	CHECK_STR(cmd(fd, "sleep-state", NULL), "ok skärm=av frysta=Spel governor=orörd suspend=aldrig suspends=0 pek=-");
+	CHECK_STR(cmd(fd, "power short", NULL), "ok skärm på");
+	e->used = e->frozen = false;
+	S.power.sleep = NULL;
 
 	CHECK_STR(cmd(fd, "power long", NULL), "ok meny");
 	CHECK_STR(cmd(fd, "power short", NULL), "ok meny stängd");

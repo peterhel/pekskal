@@ -212,7 +212,7 @@ uint64_t pk_sleep_deadline(const struct pk_sleep *s)
 bool pk_sleep_tick(struct pk_sleep *s, uint64_t now_us)
 {
 	uint64_t d = pk_sleep_deadline(s);
-	if (!d || now_us < d)
+	if (!d || now_us < d || !s->ops)
 		return false;
 	if (s->ops->playing && s->ops->playing(s->data)) {
 		s->quiet_since = 0; /* ljudvakten säger till när det slutar */
