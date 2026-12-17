@@ -12,6 +12,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <poll.h>
+#include <arpa/inet.h>
 #include <unistd.h>
 
 #include <linux/input.h>
@@ -25,6 +27,7 @@
 #include "surface.h"
 #include "ui_shell.h"
 #include "wake.h"
+#include "wifi.h"
 #include "wl_app.h"
 #include "wl_server.h"
 
@@ -1367,6 +1370,200 @@ static void test_ssh_sessions(void)
 	CHECK_EQ(system(path), 0);
 }
 
+/* ---- Wifi-vakten: falska eko och steg ---- */
+
+static struct {
+	int probes, probe_ret, runs;
+	pid_t pid;
+	char cmd[4][PK_WIFI_CMD_MAX];
+} W;
+
+static int w_probe(void *data)
+{
+	(void)data;
+	W.probes++;
+	return W.probe_ret;
+}
+
+static pid_t w_run(void *data, const char *cmd)
+{
+	(void)data;
+	snprintf(W.cmd[W.runs % 4], sizeof(W.cmd[0]), "%s", cmd);
+	W.runs++;
+	return W.pid;
+}
+
+static const struct pk_wifi_ops w_ops = { w_probe, w_run };
+
+/* Kör pk_wifi_tick vid varje deadline till och med end; tiden för sista. */
+static uint64_t w_run_until(struct pk_wifi *w, uint64_t end)
+{
+	uint64_t t = 0;
+	for (int i = 0; i < 10000 && pk_wifi_deadline(w) <= end; i++) {
+		t = pk_wifi_deadline(w);
+		pk_wifi_tick(w, t);
+	}
+	return t;
+}
+
+static void test_wifi(void)
+{
+	char *text = NULL;
+	size_t len = 0;
+	FILE *log = open_memstream(&text, &len);
+	struct pk_wifi w;
+	uint64_t t = 1000000 * MS, s = 1000 * MS;
+	memset(&W, 0, sizeof(W));
+	W.pid = 4242;
+	pk_wifi_init(&w, &w_ops, NULL, log, t);
+	CHECK_EQ(pk_wifi_deadline(&w), t); /* första ekot direkt */
+
+	/* Start utan svar: inget steg förrän PK_WIFI_START_MS. */
+	w_run_until(&w, t + PK_WIFI_START_MS * MS - 1);
+	CHECK_EQ(W.runs, 0);
+	CHECK(W.probes > 1);
+	pk_wifi_tick(&w, t + PK_WIFI_START_MS * MS);
+	CHECK_EQ(W.runs, 1);
+	CHECK(!strcmp(W.cmd[0], PK_WIFI_RADIO));
+	CHECK_EQ(w.losses, 1);
+	pk_wifi_answer(&w, t + 130 * s);
+	CHECK_EQ(w.step, PK_WIFI_OK);
+	CHECK(pk_wifi_child(&w, 4242, 0));
+	CHECK(!pk_wifi_child(&w, 4242, 0)); /* bara en gång */
+	CHECK(!pk_wifi_child(&w, 1, 0));
+
+	/* Allt svarar: ett eko var 30:e s, inga steg. */
+	t += 130 * s;
+	CHECK_EQ(pk_wifi_deadline(&w), t + PK_WIFI_POLL_MS * MS);
+	for (int i = 0; i < 10; i++) {
+		t = pk_wifi_deadline(&w);
+		int p = W.probes;
+		pk_wifi_tick(&w, t);
+		CHECK_EQ(W.probes, p + 1);
+		pk_wifi_answer(&w, t + 20 * MS);
+	}
+	CHECK_EQ(W.runs, 1);
+	char buf[128];
+	pk_wifi_describe(&w, t + 5 * s, buf, sizeof(buf));
+	CHECK(!strcmp(buf, "svar=för 4 s sedan steg=- tapp=1 steg=1"));
+
+	/* Tapp: 60 s efter sista svaret steg 1 (två obesvarade eko), sedan eko var 2:a s och steg 2. */
+	uint64_t ok = t + 20 * MS;
+	t = pk_wifi_deadline(&w);
+	pk_wifi_tick(&w, t); /* obesvarat */
+	CHECK_EQ(pk_wifi_deadline(&w), t + PK_WIFI_POLL_MS * MS);
+	w.off = true;
+	w_run_until(&w, ok + PK_WIFI_DEAD_MS * MS - 1);
+	CHECK_EQ(W.runs, 1);
+	t = w_run_until(&w, ok + PK_WIFI_DEAD_MS * MS);
+	CHECK_EQ(t, ok + PK_WIFI_DEAD_MS * MS);
+	CHECK_EQ(W.runs, 2);
+	CHECK_EQ(w.step, PK_WIFI_STEP_RADIO);
+	CHECK_EQ(w.losses, 2);
+	CHECK_EQ(pk_wifi_deadline(&w), t + PK_WIFI_FAST_MS * MS);
+	/* Medan barnet kör tas inget nytt steg, ekona fortsätter. */
+	w_run_until(&w, t + PK_WIFI_STEP_MS * MS + 10 * s);
+	CHECK_EQ(W.runs, 2);
+	CHECK(pk_wifi_child(&w, 4242, 1 << 8));
+	t = w_run_until(&w, pk_wifi_deadline(&w)); /* steget var försenat: direkt */
+	CHECK_EQ(W.runs, 3);
+	CHECK(!strcmp(W.cmd[2], PK_WIFI_MODULE));
+	CHECK(pk_wifi_child(&w, 4242, 0));
+	/* Modulen hjälpte inte: vila, ekon var 30:e s, sedan steg 1 igen. */
+	w_run_until(&w, t + PK_WIFI_STEP_MS * MS);
+	CHECK_EQ(w.step, PK_WIFI_REST);
+	CHECK_EQ(W.runs, 3);
+	t += PK_WIFI_STEP_MS * MS;
+	int p = W.probes;
+	w_run_until(&w, t + PK_WIFI_RETRY_MS * MS - 1);
+	CHECK(W.probes - p <= (int)(PK_WIFI_RETRY_MS / PK_WIFI_POLL_MS) + 1);
+	CHECK_EQ(W.runs, 3);
+	w_run_until(&w, t + PK_WIFI_RETRY_MS * MS);
+	CHECK_EQ(W.runs, 4);
+	CHECK(!strcmp(W.cmd[3], PK_WIFI_RADIO));
+	CHECK_EQ(w.losses, 2);
+	pk_wifi_child(&w, 4242, 0);
+	t += PK_WIFI_RETRY_MS * MS + 5 * s;
+	pk_wifi_answer(&w, t);
+	CHECK_EQ(w.step, PK_WIFI_OK);
+
+	/* Väckt ur suspend: svar inom 10 s, ekon var 2:a s; annars steg 1 vid 10 s. */
+	t += 100 * s;
+	pk_wifi_resumed(&w, t);
+	CHECK_EQ(pk_wifi_deadline(&w), t);
+	pk_wifi_tick(&w, t);
+	CHECK_EQ(pk_wifi_deadline(&w), t + PK_WIFI_FAST_MS * MS);
+	pk_wifi_answer(&w, t + 3 * s);
+	w_run_until(&w, t + 50 * s); /* inget steg vid 10 s */
+	CHECK_EQ(W.runs, 4);
+	t += 300 * s;
+	pk_wifi_answer(&w, t);
+	pk_wifi_resumed(&w, t);
+	w_run_until(&w, t + PK_WIFI_RESUME_MS * MS - 1);
+	CHECK_EQ(W.runs, 4);
+	w_run_until(&w, t + PK_WIFI_RESUME_MS * MS);
+	CHECK_EQ(W.runs, 5);
+	CHECK_EQ(w.losses, 3);
+
+	/* Inget barn (run gick inte), ingen rutt: loggas och vakten går vidare. */
+	W.pid = -1;
+	W.probe_ret = -1;
+	pk_wifi_child(&w, 4242, 0);
+	pk_wifi_answer(&w, t);
+	w_run_until(&w, t + 200 * s);
+	CHECK_EQ(w.child, 0);
+	CHECK(W.runs > 5);
+
+	fclose(log);
+	CHECK(strstr(text, "skärmen av): steg 1: " PK_WIFI_RADIO) != NULL);
+	CHECK(strstr(text, "steg 2: " PK_WIFI_MODULE) != NULL);
+	CHECK(strstr(text, "steg radio klart (status 1)") != NULL);
+	CHECK(strstr(text, "nytt försök om 600 s") != NULL);
+	CHECK(strstr(text, "svarar igen efter") != NULL);
+	CHECK(strstr(text, "vaknade, gatewayen ska svara inom 10 s") != NULL);
+	CHECK(strstr(text, "steg 1 gick inte att starta") != NULL);
+	CHECK(strstr(text, "ingen rutt?") != NULL);
+	free(text);
+}
+
+/* Gatewayen ur en falsk /proc/net/route, och ett riktigt eko till 127.0.0.1 om det går. */
+static void test_wifi_ping(void)
+{
+	char root[] = "route_XXXXXX", path[256];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(path, sizeof(path), "%s/route", root);
+	put(path, "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+		  "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+		  "wlan0\t0004A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n"
+		  "wlan0\t00000000\t0104A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n");
+	struct in_addr gw;
+	CHECK_EQ(pk_wifi_gateway(path, "wlan0", &gw), 0);
+	CHECK(!strcmp(inet_ntoa(gw), "192.168.4.1"));
+	CHECK_EQ(pk_wifi_gateway(path, "eth0", &gw), 0);
+	CHECK(!strcmp(inet_ntoa(gw), "192.168.1.1"));
+	CHECK_EQ(pk_wifi_gateway(path, "usb0", &gw), -1);
+	CHECK_EQ(pk_wifi_gateway("finns-inte", "wlan0", &gw), -1);
+	snprintf(path, sizeof(path), "rm -rf %s", root);
+	CHECK_EQ(system(path), 0);
+
+	int fd = pk_wifi_ping_open(NULL);
+	if (fd < 0) {
+		printf("(ingen ICMP-socket på värden: %s; ekot mot 127.0.0.1 testas inte)\n", strerror(errno));
+		return;
+	}
+	gw.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK_EQ(pk_wifi_ping_read(fd), 0);
+	CHECK_EQ(pk_wifi_ping_send(fd, gw, 1), 0);
+	int n = 0;
+	for (int i = 0; i < 20 && !n; i++) {
+		struct pollfd p = { fd, POLLIN, 0 };
+		poll(&p, 1, 50);
+		n = pk_wifi_ping_read(fd);
+	}
+	CHECK_EQ(n, 1);
+	close(fd);
+}
+
 int main(void)
 {
 	signal(SIGPIPE, SIG_IGN);
@@ -1386,6 +1583,8 @@ int main(void)
 	test_menu_lab();
 	test_power_sleep();
 	test_ssh_sessions();
+	test_wifi();
+	test_wifi_ping();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;
