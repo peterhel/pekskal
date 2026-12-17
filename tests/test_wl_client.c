@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -11,6 +12,7 @@
 #include <wayland-client.h>
 
 #include "linux-dmabuf-v1-client-protocol.h"
+#include "xdg-activation-v1-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -36,6 +38,7 @@ struct tc {
 	struct wl_subcompositor *subcomp;
 	struct wl_data_device_manager *ddm;
 	struct zxdg_decoration_manager_v1 *decoman;
+	struct xdg_activation_v1 *activation;
 	struct wl_surface *sub_surf, *sub2_surf;
 	struct wl_subsurface *sub, *sub2;
 	struct wl_surface *psurf;
@@ -392,6 +395,9 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 	} else if (!strcmp(iface, wl_data_device_manager_interface.name)) {
 		c->ddm = wl_registry_bind(r, name, &wl_data_device_manager_interface, 3);
 		c->st->data_device_manager = version >= 3;
+	} else if (!strcmp(iface, xdg_activation_v1_interface.name)) {
+		c->activation = wl_registry_bind(r, name, &xdg_activation_v1_interface, 1);
+		c->st->activation = true;
 	} else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name)) {
 		c->decoman = wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
 		c->st->decoration_manager = true;
@@ -610,6 +616,34 @@ void tc_decorate_mode(struct tc *c, bool set_mode)
 void tc_decorate(struct tc *c)
 {
 	tc_decorate_mode(c, true);
+}
+
+static void token_done(void *d, struct xdg_activation_token_v1 *t, const char *token)
+{
+	struct tc *c = d;
+	snprintf(c->st->token, sizeof(c->st->token), "%s", token);
+	c->st->tokens++;
+	xdg_activation_token_v1_destroy(t);
+}
+
+static const struct xdg_activation_token_v1_listener token_listener = { .done = token_done };
+
+void tc_get_token(struct tc *c, bool twice)
+{
+	struct xdg_activation_token_v1 *t = xdg_activation_v1_get_activation_token(c->activation);
+	xdg_activation_token_v1_add_listener(t, &token_listener, c);
+	xdg_activation_token_v1_set_serial(t, 1, c->seat);
+	xdg_activation_token_v1_set_app_id(t, "test");
+	if (c->win[c->cur].surf)
+		xdg_activation_token_v1_set_surface(t, c->win[c->cur].surf);
+	xdg_activation_token_v1_commit(t);
+	if (twice)
+		xdg_activation_token_v1_commit(t);
+}
+
+void tc_activate(struct tc *c, const char *token)
+{
+	xdg_activation_v1_activate(c->activation, token, c->win[c->cur].surf);
 }
 
 void tc_use_clipboard(struct tc *c)

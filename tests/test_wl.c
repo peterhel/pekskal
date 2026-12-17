@@ -37,6 +37,7 @@
 #include "wl_app.h"
 #include "wl_dmabuf.h"
 #include "linux-dmabuf-v1-server-protocol.h"
+#include "xdg-activation-v1-server-protocol.h"
 #include "wl_server.h"
 
 static int failed, checks;
@@ -671,6 +672,116 @@ static void test_multi(void)
 	CHECK_EQ(APP_PX(), 0xffff00);
 	CHECK_EQ(tc_error(a), 0);
 	close_window(a);
+}
+
+/* xdg_activation_v1 på servern: senaste aktiveringen som skalet fick, och vad det svarar. */
+static struct {
+	int n;
+	struct wl_client *c;
+	bool trusted, grant;
+} ACT;
+
+static bool srv_activate(void *data, struct wl_client *c, bool trusted)
+{
+	(void)data;
+	ACT.n++;
+	ACT.c = c;
+	ACT.trusted = trusted;
+	return ACT.grant;
+}
+
+/*
+ * Token och activate: betrodd bara med en token som den visade klienten fått medan skärmen var
+ * på, en gång; en dold klients egen token, en okänd, en använd och en från skärm av är inte
+ * betrodda. Skalet bestämmer; säger det ja blir ytan klientens aktiva toplevel. Två commit på
+ * samma token är ett protokollfel.
+ */
+static void test_activation(void)
+{
+	memset(&ACT, 0, sizeof(ACT));
+	pk_wl_set_activate_cb(S.wl, srv_activate, NULL);
+	struct tc_state sa, sb;
+	struct tc *a = open_window(&sa, 0, 0xffff0000);
+	struct wl_client *wa = last_client;
+	struct tc *b = open_window(&sb, 0, 0xff00ff00);
+	struct wl_client *wb = last_client;
+	CHECK(a && b);
+	if (!a || !b)
+		return;
+	CHECK(sa.activation && sb.activation);
+	pk_wl_show(S.wl, wa);
+	pump(a, b);
+	CHECK_EQ(APP_PX(), 0xff0000);
+
+	/* B är dold: dess egen token går att få men är inte betrodd. */
+	tc_get_token(b, false);
+	pump(a, b);
+	CHECK_EQ(sb.tokens, 1);
+	CHECK_EQ(strlen(sb.token), PK_WL_TOKEN_LEN);
+	tc_activate(b, sb.token);
+	pump(a, b);
+	CHECK_EQ(ACT.n, 1);
+	CHECK(ACT.c == wb && !ACT.trusted);
+	CHECK(pk_wl_shown(S.wl) == wa); /* servern visar inget själv */
+
+	/* A är visad: dess token, lämnad till B, är betrodd en gång. */
+	tc_get_token(a, false);
+	pump(a, b);
+	CHECK_EQ(sa.tokens, 1);
+	CHECK(strcmp(sa.token, sb.token));
+	tc_activate(b, sa.token);
+	pump(a, b);
+	CHECK_EQ(ACT.n, 2);
+	CHECK(ACT.c == wb && ACT.trusted);
+	tc_activate(b, sa.token);
+	pump(a, b);
+	CHECK_EQ(ACT.n, 3);
+	CHECK(!ACT.trusted);
+	tc_activate(b, "finns-inte");
+	pump(a, b);
+	CHECK_EQ(ACT.n, 4);
+	CHECK(!ACT.trusted);
+
+	/* Skärmen av: inte heller den visades token är betrodd. */
+	pk_wl_set_asleep(S.wl, true);
+	tc_get_token(a, false);
+	pump(a, b);
+	pk_wl_set_asleep(S.wl, false);
+	tc_activate(b, sa.token);
+	pump(a, b);
+	CHECK_EQ(ACT.n, 5);
+	CHECK(!ACT.trusted);
+
+	/* Skalet säger ja: B:s andra fönster (dolt bakom det första) blir dess aktiva. */
+	tc_select(b, 1);
+	tc_make_toplevel(b);
+	pump(a, b);
+	tc_draw(b, app_rect.w, app_rect.h, 0xff0000ff, 0, 0, app_rect.w, app_rect.h);
+	pump(a, b);
+	tc_select(b, 0);
+	tc_frame_commit(b); /* inget byte: fönster 1 är fortfarande B:s aktiva */
+	pk_wl_show(S.wl, wb);
+	pump(a, b);
+	CHECK_EQ(APP_PX(), 0x0000ff);
+	ACT.grant = true;
+	tc_get_token(b, false);
+	pump(a, b);
+	tc_activate(b, sb.token);
+	pump(a, b);
+	CHECK(ACT.c == wb && ACT.trusted);
+	CHECK_EQ(APP_PX(), 0x00ff00);
+	CHECK_EQ(tc_error(a), 0);
+	CHECK_EQ(tc_error(b), 0);
+
+	/* Två commit: protokollfel. */
+	tc_get_token(a, true);
+	pump(a, b);
+	const char *iface = NULL;
+	CHECK_EQ(tc_protocol_error(a, &iface), XDG_ACTIVATION_TOKEN_V1_ERROR_ALREADY_USED);
+	CHECK(iface && !strcmp(iface, "xdg_activation_token_v1"));
+	close_window(a);
+	close_window(b);
+	pk_wl_set_activate_cb(S.wl, NULL, NULL);
 }
 
 /* Granskning 1: en andra toplevel (dialog) får appytan vid sin första bild och lämnar tillbaka
@@ -3810,6 +3921,7 @@ int main(void)
 	test_subsurface();
 	test_subsurface_review();
 	test_multi();
+	test_activation();
 	test_dmabuf();
 	test_dmabuf_errors();
 	test_dmabuf_copy_time();
