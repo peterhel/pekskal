@@ -1,6 +1,6 @@
 /*
- * Ytor och komposition. Högst sju ytor, ritade i ordning bakgrund, app, tangentbord, raden över
- * en liggande app, notisen, volymlist, strömmenyn.
+ * Ytor och komposition. Högst åtta ytor, ritade i ordning bakgrund, app, appens laddare,
+ * tangentbord, raden över en liggande app, notisen, volymlist, strömmenyn.
  * Varje yta har en egen CPU-buffert och en rektangel på skärmen. Ingen alfa: den översta
  * synliga ytan vinner. Bara skadade områden kopieras till backbufferten.
  */
@@ -11,7 +11,7 @@
 
 #include "fb.h"
 
-enum pk_surface_id { PK_SURF_BG, PK_SURF_APP, PK_SURF_KBD, PK_SURF_BAR, PK_SURF_NOTE, PK_SURF_VOL, PK_SURF_MENU, PK_SURF_COUNT };
+enum pk_surface_id { PK_SURF_BG, PK_SURF_APP, PK_SURF_LOAD, PK_SURF_KBD, PK_SURF_BAR, PK_SURF_NOTE, PK_SURF_VOL, PK_SURF_MENU, PK_SURF_COUNT };
 
 #define PK_DAMAGE_MAX 16
 
@@ -46,6 +46,8 @@ void pk_damage_add(struct pk_damage *d, struct pk_rect r);
 void pk_comp_init(struct pk_comp *c, int w, int h);
 void pk_comp_finish(struct pk_comp *c);
 
+/* Släpp ytans buffert (den syns inte längre). */
+void pk_surface_free(struct pk_comp *c, enum pk_surface_id id);
 /* Skapa (eller ersätt) ytans buffert, w x h på skärmposition (x, y). Osynlig från början. -1 vid fel. */
 int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int w, int h);
 /* Samma, liggande om rot: (x, y, w, h) är rektangeln på skärmen och bufferten blir h x w. */
