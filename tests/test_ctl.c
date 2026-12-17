@@ -443,7 +443,18 @@ static void test_shell(void)
 	CHECK(S.app.cur >= 0);
 	CHECK(strstr(cmd(fd, "state", c), "visad=" PK_APP_UNKNOWN_NAME) != NULL);
 	const char *ap = cmd(fd, "apps", c);
-	CHECK_STR(ap, "ok 1\n" PK_APP_UNKNOWN_NAME "\tkör visas");
+	CHECK_STR(ap, "ok 1\n" PK_APP_UNKNOWN_NAME "\tkör visas kat=Övrigt"); /* okända kommer inte i senast-listan */
+	/* En app ur listan: senast-platsen och kategorin (rubriken, sist på raden). */
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, "Spel lek|true|kat=spel lek", "test", stderr), 1);
+	pk_app_update_apps(&S.app, &l);
+	pk_recent_touch(&S.app.recent, "Spel lek");
+	ap = cmd(fd, "apps", c);
+	CHECK(strstr(ap, "ok 2\n") == ap);
+	CHECK(strstr(ap, "\nSpel lek\tav senast=1 kat=Spel lek") != NULL);
+	CHECK(strstr(ap, "\n" PK_APP_UNKNOWN_NAME "\tkör visas kat=Övrigt") != NULL);
+	l.n = 0;
+	pk_app_update_apps(&S.app, &l);
 
 	/* tap i appen: klienten får DOWN och UP i appens koordinater, i den syntetiska sloten. */
 	st.ntouch = 0;

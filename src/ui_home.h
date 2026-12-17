@@ -139,6 +139,8 @@ void pk_home_set_on_app(struct pk_home *h, pk_home_on_app cb, void *data);
 void pk_home_set_tile(struct pk_home *h, int i, const char *name, uint32_t color);
 /* Ruta i:s kategori som i listan ('spel'); NULL eller "" = Övrigt. */
 void pk_home_set_tile_cat(struct pk_home *h, int i, const char *cat);
+/* Kategorins rubrik i out: första bokstaven versal (a–z och Latin-1 som å, ä, ö), "" = Övrigt. */
+void pk_home_cat_title(const char *cat, char *out, size_t size);
 /*
  * Ruta i:s ikon: en PNG-sökväg eller ett ikonnamn (icon.h), skalad en gång till rutans båda
  * storlekar. Gäller tills nästa pk_home_set_tile. -1 och en rad på err om den inte går att läsa;

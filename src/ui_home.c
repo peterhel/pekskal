@@ -219,8 +219,7 @@ static void redraw_tile(struct pk_home *h, int i)
 			repaint(h, to_surf(h, pk_rect_union(h->item[k].r, h->item[k].label)));
 }
 
-/* Kategorins rubrik: första bokstaven versal (a–z och Latin-1 som å, ä, ö), tom = Övrigt. */
-static void cat_title(const char *cat, char *out, size_t size)
+void pk_home_cat_title(const char *cat, char *out, size_t size)
 {
 	snprintf(out, size, "%s", cat[0] ? cat : PK_HOME_OTHER);
 	unsigned char *u = (unsigned char *)out;
@@ -318,7 +317,7 @@ static void layout(struct pk_home *h)
 	/* Kategorierna i den ordning de först förekommer, Övrigt sist. */
 	char title[PK_HOME_TILES_MAX][PK_HOME_NAME_MAX], done[PK_HOME_TILES_MAX] = { 0 };
 	for (int i = 0; i < PK_HOME_TILES_MAX; i++)
-		cat_title(h->tile[i].cat, title[i], sizeof(title[i]));
+		pk_home_cat_title(h->tile[i].cat, title[i], sizeof(title[i]));
 	for (int pass = 0; pass < 2; pass++) {
 		for (int i = 0; i < PK_HOME_TILES_MAX; i++) {
 			if (!h->tile[i].used || done[i] || (pass == 0) == !strcmp(title[i], PK_HOME_OTHER))
