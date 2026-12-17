@@ -69,7 +69,7 @@ rutan. `--app` läses aldrig om.
 Felaktiga rader hoppas över med en rad på stderr. Ett tryck på rutan startar appen som
 `--app-user` via `WAYLAND_SOCKET`, eller visar den om den redan kör (rutan har då en liten
 markering). En app visas från skärmens överkant ned till tangentbordet, över textraden; batteri,
-volym och labbläge syns bara på hemmet. Windows-knappen tar fram raden `< Hem  Esc  Meny  namn  ×`
+volym och labbläge syns bara på hemmet. Windows-knappen tar fram raden `< Hem  Esc  Meny  Tgb  namn  ×`
 överst (se nedan); `×` stänger appen: `xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till
 SIGKILL.
 
@@ -120,10 +120,12 @@ Rotationslåset: `Rotation: auto/låst` i strömmenyn låser skärmen i det läg
 inte), eller släpper den; `pkctl rotate 0|90|180|270` låser i ett visst läge och `pkctl rotate
 auto` släpper. Låset sparas i `/var/lib/pekskal/rotation` (`auto` eller graderna).
 
-Vägen tillbaka är Windows-knappen. Medan en app visas tar den fram raden `< Hem  Esc  Meny  namn  ×`
+Vägen tillbaka är Windows-knappen. Medan en app visas tar den fram raden `< Hem  Esc  Meny  Tgb  namn  ×`
 överst på skärmen i dess vridning. Tryck på raden går aldrig till appen. Raden göms efter 4 s;
-ett tryck på Esc eller Meny räknar om tiden. `< Hem` och `×` gör som i textraden, `Esc` skickar Esc
-och `Meny` Ctrl+F5 till appen (ScummVM: hoppa över intro, menyn). Ett andra tryck på
+ett tryck på Esc, Meny eller Tgb räknar om tiden. `< Hem` och `×` gör som i textraden, `Esc` skickar Esc
+och `Meny` Ctrl+F5 till appen (ScummVM: hoppa över intro, menyn). `Tgb` tar fram tangentbordet i en
+liggande app (ScummVM:s spara-dialog), längst ned över appen utan att appytan ändras, och gömmer det
+igen; det göms också vid Hem och appbyte. En stående app har det alltid under sig. Ett andra tryck på
 Windows-knappen medan raden syns går Hem. På hemmet gör den inget. Själva tangenten går aldrig till appen. Skalet tar den från pekskärmens ström (Goodix
 annonserar KEY_LEFTMETA som hemknapp) och från den första andra enheten med KEY_LEFTMETA som inte
 är pekskärmen, volymknapparna eller strömknappen (på plattan `gpio-keys`); den enheten tas med

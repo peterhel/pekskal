@@ -1,5 +1,5 @@
 /*
- * Raden över en app (PK_SURF_BAR): '< Hem  Esc  Meny  namn  ×' i en egen yta, överst på skärmen i
+ * Raden över en app (PK_SURF_BAR): '< Hem  Esc  Meny  Tgb  namn  ×' i en egen yta, överst på skärmen i
  * dess vridning (surface.h), med bredare knappar när skärmen ligger. Den visas på begäran (Windows-knappen) och göms efter
  * PK_BAR_SHOW_US; ett tryck på Esc eller Meny räknar om tiden. Klockan kommer utifrån, så testerna
  * kör med falsk klocka; main väcks vid pk_bar_deadline.
@@ -19,7 +19,7 @@
 #define PK_BAR_SHOW_US 4000000
 #define PK_BAR_NAME_MAX 48
 
-enum pk_bar_action { PK_BAR_NONE, PK_BAR_HOME, PK_BAR_ESC, PK_BAR_MENU, PK_BAR_CLOSE };
+enum pk_bar_action { PK_BAR_NONE, PK_BAR_HOME, PK_BAR_ESC, PK_BAR_MENU, PK_BAR_KBD, PK_BAR_CLOSE };
 
 struct pk_font;
 
@@ -28,7 +28,7 @@ struct pk_bar {
 	struct pk_font *font;
 	struct pk_metrics m;   /* skärmens, i dess vridning */
 	struct pk_zones zones; /* id = enum pk_bar_action, i radens koordinater */
-	struct pk_rect home, esc, menu, close, name; /* radens koordinater */
+	struct pk_rect home, esc, menu, kbd, close, name; /* radens koordinater */
 	int text_px;
 	char app_name[PK_BAR_NAME_MAX];
 	uint64_t hide_at;            /* 0 = gömd */
@@ -50,7 +50,7 @@ uint64_t pk_bar_deadline(const struct pk_bar *b);
 /*
  * En pekhändelse (skärmkoordinater). true = raden tar den: DOWN på den synliga raden (*act blir
  * zonen som träffades, eller PK_BAR_NONE), och MOTION/UP för ett finger som gick ned där.
- * Esc och Meny räknar om tiden från ev->t_us.
+ * Esc, Meny och Tgb räknar om tiden från ev->t_us.
  */
 bool pk_bar_touch(struct pk_bar *b, const struct pk_touch_event *ev, enum pk_bar_action *act);
 
