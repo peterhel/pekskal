@@ -3002,6 +3002,138 @@ static void test_apps_reload(void)
 		unlink(reload_rep[i]);
 }
 
+static int home_head(const char *text)
+{
+	for (int i = 0; i < S.ui.home.nheads; i++)
+		if (!strcmp(S.ui.home.head[i].text, text))
+			return i;
+	return -1;
+}
+
+static bool file_is(const char *path, const char *text)
+{
+	char buf[256] = "";
+	FILE *f = fopen(path, "r");
+	size_t n = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+	if (f)
+		fclose(f);
+	buf[n] = 0;
+	return f && !strcmp(buf, text);
+}
+
+static void recent_apps(struct pk_applist *l, const char *cwd, bool with_red)
+{
+	char conf[1024];
+	snprintf(conf, sizeof(conf),
+		 "%sGrön|exec %s/launch_client -c 00ff00 %s/senast1.txt|kat=verktyg\n"
+		 "Blå|exec %s/launch_client -c 0000ff %s/senast2.txt\n",
+		 with_red ? "" : "#", cwd, rundir, cwd, rundir);
+	char red[512];
+	snprintf(red, sizeof(red), "Röd|exec %s/launch_client -c ff0000 %s/senast0.txt|kat=spel\n", cwd, rundir);
+	char all[1600];
+	snprintf(all, sizeof(all), "%s%s", with_red ? red : "", conf + (with_red ? 0 : 1));
+	l->n = 0;
+	CHECK_EQ(pk_applist_parse(l, all, "test", stderr), with_red ? 3 : 2);
+}
+
+static void close_and_wait(int i)
+{
+	pid_t pid = S.app.e[i].pid;
+	pk_app_close(&S.app, i);
+	RUN_UNTIL(!S.app.e[i].pid && !S.app.e[i].client, 3000);
+	CHECK(!S.app.e[i].pid && !S.app.e[i].client);
+	if (pid > 0)
+		kill(-pid, SIGKILL);
+	while (waitpid(-1, NULL, WNOHANG) > 0)
+		;
+}
+
+/* Senast använda genom hela skalet: kategorierna ur listan, en visad app först i listan, sparad
+ * efter recent_ms och vid avslut, en borttagen app visas inte, och listan läses igen vid start. */
+static void test_apps_recent(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], path[128], dir[100];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(dir, sizeof(dir), "%s/senast", rundir);
+	snprintf(path, sizeof(path), "%s/lista", dir);
+	struct pk_applist l;
+	recent_apps(&l, cwd, true);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	pk_app_set_recent_path(&S.app, path); /* finns inte än: tom lista, ingen rad */
+	S.app.recent_ms = 100;
+	S.app.close_ms = 200;
+	S.app.term_ms = 200;
+	CHECK_EQ(S.ui.home.nheads, 3);
+	CHECK(home_head("Spel") == 0 && home_head("Verktyg") == 1 && home_head("Övrigt") == 2);
+	CHECK_EQ(home_head(PK_HOME_RECENT), -1);
+
+	/* Röd startas och visas: först i listan, och under 'Spelas just nu' så länge den kör. */
+	tap_tile(0);
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(pk_recent_rank(&S.app.recent, "Röd"), 0);
+	CHECK_EQ(home_head(PK_HOME_RUNNING), 0);
+	CHECK_EQ(home_head(PK_HOME_RECENT), -1);
+	/* Sparad efter recent_ms, inte direkt. */
+	CHECK(access(path, F_OK) != 0);
+	RUN_UNTIL(file_is(path, "Röd\n"), 1000);
+	CHECK(file_is(path, "Röd\n"));
+	CHECK(!S.app.recent.dirty);
+	tap_home();
+	close_and_wait(0);
+	CHECK_EQ(home_head(PK_HOME_RUNNING), -1);
+	CHECK_EQ(home_head(PK_HOME_RECENT), 0);
+	CHECK(S.ui.home.item[0].tile == 0 && !S.ui.home.item[0].cat);
+
+	/* Röd tas bort ur listan: inte under Senast använda, men kvar i filen. */
+	recent_apps(&l, cwd, false);
+	pk_app_update_apps(&S.app, &l);
+	CHECK_EQ(home_head(PK_HOME_RECENT), -1);
+	CHECK_EQ(home_head("Spel"), -1);
+	CHECK_EQ(pk_recent_rank(&S.app.recent, "Röd"), 0);
+
+	/* Grön visas; skalet avslutas innan timern gått: sparas i pk_app_finish. */
+	S.app.recent_ms = 60000;
+	int green = -1;
+	for (int i = 0; i < PK_APP_MAX; i++)
+		if (S.app.e[i].used && !strcmp(S.app.e[i].name, "Grön"))
+			green = i;
+	CHECK(green >= 0);
+	if (green >= 0) {
+		tap_tile(green);
+		RUN_UNTIL(S.app.cur == green, 3000);
+		CHECK_EQ(S.app.cur, green);
+		tap_home();
+		close_and_wait(green);
+	}
+	CHECK(S.app.recent.dirty);
+	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
+	app_rig_close();
+	CHECK(file_is(path, "Grön\nRöd\n"));
+
+	/* Ny start: listan läses igen och Senast använda står där direkt. */
+	if (app_rig_open())
+		return;
+	recent_apps(&l, cwd, true);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	pk_app_set_recent_path(&S.app, path);
+	CHECK_EQ(home_head(PK_HOME_RECENT), 0);
+	CHECK(S.ui.home.item[0].tile == 1 && S.ui.home.item[1].tile == 0 && S.ui.home.item[2].cat);
+	CHECK(!S.app.recent.dirty);
+	app_rig_close();
+	CHECK(file_is(path, "Grön\nRöd\n"));
+	unlink(path);
+	rmdir(dir);
+	for (int i = 0; i < 3; i++) {
+		char rep[128];
+		snprintf(rep, sizeof(rep), "%s/senast%d.txt", rundir, i);
+		unlink(rep);
+	}
+}
+
 int main(void)
 {
 	snprintf(rundir, sizeof(rundir), "/tmp/pekskal-test-XXXXXX");
@@ -3050,6 +3182,7 @@ int main(void)
 	test_app_remap();
 	test_orphan_process();
 	test_apps_reload();
+	test_apps_recent();
 	test_listen_default();
 	rmdir(rundir);
 
