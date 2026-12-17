@@ -3700,6 +3700,83 @@ static void test_launch_token(void)
 	unlink(rep);
 }
 
+/*
+ * Appens första process avslutas men det den startat lever (en startare): appen räknas som igång
+ * tills processgruppen är tom. Ett tryck under tiden startar inget nytt, × når hela gruppen, och en
+ * klient från gruppen som ansluter via socketen blir appens.
+ */
+static void test_app_group(void)
+{
+	if (app_rig_open())
+		return;
+	S.app.group_ms = 50;
+	char cwd[256], conf[1024], rep[128];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/grupp.txt", rundir);
+	/* Startaren lämnar ingen klient efter sig; den andra lämnar över socketen till sitt barn. */
+	snprintf(conf, sizeof(conf), "Startare|(exec 3>&-; exec sleep 1) & exit 0\n"
+		 "Barn|(sleep 0.2; exec %s/launch_client -i %s) & exit 0\n", cwd, rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+
+	tap_tile(0);
+	pid_t pid = S.app.e[0].pid;
+	CHECK(pid > 0);
+	RUN_UNTIL(S.app.e[0].reaped && !S.app.e[0].client, 2000);
+	CHECK(S.app.e[0].reaped && !S.app.e[0].client);
+	CHECK(S.app.e[0].launching);
+	CHECK(S.ui.home.tile[0].running);
+	/* Ett nytt tryck: laddaren, ingen andra process. */
+	pk_app_show(&S.app, -1);
+	tap_tile(0);
+	CHECK_EQ(S.app.e[0].pid, pid);
+	CHECK_EQ(S.app.loading, 0);
+	CHECK_EQ(pk_app_start(&S.app, 0, true), 0); /* pkctl show, wake */
+	CHECK_EQ(S.app.e[0].pid, pid);
+	/* Gruppen tom: starten misslyckades, och rutan startar igen. */
+	RUN_UNTIL(!S.app.e[0].pid, 3000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	CHECK(!S.app.e[0].launching && !S.app.e[0].reaped);
+	CHECK(S.app.load.failed);
+	pk_app_show(&S.app, -1);
+
+	/* Barnet ansluter med socketen som sh lämnat; × (close struntas i) ger SIGTERM till gruppen. */
+	S.app.close_ms = 100;
+	tap_tile(1);
+	pid = S.app.e[1].pid;
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(S.app.e[1].reaped);
+	tap_close();
+	RUN_UNTIL(!S.app.e[1].pid, 3000);
+	CHECK_EQ(S.app.e[1].pid, 0);
+	CHECK(!S.app.e[1].client && !S.app.e[1].closing);
+	CHECK(kill(-pid, 0) == -1 && errno == ESRCH);
+
+	/* Barnet ansluter via socketen i stället (WAYLAND_DISPLAY): appens klient, ingen okänd ruta. */
+	if (pk_wl_listen(S.wl, "pekskal-grupp")) {
+		printf("app_group: socketen gick inte att skapa i %s, adoptionen hoppas över (sandlåda?)\n", rundir);
+	} else {
+		snprintf(conf, sizeof(conf), "Sock|(exec 3>&-; sleep 0.2; exec env -u WAYLAND_SOCKET "
+			 "WAYLAND_DISPLAY=%s/pekskal-grupp %s/launch_client %s) & exit 0\n", rundir, cwd, rep);
+		CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
+		pk_app_update_apps(&S.app, &l);
+		tap_tile(0);
+		pid = S.app.e[0].pid;
+		RUN_UNTIL(S.app.cur == 0, 3000);
+		CHECK_EQ(S.app.cur, 0);
+		CHECK(S.app.e[0].client && S.app.e[0].reaped);
+		CHECK(!S.app.e[1].used);
+		tap_close();
+		RUN_UNTIL(!S.app.e[0].pid, 3000);
+		CHECK_EQ(S.app.e[0].pid, 0);
+	}
+	app_rig_close();
+	unlink(rep);
+}
+
 /* En app vars klient försvunnit (protokollfel) men vars process lever: rutan stänger processen
  * (SIGTERM direkt, rutan markerad som 'stänger') och kan sedan starta den igen. */
 static void test_orphan_process(void)
@@ -4263,6 +4340,7 @@ int main(void)
 	test_app_remap();
 	test_orphan_process();
 	test_launch_token();
+	test_app_group();
 	test_apps_reload();
 	test_apps_recent();
 	test_listen_default();

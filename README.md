@@ -95,7 +95,11 @@ av punkter som går runt (8 bilder/s, bara de två punkter som ändras ritas) oc
 `pekskal` nederst. Stående syns textraden `< Hem  namn  ×` ovanför (Windows-knappen går då Hem
 direkt), liggande tar Windows-knappen fram raden. De fungerar som för en app: Hem döljer laddaren (appen startar vidare men visas inte av sig själv), `×` avbryter starten
 med SIGTERM och sedan SIGKILL. Ett nytt tryck på rutan, eller `pkctl show`, visar laddaren igen
-och startar inget. Laddaren står kvar så länge appen lever och ersätts när den visar sin första
+och startar inget. Appen lever så länge någon process i dess processgrupp lever, inte bara den
+första: avslutas `sh` eller en startare medan det den startat lever kvar och ännu inte anslutit,
+står appen kvar som startande och ett tryck startar ingen andra process. `×` och SIGTERM/SIGKILL
+når hela gruppen, och en klient från gruppen som ansluter via socketen blir appens (ingen egen ruta).
+En process som lämnat gruppen (`setsid`) räknas inte. Laddaren står kvar så länge appen lever och ersätts när den visar sin första
 bild. Dör den innan dess står `Kunde inte starta NAMN` i 3 s, sedan Hem. Bilden finns bara medan
 laddaren syns (4 MB). Dolda appar får inga bilder
 kopierade och frame-callbacks en gång per sekund. En klient som ansluter via socketen blir en
