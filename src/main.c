@@ -33,6 +33,7 @@
 #include "loop.h"
 #include "metakey.h"
 #include "mm.h"
+#include "orient.h"
 #include "power.h"
 #include "prio.h"
 #include "repaint.h"
@@ -96,6 +97,7 @@ struct shell {
 	int wifi_fd;              /* ICMP-socketen för ekot till gatewayen */
 	const char *wifi_iface;
 	uint16_t wifi_seq;
+	struct pk_orient orient;  /* accelerometern och rotationslåset */
 };
 
 #define LOOP_STATS 100
@@ -204,6 +206,8 @@ static void on_vol_timer(void *data, int fd, short revents)
 		pk_battery_tick(&s->bat, pk_now_us());
 		if (s->wifi_fd >= 0)
 			pk_wifi_tick(&s->wifi, pk_now_us());
+		if (pk_orient_tick(&s->orient, pk_now_us()))
+			pk_app_set_device_rot(&s->app, pk_orient_get(&s->orient));
 	}
 }
 
@@ -212,13 +216,14 @@ static uint64_t earliest(uint64_t a, uint64_t b)
 	return !a ? b : !b || a < b ? a : b;
 }
 
-/* Volymens, strömknappens, radens, ljudvaktens, batteriets och wifi-vaktens nästa tid på vfd; inget som väntar =
- * ingen timer, så skalet sover. */
+/* Volymens, strömknappens, radens, ljudvaktens, batteriets, wifi-vaktens och accelerometerns nästa
+ * tid på vfd; inget som väntar = ingen timer, så skalet sover. */
 static void arm_vol_timer(struct shell *s)
 {
 	uint64_t d = earliest(earliest(pk_volume_deadline(&s->vol), pk_power_deadline(&s->power)),
 			      earliest(pk_app_deadline(&s->app), pk_audio_deadline(&s->audio)));
 	d = earliest(d, pk_battery_deadline(&s->bat));
+	d = earliest(d, pk_orient_deadline(&s->orient));
 	if (s->wifi_fd >= 0)
 		d = earliest(d, pk_wifi_deadline(&s->wifi));
 	if (s->vfd < 0 || d == s->vol_armed)
@@ -291,6 +296,8 @@ static void prepare(void *data)
 		set_timer(s, 0);
 	if (!on)
 		s->repaint_due = false;
+	/* Accelerometern läses bara med skärmen på (och rotationen inte låst). */
+	pk_orient_set_active(&s->orient, pk_power_screen_on(&s->power), pk_now_us());
 	arm_vol_timer(s);
 	if (on && pk_comp_has_damage(&s->comp) && !pk_display_flip_pending(s->disp)) {
 		uint64_t now = pk_now_us();
@@ -879,6 +886,7 @@ int main(int argc, char **argv)
 	int suspend_s = PK_SLEEP_SUSPEND_MS / 1000;
 	bool inhibit = true;
 	const char *wifi = PK_WIFI_IFACE;
+	const char *accel = PK_ORIENT_ROOT;
 	bool verbose = false;
 	int nice = PK_PRIO_DEFAULT_NICE;
 	const char *ctl = PK_CTL_DEFAULT, *wake_sock = PK_CTL_WAKE_DEFAULT;
@@ -911,6 +919,7 @@ int main(int argc, char **argv)
 		{ "suspend-s", required_argument, NULL, 'z' },
 		{ "no-inhibit", no_argument, NULL, 'I' },
 		{ "wifi", required_argument, NULL, 'F' },
+		{ "accel", required_argument, NULL, 'X' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
@@ -935,6 +944,7 @@ int main(int argc, char **argv)
 		case 'G': cgroup = optarg; break;
 		case 'I': inhibit = false; break;
 		case 'F': wifi = optarg; break;
+		case 'X': accel = optarg; break;
 		case 'g':
 			if (strlen(optarg) >= PK_SLEEP_GOV_MAX || strspn(optarg, "abcdefghijklmnopqrstuvwxyz_") != strlen(optarg)) {
 				usage();
@@ -1109,6 +1119,10 @@ int main(int argc, char **argv)
 	s.power.quit = on_power_quit;
 	s.app.rot_cb = on_rotated;
 	s.app.rot_data = &s;
+	/* Skärmen i plattans läge (eller låsets) från start; sensorn läses när loopen går. */
+	pk_orient_init(&s.orient, accel, PK_ORIENT_LOCK, stderr);
+	s.power.orient = &s.orient;
+	pk_app_set_device_rot(&s.app, pk_orient_get(&s.orient));
 	s.power.quit_data = &s;
 	s.power.audio = &s.audio;
 	s.app.reap_cb = on_reap;
@@ -1197,6 +1211,7 @@ out:
 	if (s.wifi_fd >= 0)
 		close(s.wifi_fd);
 	pk_sleep_finish(&s.sleep); /* governorn tillbaka, pekskärmen på */
+	pk_orient_finish(&s.orient); /* accelerometerns frekvens tillbaka */
 	pk_app_finish(&s.app);
 	pk_cg_finish(&s.cg); /* apparna tinas: de får sin HUP när servern går */
 	pk_wl_destroy(s.wl);

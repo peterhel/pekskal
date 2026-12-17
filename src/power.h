@@ -1,6 +1,6 @@
 /*
  * Strömknappen i skalet: skärmen av och på, och menyn Starta om skalet / Starta om / Stäng av /
- * Starta om ljudet / Labbläge: på|av / Avbryt.
+ * Starta om ljudet / Labbläge: på|av / Rotation: auto|låst / Avbryt.
  * - kort tryck: skärmen av (DPMS, när ingen flip är på väg), eller på igen med full omritning;
  *   är menyn öppen stängs den i stället;
  * - långt tryck (medan knappen hålls): menyn i PK_SURF_MENU mitt på skärmen; var skärmen av
@@ -21,6 +21,9 @@
  *   mörkret. Ljudvaktens senare försök (PK_POWER_AUDIO_QUIET) visar ingenting.
  * - Labbläge: växlar sömnens labbläge (pk_sleep_set_lab: ingen suspend); knappen visar det
  *   nuvarande, och menyn står kvar med det nya. Utan sleep gör knappen ingenting.
+ * - Rotation: auto (skärmen följer accelerometern) eller låst i läget den har nu (orient.h,
+ *   sparat); knappen visar det nuvarande, och menyn står kvar. Utan orient gör den ingenting.
+ * - Ryms inte menyn (skärmen ligger, pk_power_set_metrics) blir knapparna lägre.
  * - med sleep (sleep.h) fryses apparna, CPU:n går ned och pekskärmen stängs av medan skärmen är av,
  *   och spelar inget på 2 min blir det suspend. När plattan vaknat tänds skärmen, och det korta
  *   trycket som väckte den (läst efter väckningen) släcker den inte igen.
@@ -55,6 +58,7 @@ enum pk_power_choice {
 	PK_POWER_POWEROFF,
 	PK_POWER_AUDIO,
 	PK_POWER_LAB,
+	PK_POWER_ROT,
 	PK_POWER_CANCEL,
 	PK_POWER_BUTTONS
 };
@@ -78,6 +82,7 @@ struct pk_power {
 	struct pk_app *app; /* apparna som stängs före omstart, NULL = inga */
 	struct pk_audio *audio; /* Starta om ljudet; NULL = går inte (menyn stängs) */
 	struct pk_sleep *sleep; /* skärmen av = allt sover utom ljudet; NULL = bara skärmen släcks */
+	struct pk_orient *orient; /* rotationslåset och accelerometern; NULL = ingen rotation */
 	uint64_t woke;          /* plattan vaknade då (suspend), 0 = inte nyss */
 	struct pk_font *font;
 	struct pk_metrics m;
@@ -130,6 +135,10 @@ bool pk_power_touch(struct pk_power *p, const struct pk_touch_event *ev, uint64_
  * false = skärmen är av: måla och flippa inte.
  */
 bool pk_power_prepare(struct pk_power *p, uint64_t now_us);
+/* Rotationen auto (-1) eller låst i läget lock (0..3), sparat (orient.h): skärmen vrids efter det
+ * (pk_app_set_device_rot), och visas menyn ritas växeln om. -1 utan orient, eller om låset inte
+ * gick att spara (det gäller ändå). */
+int pk_power_set_rotation(struct pk_power *p, int lock, uint64_t now_us);
 /* Skärmen vriden: menyn mitt på skärmen med de nya måtten; är den öppen ritas den igen. -1 utan
  * minne. */
 int pk_power_set_metrics(struct pk_power *p, const struct pk_metrics *m);

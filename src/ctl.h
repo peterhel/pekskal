@@ -41,6 +41,13 @@
  *   lab on|off|state         labbläget (sleep.h: aldrig suspend), på eller av och sparat, eller
  *                            bara läst. Svar 'ok labbläge på|av', med ' (sparas inte)' efter om
  *                            filen inte gick att skriva; 'fel ingen sömn' utan sömn.
+ *   rotate auto|0|90|180|270|state
+ *                            rotationen (orient.h): auto (accelerometern) eller låst med bilden
+ *                            vriden så många grader medurs, sparat; state läser bara. Svar
+ *                            'ok rotation=auto|låst läge=GRADER skärm=GRADER' (läge: plattans
+ *                            eller låsets, skärm: det som visas, en app kan kräva ett annat), med
+ *                            ' (sparas inte)' efter om filen inte gick att skriva; 'fel ingen
+ *                            rotation' utan.
  *   wake APPID [hög]         från pkpush: väck appen med '|push=APPID' (wake.h). Svar 'ok kör NAMN',
  *                            'ok startar NAMN', 'fel ingen app med push=APPID' eller
  *                            'fel NAMN gick inte att starta'.
@@ -95,6 +102,7 @@ enum pk_ctl_op {
 	PK_CTL_WIFI_STATE,
 	PK_CTL_WAKE,
 	PK_CTL_LAB,
+	PK_CTL_ROTATE,
 };
 
 struct pk_ctl_cmd {
