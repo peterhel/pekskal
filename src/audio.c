@@ -142,6 +142,24 @@ static bool read_all(struct pk_audio *a, uint64_t now_us)
 
 static void step(struct pk_audio *a, enum pk_audio_step s, uint64_t now_us);
 
+/* Skanna efter hållare (en gång per steg). Antalet. */
+static int scan(struct pk_audio *a)
+{
+	int n = a->ops->holders(a->data, a->held, PK_AUDIO_HELD);
+	a->nheld = n < 0 ? 0 : n > PK_AUDIO_HELD ? PK_AUDIO_HELD : n;
+	return a->nheld;
+}
+
+/* Behåll bara de kända hållare som lever. Antalet. */
+static int alive(struct pk_audio *a)
+{
+	int n = 0;
+	for (int i = 0; i < a->nheld; i++)
+		if (a->ops->alive(a->data, a->held[i].pid))
+			a->held[n++] = a->held[i];
+	return a->nheld = n;
+}
+
 static uint64_t soon(uint64_t a, uint64_t b)
 {
 	return a < b ? a : b;
@@ -183,11 +201,13 @@ static void step(struct pk_audio *a, enum pk_audio_step s, uint64_t now_us)
 	case PK_AUDIO_TERM:
 	case PK_AUDIO_KILL: {
 		int sig = s == PK_AUDIO_TERM ? SIGTERM : SIGKILL;
-		int n = a->ops->holders(a->data, sig);
+		int n = scan(a);
 		if (!n) {
 			step(a, PK_AUDIO_RMMOD, now_us);
 			return;
 		}
+		for (int i = 0; i < n; i++)
+			a->ops->signal(a->data, &a->held[i], sig);
 		if (a->log)
 			fprintf(a->log, "pekskal: ljudet: %s till %d som håller ljudkortet\n", step_names[s], n);
 		a->step_end = now_us + (s == PK_AUDIO_TERM ? PK_AUDIO_TERM_MS : PK_AUDIO_KILL_MS) * MS;
@@ -224,6 +244,7 @@ int pk_audio_restart(struct pk_audio *a, uint64_t now_us)
 	a->failed = 0;
 	a->ops->mixer_close(a->data);
 	a->ops->release(a->data);
+	scan(a);
 	a->step = PK_AUDIO_RELEASE;
 	a->step_end = now_us + PK_AUDIO_RELEASE_MS * MS;
 	a->wake = now_us + PK_AUDIO_STEP_MS * MS;
@@ -277,7 +298,7 @@ void pk_audio_tick(struct pk_audio *a, uint64_t now_us)
 	case PK_AUDIO_KILL:
 		if (now_us < a->wake)
 			return;
-		if (!a->ops->holders(a->data, 0)) {
+		if (!alive(a)) {
 			step(a, PK_AUDIO_RMMOD, now_us);
 		} else if (now_us >= a->step_end) {
 			if (a->step == PK_AUDIO_KILL) {

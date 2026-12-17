@@ -465,28 +465,34 @@ static void audio_release(void *data)
 		pk_app_release_audio(s->app.audio_sock);
 }
 
-/* Skalets appar (deras sessioner) och pkspelare som håller ljudkortet; sig till dem (en app: också
- * hållarens processgrupp). */
-static int audio_holders(void *data, int sig)
+/* Skalets appar (deras sessioner) och pkspelare som håller ljudkortet. */
+static int audio_holders(void *data, struct pk_audio_holder *out, int max)
 {
 	struct shell *s = data;
 	pid_t apps[PK_APP_MAX];
-	struct pk_audio_holder h[16];
 	for (int i = 0; i < PK_APP_MAX; i++)
 		apps[i] = s->app.e[i].used ? s->app.e[i].pid : 0;
 	uid_t player = s->app.user.drop ? s->app.user.uid : getuid(); /* pkspelare kör som appanvändaren */
-	int n = pk_audio_holders("/proc", getpid(), s->vol.mx.card, player, apps, PK_APP_MAX, h, 16,
-				 sig ? stderr : NULL);
-	for (int i = 0; sig && i < n && i < 16; i++) {
-		fprintf(stderr, "pekskal: ljudet: signal %d till pid %d", sig, (int)h[i].pid);
-		if (h[i].pgrp > 1) {
-			fprintf(stderr, " och grupp %d", (int)h[i].pgrp);
-			kill(-h[i].pgrp, sig);
-		}
-		fprintf(stderr, "\n");
-		kill(h[i].pid, sig);
+	return pk_audio_holders("/proc", getpid(), s->vol.mx.card, player, apps, PK_APP_MAX, out, max, stderr);
+}
+
+/* sig till hållaren och, för en app, till hållarens processgrupp. */
+static void audio_signal(void *data, const struct pk_audio_holder *h, int sig)
+{
+	(void)data;
+	fprintf(stderr, "pekskal: ljudet: signal %d till pid %d", sig, (int)h->pid);
+	if (h->pgrp > 1) {
+		fprintf(stderr, " och grupp %d", (int)h->pgrp);
+		kill(-h->pgrp, sig);
 	}
-	return n;
+	fprintf(stderr, "\n");
+	kill(h->pid, sig);
+}
+
+static bool audio_alive(void *data, pid_t pid)
+{
+	(void)data;
+	return !kill(pid, 0) || errno == EPERM;
 }
 
 static pid_t audio_spawn(void *data, char *const argv[])
@@ -508,8 +514,17 @@ static void audio_hung(void *data, uint64_t now_us)
 		fprintf(stderr, "pekskal: ljudet hängde sig, men ett val i strömmenyn pågår\n");
 }
 
-static const struct pk_audio_ops audio_ops = { audio_mixer_close, audio_mixer_open, audio_release, audio_holders,
-					      audio_spawn, audio_card_ready, audio_hung };
+static const struct pk_audio_ops audio_ops = {
+	.mixer_close = audio_mixer_close,
+	.mixer_open = audio_mixer_open,
+	.release = audio_release,
+	.holders = audio_holders,
+	.signal = audio_signal,
+	.alive = audio_alive,
+	.spawn = audio_spawn,
+	.card_ready = audio_card_ready,
+	.hung = audio_hung,
+};
 
 static void on_reap(void *data, pid_t pid, int status)
 {

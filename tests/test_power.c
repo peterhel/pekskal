@@ -533,11 +533,13 @@ static void test_restart_shell(void)
 static int audio_spawns, audio_opens;
 static void a_nop(void *d) { (void)d; }
 static void a_open(void *d) { (void)d; audio_opens++; }
-static int a_holders(void *d, int sig) { (void)d, (void)sig; return 0; }
+static int a_holders(void *d, struct pk_audio_holder *h, int max) { (void)d, (void)h, (void)max; return 0; }
 static pid_t a_spawn(void *d, char *const argv[]) { (void)d, (void)argv; return 1000 + audio_spawns++; }
 static bool a_ready(void *d) { (void)d; return true; }
 static void a_hung(void *d, uint64_t now) { (void)d, (void)now; }
-static const struct pk_audio_ops audio_ops = { a_nop, a_open, a_nop, a_holders, a_spawn, a_ready, a_hung };
+static const struct pk_audio_ops audio_ops = { .mixer_close = a_nop, .mixer_open = a_open, .release = a_nop,
+					       .holders = a_holders, .spawn = a_spawn, .card_ready = a_ready,
+					       .hung = a_hung };
 
 static pid_t reaped;
 static int reaped_status;

@@ -628,11 +628,13 @@ static void test_shell(void)
  * falska exec:en (reboot körs aldrig i tester). */
 /* Ljudet med falska steg som aldrig blir klara: omstarten pågår under testet. */
 static void a_nop(void *d) { (void)d; }
-static int a_holders(void *d, int sig) { (void)d, (void)sig; return 0; }
+static int a_holders(void *d, struct pk_audio_holder *h, int max) { (void)d, (void)h, (void)max; return 0; }
 static pid_t a_spawn(void *d, char *const argv[]) { (void)d, (void)argv; return 1000; }
 static bool a_ready(void *d) { (void)d; return true; }
 static void a_hung(void *d, uint64_t now) { (void)d, (void)now; }
-static const struct pk_audio_ops audio_ops = { a_nop, a_nop, a_nop, a_holders, a_spawn, a_ready, a_hung };
+static const struct pk_audio_ops audio_ops = { .mixer_close = a_nop, .mixer_open = a_nop, .release = a_nop,
+					       .holders = a_holders, .spawn = a_spawn, .card_ready = a_ready,
+					       .hung = a_hung };
 
 static void test_power(void)
 {

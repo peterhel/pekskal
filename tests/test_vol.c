@@ -1005,8 +1005,9 @@ static void status(const char *path, const char *state, unsigned long hw)
 /* Falska steg: varje anrop blir ett ord i calls, i ordning. */
 static struct {
 	char calls[512];
-	int holders;   /* så många håller kortet */
+	int holders;   /* så många håller kortet: pid 1 … holders */
 	int hold_term; /* så många finns kvar efter SIGTERM (resten gick) */
+	int scans;     /* skanningar av /proc */
 	bool ready;
 	pid_t next_pid;
 	int hung;
@@ -1021,23 +1022,24 @@ static void call(const char *w)
 static void f_mixer_close(void *d) { (void)d; call("mixer-close"); }
 static void f_mixer_open(void *d) { (void)d; call("mixer-open"); }
 static void f_release(void *d) { (void)d; call("release"); }
-static int f_holders(void *d, int sig)
+static int f_holders(void *d, struct pk_audio_holder *out, int max)
 {
 	(void)d;
-	if (sig == SIGTERM && F.holders) {
-		call("term");
-		int n = F.holders;
-		F.holders = F.hold_term;
-		return n;
-	}
-	if (sig == SIGKILL && F.holders) {
-		call("kill");
-		int n = F.holders;
-		F.holders = 0;
-		return n;
-	}
+	F.scans++;
+	for (int i = 0; i < F.holders && i < max; i++)
+		out[i] = (struct pk_audio_holder){ i + 1, 0 };
 	return F.holders;
 }
+/* Signalen gäller alla på en gång: ett ord per signal, inte per hållare. */
+static void f_signal(void *d, const struct pk_audio_holder *h, int sig)
+{
+	(void)d;
+	if (h->pid != 1)
+		return;
+	call(sig == SIGTERM ? "term" : "kill");
+	F.holders = sig == SIGTERM ? F.hold_term : 0;
+}
+static bool f_alive(void *d, pid_t pid) { (void)d; return pid <= F.holders; }
 static pid_t f_spawn(void *d, char *const argv[])
 {
 	(void)d;
@@ -1053,8 +1055,10 @@ static pid_t f_spawn(void *d, char *const argv[])
 static bool f_card_ready(void *d) { (void)d; return F.ready; }
 static void f_hung(void *d, uint64_t now) { (void)d, (void)now; F.hung++; }
 
-static const struct pk_audio_ops fake_ops = { f_mixer_close, f_mixer_open, f_release, f_holders,
-					     f_spawn, f_card_ready, f_hung };
+static const struct pk_audio_ops fake_ops = { .mixer_close = f_mixer_close, .mixer_open = f_mixer_open,
+					     .release = f_release, .holders = f_holders, .signal = f_signal,
+					     .alive = f_alive, .spawn = f_spawn, .card_ready = f_card_ready,
+					     .hung = f_hung };
 
 static void test_audio_parse(void)
 {
@@ -1211,6 +1215,8 @@ static void test_audio_restart(void)
 	pk_audio_tick(&a, t + PK_AUDIO_STEP_MS * MS);
 	CHECK(!strcmp(F.calls, "mixer-close,release,term,kill,modprobe -r " PK_AUDIO_MODULE));
 	CHECK_EQ(a.step, PK_AUDIO_RMMOD);
+	/* /proc skannades vid start, vid SIGTERM och vid SIGKILL; däremellan bara de kända pid:arna. */
+	CHECK_EQ(F.scans, 3);
 	CHECK_EQ(a.child, 100);
 	CHECK_EQ(pk_audio_deadline(&a), t + PK_AUDIO_STEP_MS * MS + PK_AUDIO_EXEC_MS * MS);
 

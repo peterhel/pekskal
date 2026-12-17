@@ -11,8 +11,10 @@
  *
  * Starta om (pk_audio_restart), steg för steg i loopen, utan att blockera:
  *   1. mixer_close (skalet släpper sin control-fd) och release (pkspelare släpper ljudkortet);
- *   2. holders: de som fortfarande håller /dev/snd/pcm* och som får dödas (appar som skalet
- *      startat och pkspelare, aldrig skalet själv) får SIGTERM, efter PK_AUDIO_TERM_MS SIGKILL;
+ *   2. holders: de som fortfarande håller kortets pcm och som får dödas (appar som skalet
+ *      startat och pkspelare, aldrig skalet själv) får SIGTERM, efter PK_AUDIO_TERM_MS SIGKILL.
+ *      /proc skannas en gång när omstarten börjar och en gång per signal; däremellan följs bara de
+ *      kända pid:arna (alive);
  *   3. modprobe -r MODUL, sedan modprobe MODUL (barnprocesser, spawn; slutet kommer via
  *      pk_audio_child från mains SIGCHLD). MODUL är ljudprocessorns drivrutin: --audio-module,
  *      annars härledd ur sysfs (pk_audio_find_module: SOF eller det äldre SST), annars
@@ -46,6 +48,7 @@
 #define PK_AUDIO_CARD_MS 10000
 #define PK_AUDIO_CARD_STEP_MS 200
 #define PK_AUDIO_PCMS 8
+#define PK_AUDIO_HELD 16 /* hållare som följs under omstarten */
 #define PK_AUDIO_PATH_MAX 128
 
 enum pk_audio_pcm_state { PK_PCM_CLOSED, PK_PCM_OPEN, PK_PCM_RUNNING };
@@ -61,12 +64,22 @@ enum pk_audio_step {
 	PK_AUDIO_RESTORE,
 };
 
+/* En process som håller ljudkortet; pgrp > 0 = den hör till en app (appens session): signalen går
+ * till dess processgrupp (som kan vara en annan än appens) och till pid:en själv. */
+struct pk_audio_holder {
+	pid_t pid, pgrp;
+};
+
 struct pk_audio_ops {
 	void (*mixer_close)(void *data);
 	void (*mixer_open)(void *data);
 	void (*release)(void *data);
-	/* De som håller ljudkortet och får dödas: sig till var och en (0 = ingen signal). Antalet. */
-	int (*holders)(void *data, int sig);
+	/* De som håller ljudkortet och får dödas (en skanning av /proc): högst max i out, antalet. */
+	int (*holders)(void *data, struct pk_audio_holder *out, int max);
+	/* sig till en av dem. */
+	void (*signal)(void *data, const struct pk_audio_holder *h, int sig);
+	/* Lever processen? (Mellan skanningarna följs bara de kända pid:arna.) */
+	bool (*alive)(void *data, pid_t pid);
 	/* Starta argv (argv[0] söks i PATH) utan att vänta: pid, -1 vid fel. */
 	pid_t (*spawn)(void *data, char *const argv[]);
 	bool (*card_ready)(void *data);
@@ -96,6 +109,8 @@ struct pk_audio {
 	uint64_t step_end; /* stegets sista tid */
 	uint64_t wake;     /* nästa koll i steget */
 	pid_t child;       /* modprobe/alsactl som körs, 0 = ingen */
+	struct pk_audio_holder held[PK_AUDIO_HELD]; /* från stegets skanning; de som lever */
+	int nheld;
 	int failed;        /* steg som gick fel i den här omstarten */
 };
 
@@ -131,11 +146,6 @@ bool pk_audio_child(struct pk_audio *a, pid_t pid, int status, uint64_t now_us);
 uint64_t pk_audio_deadline(const struct pk_audio *a);
 void pk_audio_tick(struct pk_audio *a, uint64_t now_us);
 
-/* En process som håller ljudkortet; pgrp > 0 = den hör till en app (appens session): signalen går
- * till dess processgrupp (som kan vara en annan än appens) och till pid:en själv. */
-struct pk_audio_holder {
-	pid_t pid, pgrp;
-};
 /*
  * Leta i proc (/proc) efter processer med en fd mot kortets pcm (/dev/snd/pcmC<card>D…; card -1 =
  * alla kort). Får dödas: de vars session är en av apps (skalets appar, setsid) och de som heter
