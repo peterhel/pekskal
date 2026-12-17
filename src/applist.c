@@ -56,7 +56,7 @@ static bool add(struct pk_applist *l, const struct pk_app_def *d)
 	return true;
 }
 
-#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, icon=…, kat=… eller push=…"
+#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, icon=…, kat=… eller push=…"
 
 /* En rad (utan radslut). NULL = godtagen eller tyst överhoppad, annars orsaken. */
 static const char *parse_line(struct pk_applist *l, const char *s, const char *e, int *added)
@@ -79,7 +79,7 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 		return "för långt kommando";
 	if (!d.cmd[0])
 		return "tomt kommando";
-	/* Resten: fält med '|' emellan, en färg, 'landscape', 'stående', 'ljud', 'mus', 'bakgrund', 'icon=VÄRDE',
+	/* Resten: fält med '|' emellan, en färg, 'landscape', 'stående', 'ljud', 'mus', 'bakgrund', 'vaken', 'icon=VÄRDE',
 	 * 'kat=TEXT' och 'push=APPID' i valfri ordning. */
 	for (const char *f = bar2; f;) {
 		const char *next = memchr(f + 1, '|', e - f - 1);
@@ -96,6 +96,8 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 			d.mouse = true;
 		} else if (!strcmp(opt, "bakgrund")) {
 			d.background = true;
+		} else if (!strcmp(opt, "vaken")) {
+			d.awake = true;
 		} else if (!strncmp(opt, "icon=", 5)) {
 			if (!copy_trimmed(d.icon, sizeof(d.icon), opt + 5, opt + strlen(opt)))
 				return "för lång ikon";

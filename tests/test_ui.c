@@ -1305,13 +1305,14 @@ static void test_applist(void)
 			   "Kat3|kat3|kat=\n"
 			   "Kat4|kat4|Kat=spel\n"
 			   "Kat5|kat5|kat=0123456789012345678901234567890123\n"
-			   "Telefon|linphone| bakgrund |mus";
+			   "Telefon|linphone| bakgrund |mus| vaken";
 	CHECK_EQ(pk_applist_parse(&l, text, "test.conf", err), 14);
 	fclose(err);
 	CHECK_EQ(l.n, 14);
 	CHECK(l.a[13].background && l.a[13].mouse && !strcmp(l.a[13].cmd, "linphone"));
+	CHECK(l.a[13].awake);
 	for (int i = 0; i < 13; i++)
-		CHECK(!l.a[i].background);
+		CHECK(!l.a[i].background && !l.a[i].awake);
 	/* kat= i valfri ordning bland de andra fälten, trimmad; utan kat= tom (Övrigt). */
 	CHECK(!strcmp(l.a[11].cat, "spel") && l.a[11].landscape && l.a[11].color == 0x123456);
 	CHECK(!strcmp(l.a[12].cat, "Verktyg för text") && l.a[12].audio && !strcmp(l.a[12].icon, "x"));
@@ -1345,7 +1346,7 @@ static void test_applist(void)
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, icon=…, kat=… eller push=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, icon=…, kat=… eller push=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
