@@ -34,10 +34,38 @@ bool pk_mixer_db(const struct pk_mixer_elem *e, long raw, int *cdb)
 	}
 }
 
-/* dB-omfånget, false om det inte finns något att mappa i dB. */
+/*
+ * dB-fönstret procenten mappas över: elementets omfång, begränsat till PK_MIXER_FLOOR_DB..
+ * PK_MIXER_TOP_DB (ligger hela omfånget utanför: hela omfånget). false om det inte finns något att
+ * mappa i dB.
+ */
 static bool db_range(const struct pk_mixer_elem *e, int *lo, int *hi)
 {
-	return pk_mixer_db(e, e->min, lo) && pk_mixer_db(e, e->max, hi) && *hi > *lo;
+	if (!pk_mixer_db(e, e->min, lo) || !pk_mixer_db(e, e->max, hi) || *hi <= *lo)
+		return false;
+	int l = *lo < PK_MIXER_FLOOR_DB ? PK_MIXER_FLOOR_DB : *lo, h = *hi > PK_MIXER_TOP_DB ? PK_MIXER_TOP_DB : *hi;
+	if (h > l) {
+		*lo = l;
+		*hi = h;
+	}
+	return true;
+}
+
+/* Värdet för cdb hundradels dB (avrundat; nedåt med floor). */
+static long db_raw(const struct pk_mixer_elem *e, double cdb, bool floor_it)
+{
+	double r = e->db == PK_DB_SCALE ? (cdb - e->db_min) / e->db_step
+					: (cdb - e->db_min) * (e->max - e->min) / (e->db_max - e->db_min);
+	return e->min + (long)(floor_it ? floor(r + 1e-9) : round(r));
+}
+
+long pk_mixer_top(const struct pk_mixer_elem *e)
+{
+	int lo, hi;
+	if (!db_range(e, &lo, &hi))
+		return e->max;
+	long r = db_raw(e, hi, true);
+	return r > e->max ? e->max : r <= e->min ? e->max : r;
 }
 
 /* Kubisk mappning som alsamixer: amplitudens kubikrot, normerad så att min blir 0. */
@@ -48,9 +76,10 @@ static double cubic_min(int lo, int hi)
 
 int pk_mixer_to_pct(const struct pk_mixer_elem *e, long raw)
 {
+	long top = pk_mixer_top(e);
 	if (raw <= e->min)
 		return 0;
-	if (raw >= e->max)
+	if (raw >= top)
 		return 100;
 	double n;
 	int lo, hi, d;
@@ -62,7 +91,7 @@ int pk_mixer_to_pct(const struct pk_mixer_elem *e, long raw)
 			n = (pow(10, (d - hi) / 6000.0) - mn) / (1 - mn);
 		}
 	} else {
-		n = (double)(raw - e->min) / (e->max - e->min);
+		n = (double)(raw - e->min) / (top - e->min);
 	}
 	/* Mellan ändarna är det aldrig 0 eller 100: tyst och fullt syns bara när det är så. */
 	long p = lround(n * 100);
@@ -71,10 +100,11 @@ int pk_mixer_to_pct(const struct pk_mixer_elem *e, long raw)
 
 long pk_mixer_from_pct(const struct pk_mixer_elem *e, int pct)
 {
-	if (pct <= 0 || e->max <= e->min)
+	long top = pk_mixer_top(e);
+	if (pct <= 0 || top <= e->min)
 		return e->min;
 	if (pct >= 100)
-		return e->max;
+		return top;
 	double n = pct / 100.0;
 	long raw;
 	int lo, hi;
@@ -86,14 +116,11 @@ long pk_mixer_from_pct(const struct pk_mixer_elem *e, int pct)
 			double mn = cubic_min(lo, hi);
 			cdb = hi + 6000 * log10(n * (1 - mn) + mn);
 		}
-		if (e->db == PK_DB_SCALE)
-			raw = e->min + lround((cdb - e->db_min) / e->db_step);
-		else
-			raw = e->min + lround((cdb - e->db_min) * (e->max - e->min) / (e->db_max - e->db_min));
+		raw = db_raw(e, cdb, false);
 	} else {
-		raw = e->min + lround(n * (e->max - e->min));
+		raw = e->min + lround(n * (top - e->min));
 	}
-	return raw <= e->min ? e->min + 1 : raw > e->max ? e->max : raw;
+	return raw <= e->min ? e->min + 1 : raw > top ? top : raw;
 }
 
 void pk_mixer_parse_tlv(struct pk_mixer_elem *e, const unsigned *tlv, unsigned bytes)
@@ -208,7 +235,22 @@ static bool ends_with(const char *s, const char *end)
 	return n >= m && !strcmp(s + n - m, end);
 }
 
-int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, bool verbose, FILE *log)
+/* Rang för Master: 0 = --master, sedan listan i ordning; -1 = inte en Master. */
+static int master_rank(const char *name, const char *want)
+{
+	if (want && !strcmp(name, want))
+		return 0;
+	if (ends_with(name, PK_MIXER_MASTER))
+		return 1;
+	static const char *const rest[] = { PK_MIXER_SST_GAIN, "Speaker Playback Volume", "HP Playback Volume" };
+	for (int i = 0; i < 3; i++)
+		if (!strcmp(name, rest[i]))
+			return 2 + i;
+	return -1;
+}
+
+int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, const char *master, bool verbose,
+		    FILE *log)
 {
 	memset(mx, 0, sizeof(*mx));
 	mx->fd = fd;
@@ -229,6 +271,8 @@ int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, b
 		free(ids);
 		return -1;
 	}
+	char mname[SNDRV_CTL_ELEM_ID_NAME_MAXLEN + 1] = "";
+	int mrank = -1;
 	for (unsigned i = 0; i < list.used; i++) {
 		char name[SNDRV_CTL_ELEM_ID_NAME_MAXLEN + 1];
 		snprintf(name, sizeof(name), "%.*s", SNDRV_CTL_ELEM_ID_NAME_MAXLEN, (const char *)ids[i].name);
@@ -236,17 +280,33 @@ int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, b
 			fprintf(log, "pekskal: mixer %u '%s'\n", ids[i].numid, name);
 		if (ids[i].iface != SNDRV_CTL_ELEM_IFACE_MIXER)
 			continue;
-		if (!mx->master.numid && ends_with(name, PK_MIXER_MASTER))
+		int r = master_rank(name, master);
+		if (r >= 0 && (mrank < 0 || r < mrank)) {
+			mrank = r;
 			mx->master.numid = ids[i].numid;
+			snprintf(mname, sizeof(mname), "%s", name);
+		}
 		for (int s = 0; s < PK_MIX_SW_COUNT; s++)
 			if (!mx->sw[s].numid && !strcmp(name, sw_names[s]))
 				mx->sw[s].numid = ids[i].numid;
 	}
 	free(ids);
+	if (master && mrank != 0 && log)
+		fprintf(log, "pekskal: mixern saknar --master '%s', letar i listan\n", master);
 	if (!mx->master.numid || info_elem(mx, &mx->master, true) || read_elem(mx, &mx->master, &mx->raw)) {
 		if (log)
-			fprintf(log, "pekskal: mixern saknar ett läsbart '%s'\n", PK_MIXER_MASTER);
+			fprintf(log, "pekskal: mixern saknar en läsbar Master ('… %s', '%s', 'Speaker Playback Volume' "
+				     "eller 'HP Playback Volume')\n", PK_MIXER_MASTER, PK_MIXER_SST_GAIN);
 		return -1;
+	}
+	/* SST:s förstärkning är −144..+36 dB i steg om 0,1 dB; utan TLV antas det. */
+	struct pk_mixer_elem *m = &mx->master;
+	if (m->db == PK_DB_NONE && !strcmp(mname, PK_MIXER_SST_GAIN) && m->min == -1440 && m->max == 360) {
+		m->db = PK_DB_SCALE;
+		m->db_min = -14400;
+		m->db_step = 10;
+		if (log)
+			fprintf(log, "pekskal: Master: '%s' utan dB-skala, antar -144..+36 dB\n", mname);
 	}
 	for (int s = 0; s < PK_MIX_SW_COUNT; s++) {
 		if (mx->sw[s].numid && info_elem(mx, &mx->sw[s], false))
@@ -259,11 +319,10 @@ int pk_mixer_attach(struct pk_mixer *mx, int fd, pk_mixer_ioctl fn, void *ctx, b
 		fprintf(log, "pekskal: mixerns händelser: %s (listen följer inte andras ändringar)\n",
 			strerror(errno));
 	if (log) {
-		const struct pk_mixer_elem *m = &mx->master;
-		fprintf(log, "pekskal: Master %ld..%ld", m->min, m->max);
+		fprintf(log, "pekskal: Master '%s' %ld..%ld", mname, m->min, m->max);
 		int lo, hi;
 		if (db_range(m, &lo, &hi))
-			fprintf(log, " (%.2f..%.2f dB)", lo / 100.0, hi / 100.0);
+			fprintf(log, " (procenten över %.2f..%.2f dB, 100 %% = %ld)", lo / 100.0, hi / 100.0, pk_mixer_top(m));
 		fprintf(log, ", nu %ld = %d %%\n", mx->raw, pk_mixer_to_pct(m, mx->raw));
 	}
 	return 0;
@@ -302,7 +361,7 @@ int pk_mixer_find(const char *card_id, bool verbose, FILE *log)
 	return found;
 }
 
-int pk_mixer_open(struct pk_mixer *mx, const char *card_id, bool verbose, FILE *log)
+int pk_mixer_open(struct pk_mixer *mx, const char *card_id, const char *master, bool verbose, FILE *log)
 {
 	memset(mx, 0, sizeof(*mx));
 	mx->fd = -1;
@@ -323,7 +382,7 @@ int pk_mixer_open(struct pk_mixer *mx, const char *card_id, bool verbose, FILE *
 	}
 	if (log)
 		fprintf(log, "pekskal: mixer %s\n", path);
-	if (pk_mixer_attach(mx, fd, NULL, NULL, verbose, log)) {
+	if (pk_mixer_attach(mx, fd, NULL, NULL, master, verbose, log)) {
 		close(fd);
 		mx->fd = -1;
 		return -1;

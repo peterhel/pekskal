@@ -31,7 +31,7 @@ Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root
 
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
               [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
-              [--card-id rt5640] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
+              [--card-id rt5640] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
               [--ctl /run/pekskal/ctl] [--power DEV]
 
 Hemmet visar en ruta per app (så många som ryms mellan textraden och tangentbordet). Listan
@@ -110,8 +110,11 @@ skalet mappar bufferten och kopierar det skadade till appens bild, som för wl_s
 `DMA_BUF_IOCTL_SYNC`. `--verbose` loggar kopieringstiden (snitt och längsta) per 100 bilder.
 
 Volym: skalet läser mixern direkt (`/dev/snd/controlC<N>` för kortet `--card-id`, utan
-libasound) och styr `… Master Playback Volume`, gemensam för högtalare och hörlurar, i procent i
-dB-skala. Volymknapparna (första `/dev/input/event*` med `KEY_VOLUMEUP`, eller `--keys DEV`)
+libasound) och styr en Master, gemensam för högtalare och hörlurar: `--master ELEMENT`, annars det
+första som finns av `… Master Playback Volume` (SOF), `codec_out0 Gain 0 Volume` (SST) och
+kodekens `Speaker Playback Volume` eller `HP Playback Volume`. Volymen är i procent i dB-skala
+över −60..0 dB: 0 % är tyst (elementets min) och 100 % är 0 dB, aldrig förstärkning över det
+(SST:s förstärkning går till +36 dB och distorderar). Volymknapparna (första `/dev/input/event*` med `KEY_VOLUMEUP`, eller `--keys DEV`)
 stegar 6 %, upprepar efter 400 ms och sedan var 120 ms; båda samtidigt eller ned till 0 = tyst.
 Vid ändring syns en volymlist under textraden i 1,5 s, där tryck och drag ändrar volymen; på
 hemmet visar högtalarfältet till höger i textraden nivån och visar listen vid tryck. Hörlurar in

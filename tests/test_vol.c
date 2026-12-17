@@ -89,10 +89,14 @@ static void test_pct_db(void)
 	int cdb;
 	CHECK(pk_mixer_db(&e, 180, &cdb) && cdb == 0);
 	CHECK(pk_mixer_db(&e, 0, &cdb) && cdb == -9000);
-	/* 90 dB är mer än 24: kubiskt, så att 50 % blir omkring -18 dB och inte -45. */
+	/* Fönstret är -60..0 dB, mer än 24: kubiskt, så att 50 % blir omkring -15,5 dB och inte -30. */
 	long r50 = pk_mixer_from_pct(&e, 50);
 	CHECK(pk_mixer_db(&e, r50, &cdb));
-	CHECK(cdb > -1900 && cdb < -1700);
+	CHECK(cdb > -1650 && cdb < -1450);
+	/* 1 % är omkring -60 dB, inte -90; det under är 1 % tillbaka. */
+	CHECK(pk_mixer_db(&e, pk_mixer_from_pct(&e, 1), &cdb));
+	CHECK(cdb > -6000 && cdb < -5500);
+	CHECK_EQ(pk_mixer_to_pct(&e, 1), 1);
 	CHECK(abs(pk_mixer_to_pct(&e, r50) - 50) <= 1); /* steg om 0,5 dB */
 	CHECK_EQ(pk_mixer_from_pct(&e, 0), 0);
 	CHECK_EQ(pk_mixer_from_pct(&e, 100), 180);
@@ -132,6 +136,48 @@ static void test_pct_db(void)
 	CHECK_EQ(b.db, PK_DB_NONE);
 }
 
+/* SST:s förstärkning: -144..+36 dB i steg om 0,1 dB. 100 % är 0 dB, aldrig mer. */
+static const unsigned sst_tlv[] = { SNDRV_CTL_TLVT_DB_SCALE, 8, (unsigned)-14400, 10 };
+
+static void test_pct_top(void)
+{
+	struct pk_mixer_elem e = { .numid = 1, .min = -1440, .max = 360 };
+	pk_mixer_parse_tlv(&e, sst_tlv, sizeof(sst_tlv));
+	CHECK_EQ(e.db, PK_DB_SCALE);
+	CHECK_EQ(pk_mixer_top(&e), 0);
+	CHECK_EQ(pk_mixer_from_pct(&e, 100), 0);
+	CHECK_EQ(pk_mixer_from_pct(&e, 250), 0);
+	CHECK_EQ(pk_mixer_from_pct(&e, 0), -1440);
+	CHECK_EQ(pk_mixer_to_pct(&e, -1440), 0);
+	CHECK_EQ(pk_mixer_to_pct(&e, 0), 100);
+	CHECK_EQ(pk_mixer_to_pct(&e, 360), 100); /* någon annan har förstärkt: fullt */
+	CHECK_EQ(pk_mixer_to_pct(&e, -1000), 1); /* -100 dB: under fönstret, men inte tyst */
+	int cdb;
+	CHECK(pk_mixer_db(&e, pk_mixer_from_pct(&e, 1), &cdb));
+	CHECK(cdb > -6000 && cdb < -5500);
+	CHECK(pk_mixer_db(&e, pk_mixer_from_pct(&e, 50), &cdb));
+	CHECK(cdb > -1650 && cdb < -1450);
+	long prev = -1441;
+	for (int p = 0; p <= 100; p++) {
+		long r = pk_mixer_from_pct(&e, p);
+		CHECK(r > prev);
+		CHECK(r <= 0);
+		prev = r;
+		CHECK_EQ(pk_mixer_to_pct(&e, r), p);
+	}
+	/* MINMAX över 0 dB: toppen är det sista värdet som inte är över 0 dB. */
+	struct pk_mixer_elem m = { .numid = 1, .min = 0, .max = 30, .db = PK_DB_MINMAX, .db_min = -2400, .db_max = 600 };
+	CHECK_EQ(pk_mixer_top(&m), 24);
+	CHECK_EQ(pk_mixer_from_pct(&m, 100), 24);
+	CHECK_EQ(pk_mixer_to_pct(&m, 12), 50);
+	/* Allt över 0 dB eller allt under -60 dB: hela omfånget, inget tak. */
+	struct pk_mixer_elem up = { .numid = 1, .min = 0, .max = 10, .db = PK_DB_SCALE, .db_min = 100, .db_step = 100 };
+	CHECK_EQ(pk_mixer_top(&up), 10);
+	struct pk_mixer_elem low = { .numid = 1, .min = 0, .max = 10, .db = PK_DB_SCALE, .db_min = -9000, .db_step = 100 };
+	CHECK_EQ(pk_mixer_top(&low), 10);
+	CHECK_EQ(pk_mixer_to_pct(&low, 5), 50);
+}
+
 /* ---- Falskt kort ---- */
 
 struct fake_elem {
@@ -153,6 +199,21 @@ struct fake_card {
 };
 
 static const unsigned sof_tlv[] = { SNDRV_CTL_TLVT_DB_SCALE, 8, (unsigned)-9000, 50 | SNDRV_CTL_TLVD_DB_SCALE_MUTE };
+
+/* Som plattan under SST: kortets Master är DSP:ns förstärkning, switcharna kodekens. */
+static void fake_init_sst(struct fake_card *f, bool tlv)
+{
+	memset(f, 0, sizeof(*f));
+	f->e[f->n++] = (struct fake_elem){ "codec_in0 Gain 0 Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, -1440, 360, NULL, 0, { 0 } };
+	f->e[f->n++] = (struct fake_elem){ "HP Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	f->e[f->n++] = (struct fake_elem){ PK_MIXER_SST_GAIN, SNDRV_CTL_ELEM_TYPE_INTEGER, 2, -1440, 360,
+					   tlv ? sst_tlv : NULL, tlv ? sizeof(sst_tlv) : 0, { -200, -200 } };
+	f->e[f->n++] = (struct fake_elem){ "Speaker Playback Volume", SNDRV_CTL_ELEM_TYPE_INTEGER, 2, 0, 39, NULL, 0, { 31, 31 } };
+	f->e[f->n++] = (struct fake_elem){ "Speaker Playback Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 1, 0, 1, NULL, 0, { 1 } };
+	f->e[f->n++] = (struct fake_elem){ "Speaker Channel Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 2, 0, 1, NULL, 0, { 1, 1 } };
+	f->e[f->n++] = (struct fake_elem){ "HP Playback Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 1, 0, 1, NULL, 0, { 0 } };
+	f->e[f->n++] = (struct fake_elem){ "HP Channel Switch", SNDRV_CTL_ELEM_TYPE_BOOLEAN, 2, 0, 1, NULL, 0, { 0, 0 } };
+}
 
 static void fake_init(struct fake_card *f)
 {
@@ -267,22 +328,23 @@ static int fake_ioctl(void *ctx, unsigned long req, void *arg)
 }
 
 /* Mixern på det falska kortet; skalets ände av socketpairen blir mx->fd. */
-static int fake_attach_log(struct fake_card *f, struct pk_mixer *mx, bool verbose, FILE *log)
+static int fake_attach_master(struct fake_card *f, struct pk_mixer *mx, const char *master, bool verbose, FILE *log)
 {
 	int sv[2];
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv))
 		return -1;
 	f->ev = sv[1];
-	return pk_mixer_attach(mx, sv[0], fake_ioctl, f, verbose, log);
+	return pk_mixer_attach(mx, sv[0], fake_ioctl, f, master, verbose, log);
+}
+
+static int fake_attach_log(struct fake_card *f, struct pk_mixer *mx, bool verbose, FILE *log)
+{
+	return fake_attach_master(f, mx, NULL, verbose, log);
 }
 
 static int fake_attach(struct fake_card *f, struct pk_mixer *mx)
 {
-	int sv[2];
-	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv))
-		return -1;
-	f->ev = sv[1];
-	return pk_mixer_attach(mx, sv[0], fake_ioctl, f, true, stderr);
+	return fake_attach_master(f, mx, NULL, true, stderr);
 }
 
 static void fake_finish(struct fake_card *f, struct pk_mixer *mx)
@@ -341,6 +403,66 @@ static void test_mixer(void)
 	CHECK_EQ(pk_mixer_set_switch(&mx, PK_MIX_SPK, false), 0);
 	CHECK_EQ(f.writes, w);
 	fake_finish(&f, &mx);
+}
+
+/* Listan: '… Master Playback Volume', SST:s förstärkning, Speaker, HP; --master vinner. */
+static void test_mixer_master_list(void)
+{
+	struct fake_card f;
+	struct pk_mixer mx;
+	FILE *log = fopen("/dev/null", "w");
+	/* SST med TLV: förstärkningen, inte inspelningens med samma slut, inte kodekens. */
+	fake_init_sst(&f, true);
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 3);
+	CHECK_EQ(mx.master.db, PK_DB_SCALE);
+	CHECK_EQ(mx.master.db_min, -14400);
+	CHECK_EQ(mx.raw, -200);
+	CHECK_EQ(mx.sw[PK_MIX_HP_CH].numid, 8);
+	/* 100 % skriver 0 dB (värdet 0), inte +36 dB. */
+	CHECK_EQ(pk_mixer_set_master(&mx, pk_mixer_from_pct(&mx.master, 100)), 0);
+	CHECK_EQ(f.e[2].val[0], 0);
+	CHECK_EQ(f.e[2].val[1], 0);
+	CHECK_EQ(pk_mixer_set_master(&mx, pk_mixer_from_pct(&mx.master, 0)), 0);
+	CHECK_EQ(f.e[2].val[0], -1440);
+	fake_finish(&f, &mx);
+	/* Utan TLV: samma dB-skala antas. */
+	fake_init_sst(&f, false);
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 3);
+	CHECK_EQ(mx.master.db, PK_DB_SCALE);
+	CHECK_EQ(mx.master.db_step, 10);
+	CHECK_EQ(pk_mixer_from_pct(&mx.master, 100), 0);
+	fake_finish(&f, &mx);
+	/* --master vinner; finns den inte gäller listan. */
+	fake_init_sst(&f, true);
+	CHECK_EQ(fake_attach_master(&f, &mx, "HP Playback Volume", false, log), 0);
+	CHECK_EQ(mx.master.numid, 2);
+	CHECK_EQ(mx.master.max, 39);
+	fake_finish(&f, &mx);
+	fake_init_sst(&f, true);
+	CHECK_EQ(fake_attach_master(&f, &mx, "Finns inte", false, log), 0);
+	CHECK_EQ(mx.master.numid, 3);
+	fake_finish(&f, &mx);
+	/* Ingen förstärkning: kodekens Speaker före HP. */
+	fake_init_sst(&f, true);
+	f.e[2].name = "codec_out1 Gain 0 Volume";
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 4);
+	fake_finish(&f, &mx);
+	fake_init_sst(&f, true);
+	f.e[2].name = "codec_out1 Gain 0 Volume";
+	f.e[3].name = "Speaker Volume";
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 2);
+	fake_finish(&f, &mx);
+	/* SOF med en förstärkning också: Master Playback Volume först, var den än står. */
+	fake_init(&f);
+	f.e[0] = (struct fake_elem){ PK_MIXER_SST_GAIN, SNDRV_CTL_ELEM_TYPE_INTEGER, 2, -1440, 360, sst_tlv, sizeof(sst_tlv), { 0 } };
+	CHECK_EQ(fake_attach_master(&f, &mx, NULL, false, log), 0);
+	CHECK_EQ(mx.master.numid, 2);
+	fake_finish(&f, &mx);
+	fclose(log);
 }
 
 /* Linjär reserv: en rad med --verbose (och bara då) om varför dB-skalan saknas. */
@@ -1654,7 +1776,9 @@ int main(void)
 	test_metakey();
 	test_pct_linear();
 	test_pct_db();
+	test_pct_top();
 	test_mixer();
+	test_mixer_master_list();
 	test_mixer_linear_log();
 	test_volkeys();
 	test_volbar();
