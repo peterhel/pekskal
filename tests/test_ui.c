@@ -14,6 +14,7 @@
 #include "icon.h"
 #include "kbd.h"
 #include "pngw.h"
+#include "recent.h"
 #include "surface.h"
 #include "timelog.h"
 #include "ui_bar.h"
@@ -1161,6 +1162,79 @@ static void write_file(const char *path, const char *text)
 	}
 }
 
+static void test_recent(void)
+{
+	struct pk_recent r = { .n = 0 };
+	pk_recent_touch(&r, "A");
+	pk_recent_touch(&r, "B");
+	pk_recent_touch(&r, "C");
+	CHECK(r.dirty);
+	CHECK_EQ(r.n, 3);
+	CHECK_EQ(pk_recent_rank(&r, "C"), 0);
+	CHECK_EQ(pk_recent_rank(&r, "A"), 2);
+	CHECK_EQ(pk_recent_rank(&r, "D"), -1);
+	/* Visas en igen flyttas den först; de andra behåller sin ordning. */
+	pk_recent_touch(&r, "A");
+	CHECK(!strcmp(r.name[0], "A") && !strcmp(r.name[1], "C") && !strcmp(r.name[2], "B"));
+	CHECK_EQ(r.n, 3);
+	/* Full: den äldsta faller bort. */
+	struct pk_recent full = { .n = 0 };
+	for (int i = 0; i < PK_RECENT_MAX + 2; i++) {
+		char name[16];
+		snprintf(name, sizeof(name), "App%d", i);
+		pk_recent_touch(&full, name);
+	}
+	CHECK_EQ(full.n, PK_RECENT_MAX);
+	CHECK_EQ(pk_recent_rank(&full, "App1"), -1);
+	CHECK_EQ(pk_recent_rank(&full, "App2"), PK_RECENT_MAX - 1);
+	CHECK_EQ(pk_recent_rank(&full, "App17"), 0);
+
+	/* Sparad och läst igen: samma ordning; katalogen skapas; ingen .ny kvar. */
+	char dir[256], path[300], tmp[310];
+	snprintf(dir, sizeof(dir), "%s/pk-senast-XXXXXX", tmpdir());
+	if (!mkdtemp(dir)) {
+		CHECK(!"mkdtemp");
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/lib/senast", dir);
+	snprintf(tmp, sizeof(tmp), "%s.ny", path);
+	CHECK_EQ(pk_recent_save(&r, path, stderr), 0);
+	CHECK(!r.dirty);
+	CHECK(access(tmp, F_OK) != 0);
+	struct pk_recent back = { .n = 0 };
+	CHECK_EQ(pk_recent_load(&back, path, stderr), 0);
+	CHECK_EQ(back.n, 3);
+	CHECK(!strcmp(back.name[0], "A") && !strcmp(back.name[1], "C") && !strcmp(back.name[2], "B"));
+	CHECK(!back.dirty);
+	/* En fil skriven för hand: tomma rader, dubbletter och för långa rader hoppas över. */
+	char longname[PK_APP_NAME_MAX + 10], text[200];
+	memset(longname, 'x', sizeof(longname) - 1);
+	longname[sizeof(longname) - 1] = 0;
+	snprintf(text, sizeof(text), "Spel\n\n%s\nSpel\nMusik", longname);
+	write_file(path, text);
+	CHECK_EQ(pk_recent_load(&back, path, stderr), 0);
+	CHECK_EQ(back.n, 2);
+	CHECK(!strcmp(back.name[0], "Spel") && !strcmp(back.name[1], "Musik"));
+	/* Saknad fil: -1 utan rad; listan orörd. Går inte att skriva: -1 och en rad. */
+	char *errbuf = NULL;
+	size_t errlen = 0;
+	FILE *err = open_memstream(&errbuf, &errlen);
+	snprintf(tmp, sizeof(tmp), "%s/finns-inte", dir);
+	CHECK_EQ(pk_recent_load(&back, tmp, err), -1);
+	CHECK_EQ(back.n, 2);
+	snprintf(tmp, sizeof(tmp), "%s/finns/inte/senast", dir);
+	back.dirty = true;
+	CHECK_EQ(pk_recent_save(&back, tmp, err), -1);
+	CHECK(back.dirty);
+	fclose(err);
+	CHECK_EQ(count_lines(errbuf), 1);
+	free(errbuf);
+	unlink(path);
+	snprintf(tmp, sizeof(tmp), "%s/lib", dir);
+	rmdir(tmp);
+	rmdir(dir);
+}
+
 static void test_appwatch(void)
 {
 	char dir[256], conf[300], other[300], tmp[300], missing[300];
@@ -1312,6 +1386,7 @@ int main(void)
 {
 	test_applist();
 	test_appwatch();
+	test_recent();
 	test_icon_find();
 	test_icon_load();
 	test_home_icons();
