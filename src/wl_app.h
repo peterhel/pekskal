@@ -25,7 +25,10 @@
  *   högerklick, drag = vänster nere; ändras flaggan i listan gäller det direkt;
  * - när en app med '|ljud' startas (inte när en som redan kör visas) får pkspelare 'release' på
  *   audio_sock: den släpper ljudkortet och avslutar sig, så att libmpv och ffmpeg (~54 MB) går
- *   tillbaka. Skalet väntar inte på svaret; ett fel (ingen pkspelare) blir en rad på stderr.
+ *   tillbaka. Skalet väntar inte på svaret; ett fel (ingen pkspelare) blir en rad på stderr;
+ * - med cgroups (pk_app.cg) startas varje app i en egen cgroup (cgroup.h), och pk_app_freeze
+ *   fryser dem när skärmen släcks, utom appar med '|bakgrund'. En klient som skalet inte startat
+ *   fryses inte (en rad på stderr). En app som stängs tinas först.
  */
 #ifndef PK_WL_APP_H
 #define PK_WL_APP_H
@@ -33,6 +36,7 @@
 #include <stdbool.h>
 
 #include "applist.h"
+#include "cgroup.h"
 #include "timelog.h"
 #include "ui_bar.h"
 #include "ui_shell.h"
@@ -65,6 +69,8 @@ struct pk_app_entry {
 	pid_t pid;                /* startad process som lever, 0 = ingen */
 	bool launching;           /* startad men har inte visat något än */
 	int closing;              /* 0 = nej, 1 = close skickad, 2 = SIGTERM skickad */
+	bool in_cg;               /* startad i en egen cgroup (pk_app.cg) */
+	bool frozen;              /* dess cgroup är fryst */
 	struct wl_event_source *launch_timer, *close_timer;
 };
 
@@ -83,6 +89,7 @@ struct pk_app {
 	int launch_ms, close_ms, term_ms, remap_ms; /* PK_APP_*_MS; tester kortar dem */
 	struct wl_event_source *remap_timer; /* den visade har avkartats: Hem när den löper ut */
 	const char *audio_sock; /* PK_APP_AUDIO_SOCK; NULL = skicka inget */
+	struct pk_cgroup *cg;   /* apparnas cgroups, NULL = inga (fryses inte) */
 	/* Ett dött barn som inte är någon app (pk_app_reap), NULL = inget */
 	void (*reap_cb)(void *data, pid_t pid, int status);
 	void *reap_data;
@@ -124,6 +131,9 @@ void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev);
 /* Windows-knappen trycktes ned: visa raden (liggande app), gå Hem (raden syns redan, eller en
  * stående app) eller inget (hemmet). Vad som hände. */
 enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us);
+/* Frys (skärmen av) eller tina alla appar som skalet startat i en cgroup, utom '|bakgrund'.
+ * Antalet frysta efteråt. */
+int pk_app_freeze(struct pk_app *a, bool frozen);
 /* Klockan har gått: göm raden om dess tid är ute. */
 void pk_app_tick(struct pk_app *a, uint64_t now_us);
 /* När pk_app_tick ska köras härnäst, 0 = aldrig. */

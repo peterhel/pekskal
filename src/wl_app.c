@@ -150,6 +150,34 @@ static int on_close_timeout(void *data)
 	return 0;
 }
 
+static void thaw(struct pk_app_entry *e)
+{
+	if (e->frozen && !pk_cg_freeze(e->a->cg, index_of(e->a, e), false))
+		fprintf(stderr, "pekskal: tinar %s\n", e->name);
+	e->frozen = false;
+}
+
+int pk_app_freeze(struct pk_app *a, bool frozen)
+{
+	int n = 0;
+	for (int i = 0; i < PK_APP_MAX; i++) {
+		struct pk_app_entry *e = &a->e[i];
+		if (!e->used)
+			continue;
+		if (!frozen) {
+			thaw(e);
+		} else if (e->unknown && e->client) {
+			fprintf(stderr, "pekskal: %s (en klient som skalet inte startat) fryses inte\n", e->name);
+		} else if (e->pid && !e->frozen && !e->background && e->in_cg && !e->closing) {
+			e->frozen = !pk_cg_freeze(a->cg, i, true);
+			if (e->frozen)
+				fprintf(stderr, "pekskal: fryser %s\n", e->name);
+		}
+		n += e->frozen;
+	}
+	return n;
+}
+
 void pk_app_close(struct pk_app *a, int i)
 {
 	if (i < 0 || i >= PK_APP_MAX || !a->e[i].used)
@@ -161,6 +189,7 @@ void pk_app_close(struct pk_app *a, int i)
 		a->pending = -1;
 	if ((!e->client && !e->pid) || e->closing)
 		return;
+	thaw(e); /* close och SIGTERM ska kunna tas emot */
 	if (!e->close_timer)
 		e->close_timer = pk_wl_add_timer(a->wl, on_close_timeout, e);
 	e->closing = 1;
@@ -213,7 +242,10 @@ static void launch(struct pk_app_entry *e)
 	pk_wl_set_mouse(a->wl, c, e->mouse);
 	if (e->audio && a->audio_sock)
 		pk_app_release_audio(a->audio_sock);
-	pid_t pid = pk_launch(e->cmd, &a->user, sv[1]);
+	char cg[PK_CG_PATH_MAX + 16];
+	e->in_cg = a->cg && !pk_cg_app_dir(a->cg, index_of(a, e), cg, sizeof(cg));
+	e->frozen = false;
+	pid_t pid = pk_launch(e->cmd, &a->user, sv[1], e->in_cg ? cg : NULL);
 	close(sv[1]); /* barnet har sin kopia; dör det får servern HUP och släpper klienten */
 	if (pid < 0)
 		return;
@@ -471,6 +503,10 @@ void pk_app_reap(struct pk_app *a)
 			continue;
 		}
 		e->pid = 0;
+		e->frozen = false;
+		if (e->in_cg)
+			pk_cg_remove(a->cg, index_of(a, e));
+		e->in_cg = false;
 		const char *early = e->launching ? " innan den visat något" : "";
 		if (WIFEXITED(status))
 			fprintf(stderr, "pekskal: %s (pid %d) avslutades med status %d%s\n", e->name, (int)pid,

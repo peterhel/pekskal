@@ -9,12 +9,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <linux/input.h>
 
 #include "audio.h"
+#include "cgroup.h"
 #include "display_priv.h"
 #include "power.h"
 #include "powerkey.h"
@@ -705,6 +708,200 @@ static void test_exec_grab(void)
 	free(text);
 }
 
+static void put(const char *path, const char *text)
+{
+	FILE *f = fopen(path, "w");
+	CHECK(f != NULL);
+	if (f) {
+		fputs(text, f);
+		fclose(f);
+	}
+}
+
+/* Innehållet i path, "" om den inte finns. */
+static const char *got(const char *path)
+{
+	static char buf[256];
+	buf[0] = 0;
+	FILE *f = fopen(path, "r");
+	if (f) {
+		size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+		buf[n] = 0;
+		fclose(f);
+	}
+	return buf;
+}
+
+/* En falsk cgroupfs: katalogerna som kärnan skulle ha fyllt med cgroup.freeze och cgroup.procs. */
+static void fake_cg_files(const char *dir)
+{
+	char path[512];
+	snprintf(path, sizeof(path), "%s/cgroup.freeze", dir);
+	put(path, "0"); /* som kärnans: en skrivning ersätter värdet */
+	snprintf(path, sizeof(path), "%s/cgroup.procs", dir);
+	put(path, "");
+}
+
+/* Apparnas cgroups mot en falsk cgroupfs: egen cgroup ur /proc/self/cgroup, städning efter ett
+ * tidigare skal, barnet som lägger sig i sin cgroup, frys och tina. */
+static void test_cgroup(void)
+{
+	char root[] = "cg_XXXXXX", path[512], dir[256];
+	CHECK(mkdtemp(root) != NULL);
+
+	/* /proc/self/cgroup: bara v2-raden räknas. */
+	snprintf(path, sizeof(path), "%s/self", root);
+	put(path, "1:name=systemd:/x\n0::/system.slice/pekskal.service\n");
+	CHECK_EQ(pk_cg_own(path, "/sys/fs/cgroup", dir, sizeof(dir)), 0);
+	CHECK(!strcmp(dir, "/sys/fs/cgroup/system.slice/pekskal.service"));
+	put(path, "0::/\n");
+	CHECK_EQ(pk_cg_own(path, "/sys/fs/cgroup", dir, sizeof(dir)), 0);
+	CHECK(!strcmp(dir, "/sys/fs/cgroup"));
+	put(path, "1:cpu:/x\n");
+	CHECK_EQ(pk_cg_own(path, "/sys/fs/cgroup", dir, sizeof(dir)), -1);
+
+	/* Ett tidigare skal lämnade app-3 fryst (med en process kvar: står kvar, tinad) och app-5 tom. */
+	snprintf(dir, sizeof(dir), "%s/cg", root);
+	mkdir(dir, 0755);
+	snprintf(path, sizeof(path), "%s/app-3", dir);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/app-3/cgroup.freeze", dir);
+	put(path, "1");
+	snprintf(path, sizeof(path), "%s/app-5", dir);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/annan", dir);
+	mkdir(path, 0755);
+	struct pk_cgroup cg;
+	FILE *log = fopen("/dev/null", "w");
+	CHECK_EQ(pk_cg_init(&cg, "", log), -1);
+	CHECK(!cg.ok);
+	char out[256];
+	CHECK_EQ(pk_cg_app_dir(&cg, 0, out, sizeof(out)), -1); /* av: ingen cgroup */
+	CHECK_EQ(pk_cg_init(&cg, dir, log), 0);
+	CHECK(cg.ok);
+	snprintf(path, sizeof(path), "%s/app-3/cgroup.freeze", dir);
+	CHECK(!strcmp(got(path), "0"));
+	snprintf(path, sizeof(path), "%s/app-5", dir);
+	CHECK(access(path, F_OK) != 0);
+	snprintf(path, sizeof(path), "%s/annan", dir);
+	CHECK_EQ(access(path, F_OK), 0); /* inte vår */
+
+	/* Appens cgroup; barnet lägger sig där ('0' till cgroup.procs) före exec. */
+	CHECK_EQ(pk_cg_app_dir(&cg, 1, out, sizeof(out)), 0);
+	snprintf(path, sizeof(path), "%s/app-1", dir);
+	CHECK(!strcmp(out, path));
+	CHECK_EQ(pk_cg_app_dir(&cg, 1, out, sizeof(out)), 0); /* finns redan: samma */
+	fake_cg_files(out);
+	struct pk_launch_user u;
+	CHECK_EQ(pk_launch_user(&u, "nobody"), 0);
+	int sv[2];
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
+	pid_t pid = pk_launch("exit 0", &u, sv[1], out);
+	CHECK(pid > 0);
+	int st = -1;
+	waitpid(pid, &st, 0);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	close(sv[0]);
+	close(sv[1]);
+	snprintf(path, sizeof(path), "%s/cgroup.procs", out);
+	CHECK(!strcmp(got(path), "0"));
+
+	/* Frys och tina. */
+	CHECK_EQ(pk_cg_freeze(&cg, 1, true), 0);
+	snprintf(path, sizeof(path), "%s/cgroup.freeze", out);
+	CHECK(!strcmp(got(path), "1"));
+	CHECK_EQ(pk_cg_freeze(&cg, 1, false), 0);
+	CHECK(!strcmp(got(path), "0"));
+	CHECK_EQ(pk_cg_freeze(&cg, 7, true), -1); /* finns inte */
+
+	/* Tom cgroup tas bort när appen gått. */
+	CHECK_EQ(pk_cg_app_dir(&cg, 2, out, sizeof(out)), 0);
+	pk_cg_remove(&cg, 2);
+	CHECK(access(out, F_OK) != 0);
+
+	/* Vid avslut: allt tinas, de tomma tas bort. */
+	CHECK_EQ(pk_cg_app_dir(&cg, 4, out, sizeof(out)), 0);
+	snprintf(path, sizeof(path), "%s/app-1/cgroup.freeze", dir);
+	put(path, "1");
+	pk_cg_finish(&cg);
+	CHECK(!cg.ok);
+	CHECK(!strcmp(got(path), "0"));
+	CHECK(access(out, F_OK) != 0);
+	fclose(log);
+	snprintf(path, sizeof(path), "rm -rf %s", root);
+	CHECK_EQ(system(path), 0);
+}
+
+/* Skärmen av: apparna i en egen cgroup fryses, utom '|bakgrund', inte okända klienter och inte en
+ * app som stängs; tinas när skärmen tänds och när appen stängs. */
+static void test_app_freeze(void)
+{
+	if (rig_open())
+		return;
+	char root[] = "cgapp_XXXXXX", out[256], path[512];
+	CHECK(mkdtemp(root) != NULL);
+	struct pk_cgroup cg;
+	CHECK_EQ(pk_cg_init(&cg, root, logf), 0);
+	S.app.cg = &cg;
+	struct pk_app_entry *e = S.app.e;
+	/* Tre appar som kör, i var sin cgroup; 1 är '|bakgrund'. */
+	for (int i = 0; i < 3; i++) {
+		e[i].used = true;
+		snprintf(e[i].name, sizeof(e[i].name), "app%d", i);
+		e[i].pid = 100000 + i; /* skördas aldrig: bara en markering */
+		CHECK_EQ(pk_cg_app_dir(&cg, i, out, sizeof(out)), 0);
+		fake_cg_files(out);
+		e[i].in_cg = true;
+	}
+	e[1].background = true;
+	/* En okänd klient (inte startad av skalet): ingen cgroup. */
+	e[3].used = e[3].unknown = true;
+	e[3].client = (struct wl_client *)&cg; /* bara icke-NULL; används inte */
+
+	CHECK_EQ(pk_app_freeze(&S.app, true), 2);
+	CHECK(e[0].frozen && !e[1].frozen && e[2].frozen && !e[3].frozen);
+	snprintf(path, sizeof(path), "%s/app-0/cgroup.freeze", root);
+	CHECK(!strcmp(got(path), "1"));
+	snprintf(path, sizeof(path), "%s/app-1/cgroup.freeze", root);
+	CHECK(!strcmp(got(path), "0")); /* orörd */
+	CHECK_EQ(pk_app_freeze(&S.app, true), 2); /* igen: inget nytt */
+	e[3].client = NULL;
+	e[3].used = e[3].unknown = false;
+
+	/* Skärmen på: alla tinas. app2 har gått under tiden. */
+	e[2].pid = 0;
+	snprintf(path, sizeof(path), "%s/app-2/cgroup.freeze", root);
+	pk_app_freeze(&S.app, false);
+	CHECK(!strcmp(got(path), "0"));
+	CHECK(!e[0].frozen && !e[2].frozen);
+	snprintf(path, sizeof(path), "%s/app-0/cgroup.freeze", root);
+	CHECK(!strcmp(got(path), "0"));
+
+	/* Skärmen av igen (app2 kör inte: fryses inte), och app0 stängs: tinas innan close. */
+	CHECK_EQ(pk_app_freeze(&S.app, true), 1);
+	CHECK(e[0].frozen);
+	pid_t child = fork();
+	if (child == 0) {
+		pause();
+		_exit(0);
+	}
+	e[0].pid = child;
+	pk_app_close(&S.app, 0);
+	CHECK(!e[0].frozen);
+	CHECK(!strcmp(got(path), "0"));
+	kill(child, SIGKILL);
+	waitpid(child, NULL, 0);
+	for (int i = 0; i < 3; i++) {
+		e[i].pid = 0;
+		e[i].in_cg = false;
+	}
+	S.app.cg = NULL;
+	pk_cg_finish(&cg);
+	rig_close();
+	snprintf(path, sizeof(path), "rm -rf %s", root);
+	CHECK_EQ(system(path), 0);
+}
+
 int main(void)
 {
 	signal(SIGPIPE, SIG_IGN);
@@ -716,6 +913,8 @@ int main(void)
 	test_restart_shell();
 	test_restart_audio();
 	test_exec_grab();
+	test_cgroup();
+	test_app_freeze();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;
