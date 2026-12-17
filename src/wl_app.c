@@ -36,11 +36,11 @@ static struct pk_app_entry *by_pid(struct pk_app *a, pid_t pid)
 	return NULL;
 }
 
-/* Rutans markeringar: kör (process eller klient), startar. */
+/* Rutans markeringar: kör (process eller klient), stängs. */
 static void update_tile(struct pk_app_entry *e)
 {
 	struct pk_app *a = e->a;
-	pk_home_set_tile_state(&a->ui->home, index_of(a, e), e->pid > 0 || e->client, e->launching, e->closing);
+	pk_home_set_tile_state(&a->ui->home, index_of(a, e), e->pid > 0 || e->client, e->closing);
 }
 
 static void clear_entry(struct pk_app_entry *e)
@@ -119,6 +119,16 @@ void pk_app_set_recent_path(struct pk_app *a, const char *path)
 		push_recent(a);
 }
 
+static void hide_loader(struct pk_app *a)
+{
+	if (a->loading < 0)
+		return;
+	a->loading = -1;
+	if (a->fail_timer)
+		wl_event_source_timer_update(a->fail_timer, 0);
+	pk_load_hide(&a->load);
+}
+
 void pk_app_show(struct pk_app *a, int i)
 {
 	struct pk_app_entry *e = i >= 0 && i < PK_APP_MAX && a->e[i].used && a->e[i].client ? &a->e[i] : NULL;
@@ -130,6 +140,7 @@ void pk_app_show(struct pk_app *a, int i)
 	}
 	a->cur = e ? i : -1;
 	a->pending = -1; /* det som visas nu gäller, inte en start som ännu inte mappat */
+	hide_loader(a);
 	if (a->remap_timer)
 		wl_event_source_timer_update(a->remap_timer, 0);
 	pk_bar_hide(&a->bar);
@@ -163,14 +174,62 @@ static void set_launching(struct pk_app_entry *e, bool on)
 	update_tile(e);
 }
 
+/* Laddaren står kvar så länge appen lever; här bara en rad om att den dröjer. */
 static int on_launch_timeout(void *data)
 {
 	struct pk_app_entry *e = data;
-	if (e->launching) {
+	if (e->launching)
 		fprintf(stderr, "pekskal: %s har inte visat något på %.1f s\n", e->name, e->a->launch_ms / 1000.0);
-		set_launching(e, false);
-	}
 	return 0;
+}
+
+static int on_fail_timeout(void *data)
+{
+	struct pk_app *a = data;
+	if (a->loading >= 0 && a->load.failed)
+		pk_app_show(a, -1);
+	return 0;
+}
+
+/* Laddaren för e, i dess läge, i stället för det som visas. Hem och × i textraden (stående) och
+ * Windows-knappens rad (liggande) gäller laddaren som en app. */
+static void show_loader(struct pk_app *a, struct pk_app_entry *e)
+{
+	int i = index_of(a, e);
+	if (a->loading == i)
+		return;
+	if (a->cur >= 0)
+		pk_app_show(a, -1);
+	else
+		hide_loader(a);
+	a->pending = i;
+	const struct pk_home *h = &a->ui->home;
+	if (pk_load_show(&a->load, e->name, e->color, h->tile[i].icon_big, h->big_w, h->big_h, e->landscape, pk_now_us())) {
+		fprintf(stderr, "pekskal: ingen laddare för %s (slut på minne)\n", e->name);
+	} else {
+		a->loading = i;
+		pk_home_set_app_shown(&a->ui->home, e->name);
+	}
+	/* Visad från början (fast appytan är dold tills den mappar), så att första bilden kopieras. */
+	if (e->client)
+		pk_wl_show(a->wl, e->client);
+}
+
+/* e startade inte: processen och klienten är borta. Visades dess laddare: felet, sedan Hem. */
+static void launch_failed(struct pk_app_entry *e)
+{
+	struct pk_app *a = e->a;
+	set_launching(e, false);
+	if (a->loading != index_of(a, e) || e->closing)
+		return;
+	pk_load_fail(&a->load, e->name);
+	a->pending = -1;
+	if (!a->fail_timer)
+		a->fail_timer = pk_wl_add_timer(a->wl, on_fail_timeout, a);
+	if (a->fail_timer)
+		wl_event_source_timer_update(a->fail_timer, a->fail_ms > 0 ? a->fail_ms : 1);
+	else
+		pk_app_show(a, -1);
 }
 
 /* close fick inte appen att gå (eller den har inget fönster att få close på): SIGTERM till
@@ -210,6 +269,7 @@ static void thaw(struct pk_app_entry *e)
 int pk_app_freeze(struct pk_app *a, bool frozen)
 {
 	int n = 0;
+	a->asleep = frozen;
 	for (int i = 0; i < PK_APP_MAX; i++) {
 		struct pk_app_entry *e = &a->e[i];
 		if (!e->used)
@@ -239,7 +299,7 @@ void pk_app_close(struct pk_app *a, int i)
 	if (i < 0 || i >= PK_APP_MAX || !a->e[i].used)
 		return;
 	struct pk_app_entry *e = &a->e[i];
-	if (a->cur == i)
+	if (a->cur == i || a->loading == i)
 		pk_app_show(a, -1);
 	if (a->pending == i)
 		a->pending = -1;
@@ -250,8 +310,13 @@ void pk_app_close(struct pk_app *a, int i)
 		e->close_timer = pk_wl_add_timer(a->wl, on_close_timeout, e);
 	e->closing = 1;
 	update_tile(e);
-	/* Inget fönster som kan få close (klienten borta men processen lever, eller inget
-	 * mappat): direkt till signalerna. */
+	/* Startar den fortfarande, eller finns inget fönster som kan få close (klienten borta men
+	 * processen lever, eller inget mappat): direkt till signalerna. */
+	if (e->launching) {
+		fprintf(stderr, "pekskal: avbryter starten av %s\n", e->name);
+		on_close_timeout(e);
+		return;
+	}
 	if (!e->client || !pk_wl_close(a->wl, e->client)) {
 		fprintf(stderr, "pekskal: stänger %s, som inte har något fönster\n", e->name);
 		on_close_timeout(e);
@@ -313,13 +378,9 @@ static void launch(struct pk_app_entry *e, bool show)
 	if (!e->launch_timer)
 		e->launch_timer = pk_wl_add_timer(a->wl, on_launch_timeout, e);
 	set_launching(e, true);
-	if (!show)
-		return;
-	/* Visas när den mappar. Syns hemmet: visad från början (fast appytan är dold tills den
-	 * mappar), så att första bilden kopieras. Syns en annan app står den kvar tills dess. */
-	a->pending = index_of(a, e);
-	if (a->cur < 0)
-		pk_wl_show(a->wl, c);
+	/* Laddaren, och appen visas när den mappar. I bakgrunden (wake från pkpush): ingetdera. */
+	if (show)
+		show_loader(a, e);
 }
 
 static void on_app(void *data, int app)
@@ -330,7 +391,7 @@ static void on_app(void *data, int app)
 		return;
 	}
 	if (app == PK_HOME_CLOSE) {
-		pk_app_close(a, a->cur);
+		pk_app_close(a, a->cur >= 0 ? a->cur : a->loading);
 		return;
 	}
 	if (app < 0 || app >= PK_APP_MAX || !a->e[app].used)
@@ -338,8 +399,10 @@ static void on_app(void *data, int app)
 	struct pk_app_entry *e = &a->e[app];
 	if (e->client && pk_wl_client_mapped(a->wl, e->client))
 		pk_app_show(a, app);
-	else if (e->launching || e->closing)
+	else if (e->closing)
 		return; /* rutan är markerad: vänta */
+	else if (e->launching)
+		show_loader(a, e); /* startar redan: laddaren igen */
 	else if (e->client || e->pid)
 		pk_app_close(a, app); /* kör men går inte att visa: stäng, sedan kan den startas igen */
 	else if (e->cmd[0] && a->can_launch)
@@ -433,6 +496,8 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 		a->pending = -1;
 	if (e->closing && !e->pid)
 		stop_closing(e);
+	if (e->launching && !e->pid)
+		launch_failed(e);
 	if (clear_if_gone(e))
 		return;
 	update_tile(e);
@@ -572,6 +637,9 @@ void pk_app_finish(struct pk_app *a)
 	if (a->remap_timer)
 		wl_event_source_remove(a->remap_timer);
 	a->remap_timer = NULL;
+	if (a->fail_timer)
+		wl_event_source_remove(a->fail_timer);
+	a->fail_timer = NULL;
 	pk_wl_set_map_cb(a->wl, NULL, NULL);
 	pk_wl_set_client_cb(a->wl, NULL, NULL);
 	pk_wl_set_commit_cb(a->wl, NULL, NULL);
@@ -599,8 +667,9 @@ void pk_app_reap(struct pk_app *a)
 		else if (WIFSIGNALED(status))
 			fprintf(stderr, "pekskal: %s (pid %d) dog av signal %d%s\n", e->name, (int)pid,
 				WTERMSIG(status), early);
-		if (e->launching)
-			set_launching(e, false);
+		/* Lever klienten (ett barn till processen) kan appen fortfarande visa något. */
+		if (e->launching && !e->client)
+			launch_failed(e);
 		if (e->closing && !e->client)
 			stop_closing(e);
 		if (!clear_if_gone(e))
@@ -617,8 +686,8 @@ static void on_commit(void *data, uint64_t t_us)
 
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log)
 {
-	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .pending = -1, .launch_ms = PK_APP_LAUNCH_MS,
-			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .remap_ms = PK_APP_REMAP_MS,
+	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .pending = -1, .loading = -1, .launch_ms = PK_APP_LAUNCH_MS,
+			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .remap_ms = PK_APP_REMAP_MS, .fail_ms = PK_APP_FAIL_MS,
 			      .audio_sock = PK_APP_AUDIO_SOCK, .recent_ms = PK_RECENT_SAVE_MS };
 	for (int i = 0; i < PK_APP_MAX; i++)
 		a->e[i].a = a;
@@ -627,7 +696,10 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	    pk_bar_init(&a->bar, ui->comp, ui->font, &ui->home.m))
 		return -1;
 	/* Liggande: hela skärmen; textraden finns som raden (Windows-knappen). */
-	pk_wl_set_landscape_area(wl, (struct pk_rect){ 0, 0, ui->comp->w, ui->comp->h });
+	struct pk_rect all = { 0, 0, ui->comp->w, ui->comp->h };
+	pk_wl_set_landscape_area(wl, all);
+	/* Laddaren stående: appytan och tangentbordets plats under den (tangentbordet syns inte då). */
+	pk_load_init(&a->load, ui->comp, ui->font, &ui->home.m, (struct pk_rect){ r.x, r.y, r.w, ui->comp->h - r.y }, all);
 	pk_wl_configure(wl);
 	pk_kbd_set_on_key(&ui->kbd, on_key, a);
 	pk_home_set_on_app(&ui->home, on_app, a);
@@ -640,17 +712,26 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	return 0;
 }
 
+/* Den visade appen, eller den vars laddare visas; -1 = hemmet. */
+static int shown_index(const struct pk_app *a)
+{
+	return a->cur >= 0 ? a->cur : a->loading;
+}
+
 static bool shown_landscape(const struct pk_app *a)
 {
-	return a->cur >= 0 && a->ui->comp->surf[PK_SURF_APP].rot;
+	if (a->cur >= 0)
+		return a->ui->comp->surf[PK_SURF_APP].rot;
+	return a->loading >= 0 && a->ui->comp->surf[PK_SURF_LOAD].rot;
 }
 
 enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us)
 {
-	if (a->cur < 0)
+	int i = shown_index(a);
+	if (i < 0)
 		return PK_APP_META_NONE;
 	if (shown_landscape(a) && !pk_bar_visible(&a->bar)) {
-		pk_bar_show(&a->bar, a->e[a->cur].name, now_us);
+		pk_bar_show(&a->bar, a->e[i].name, now_us);
 		return PK_APP_META_BAR;
 	}
 	pk_app_show(a, -1);
@@ -660,11 +741,14 @@ enum pk_app_meta pk_app_meta(struct pk_app *a, uint64_t now_us)
 void pk_app_tick(struct pk_app *a, uint64_t now_us)
 {
 	pk_bar_tick(&a->bar, now_us);
+	if (!a->asleep)
+		pk_load_tick(&a->load, now_us);
 }
 
 uint64_t pk_app_deadline(const struct pk_app *a)
 {
-	return pk_bar_deadline(&a->bar);
+	uint64_t b = pk_bar_deadline(&a->bar), l = a->asleep ? 0 : pk_load_deadline(&a->load);
+	return !b ? l : !l || b < l ? b : l;
 }
 
 /* Raden över den liggande appen: Hem och × som textraden, Esc och Meny som tangenter till appen. */
@@ -677,7 +761,7 @@ static bool bar_touch(struct pk_app *a, const struct pk_touch_event *ev)
 	bool key = false;
 	switch (act) {
 	case PK_BAR_HOME: pk_app_show(a, -1); break;
-	case PK_BAR_CLOSE: pk_app_close(a, a->cur); break;
+	case PK_BAR_CLOSE: pk_app_close(a, shown_index(a)); break;
 	case PK_BAR_ESC: key = !pk_wl_send_key(a->wl, PK_KEYSYM_ESCAPE, 0); break;
 	case PK_BAR_MENU: key = !pk_wl_send_key(a->wl, PK_KEYSYM_F(5), PK_MOD_CTRL); break;
 	case PK_BAR_NONE: break;
@@ -692,7 +776,7 @@ static bool bar_touch(struct pk_app *a, const struct pk_touch_event *ev)
 
 void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev)
 {
-	if (bar_touch(a, ev))
+	if (bar_touch(a, ev) || pk_load_touch(&a->load, ev)) /* laddaren täcker hemmet */
 		return;
 	if (pk_wl_touch(a->wl, ev)) {
 		if (a->log && ev->type == PK_TOUCH_DOWN) {

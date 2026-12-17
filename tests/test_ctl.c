@@ -846,6 +846,7 @@ static void test_wake(void)
 	CHECK(!pk_power_screen_on(&S.power));
 	CHECK_STR(cmd(fd, "wake org.ex.chatt", NULL), "ok startar Chatt");
 	CHECK(S.app.e[0].pid > 0 && S.app.e[0].launching);
+	CHECK_EQ(S.app.loading, -1); /* ingen laddare i bakgrunden */
 	CHECK_EQ(thawed[0], 1);
 	CHECK(!pk_power_screen_on(&S.power));
 	/* Den ansluter och mappar, men visas inte: hemmet står kvar. */
@@ -853,6 +854,7 @@ static void test_wake(void)
 	CHECK(!S.app.e[0].launching && S.app.e[0].client);
 	CHECK_EQ(S.app.cur, -1);
 	CHECK_EQ(S.app.pending, -1);
+	CHECK_EQ(S.app.loading, -1);
 	/* Kör redan: bara tinad. Hög: skärmen tänds, det som visas ändras inte. */
 	CHECK_STR(cmd(fd, "wake org.ex.chatt hög", NULL), "ok kör Chatt");
 	CHECK_EQ(thawed[0], 2);

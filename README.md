@@ -69,7 +69,18 @@ rutan. `--app` läses aldrig om.
 Felaktiga rader hoppas över med en rad på stderr. Ett tryck på rutan startar appen som
 `--app-user` via `WAYLAND_SOCKET`, eller visar den om den redan kör (rutan har då en liten
 markering). Medan en app visas är raden överst `< Hem`, appens namn och `×`, som stänger appen:
-`xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till SIGKILL. Dolda appar får inga bilder
+`xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till SIGKILL.
+
+Medan appen startar (Toca tar runt 100 s, ScummVM några sekunder) visas skalets laddare direkt,
+i samma bild som trycket och i appens läge: stående från raden överst till skärmens nederkant,
+liggande över hela skärmen. Den har appens ikon (eller bokstaven), namnet, pk-loggan med en ring
+av punkter som går runt (8 bilder/s, bara de två punkter som ändras ritas) och ett diskret
+`pekskal` nederst. Raden överst (stående) och Windows-knappens rad (liggande) fungerar som för en
+app: Hem döljer laddaren (appen startar vidare men visas inte av sig själv), `×` avbryter starten
+med SIGTERM och sedan SIGKILL. Ett nytt tryck på rutan, eller `pkctl show`, visar laddaren igen
+och startar inget. Laddaren står kvar så länge appen lever och ersätts när den visar sin första
+bild. Dör den innan dess står `Kunde inte starta NAMN` i 3 s, sedan Hem. Bilden finns bara medan
+laddaren syns (4 MB). Dolda appar får inga bilder
 kopierade och frame-callbacks en gång per sekund. En klient som ansluter via socketen blir en
 egen app, 'okänd'. Avkartar den visade appen sitt fönster står den kvar (svart) i 1 s: gör
 den bara om fönstret (ScummVM, ny toplevel) visas den vidare, annars går skalet Hem. Går

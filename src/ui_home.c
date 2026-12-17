@@ -14,7 +14,7 @@
 #define LINE_FG pk_rgb(0x10, 0x10, 0x10)
 #define LABEL_FG pk_rgb(0xf4, 0xf4, 0xf0)
 #define TILE_FG pk_rgb(0x20, 0x20, 0x20)
-#define TILE_BUSY pk_rgb(0x80, 0xb0, 0xe0)
+#define TILE_PRESSED pk_rgb(0x80, 0xb0, 0xe0)
 #define TILE_CLOSING pk_rgb(0x90, 0x90, 0x90)
 #define LINE_H_MM 12.0
 #define TEXT_MM 5.0
@@ -207,17 +207,17 @@ static void draw_item(struct pk_home *h, struct pk_fb *fb, int k, struct pk_rect
 	struct pk_home_tile *t = &h->tile[it->tile];
 	struct pk_rect r = to_surf(h, it->r), label = to_surf(h, it->label);
 	bool pressed = k == h->pressed;
-	uint32_t bg = t->closing ? TILE_CLOSING : t->busy || pressed ? TILE_BUSY : t->color;
+	uint32_t bg = t->closing ? TILE_CLOSING : pressed ? TILE_PRESSED : t->color;
 	fill_clip(fb, r, clip, bg);
 	fill_clip(fb, label, clip, HOME_BG);
 	uint32_t *px = it->big ? t->icon_big : t->icon;
-	bool icon = px && !t->busy && !t->closing && !pressed;
+	bool icon = px && !t->closing && !pressed;
 	if (icon) {
 		blit_clip(fb, r, px, clip);
 	} else {
 		char initial[8];
-		snprintf(initial, sizeof(initial), "%s", t->closing ? "×" : "…");
-		if (!t->busy && !t->closing) {
+		snprintf(initial, sizeof(initial), "%s", "×");
+		if (!t->closing) {
 			const char *s = t->name;
 			pk_utf8_next(&s);
 			snprintf(initial, sizeof(initial), "%.*s", (int)(s - t->name), t->name);
@@ -550,7 +550,7 @@ void pk_home_set_tile(struct pk_home *h, int i, const char *name, uint32_t color
 	if (!name)
 		t->cat[0] = 0;
 	t->color = color;
-	t->running = t->busy = t->closing = false;
+	t->running = t->closing = false;
 	if (!relayout(h, false))
 		redraw_tile(h, i);
 }
@@ -591,16 +591,15 @@ void pk_home_finish(struct pk_home *h)
 	}
 }
 
-void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool busy, bool closing)
+void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool closing)
 {
 	if (i < 0 || i >= h->ntiles)
 		return;
 	struct pk_home_tile *t = &h->tile[i];
-	if (t->running == running && t->busy == busy && t->closing == closing)
+	if (t->running == running && t->closing == closing)
 		return;
 	bool moved = t->running != running;
 	t->running = running;
-	t->busy = busy;
 	t->closing = closing;
 	/* Börjar eller slutar den köra flyttar den till eller från 'Spelas just nu'. */
 	if (!moved || !relayout(h, false))
