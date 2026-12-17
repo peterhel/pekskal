@@ -1488,7 +1488,7 @@ static void test_ssh_sessions(void)
 static struct {
 	int probes, probe_ret, runs;
 	pid_t pid;
-	char cmd[4][PK_WIFI_CMD_MAX];
+	char cmd[8][PK_WIFI_CMD_MAX];
 } W;
 
 static int w_probe(void *data)
@@ -1501,7 +1501,7 @@ static int w_probe(void *data)
 static pid_t w_run(void *data, const char *cmd)
 {
 	(void)data;
-	snprintf(W.cmd[W.runs % 4], sizeof(W.cmd[0]), "%s", cmd);
+	snprintf(W.cmd[W.runs % 8], sizeof(W.cmd[0]), "%s", cmd);
 	W.runs++;
 	return W.pid;
 }
@@ -1528,7 +1528,7 @@ static void test_wifi(void)
 	uint64_t t = 1000000 * MS, s = 1000 * MS;
 	memset(&W, 0, sizeof(W));
 	W.pid = 4242;
-	pk_wifi_init(&w, &w_ops, NULL, log, t);
+	pk_wifi_init(&w, &w_ops, NULL, log, "wlan9", t);
 	CHECK_EQ(pk_wifi_deadline(&w), t); /* första ekot direkt */
 
 	/* Start utan svar: inget steg förrän PK_WIFI_START_MS. */
@@ -1537,7 +1537,7 @@ static void test_wifi(void)
 	CHECK(W.probes > 1);
 	pk_wifi_tick(&w, t + PK_WIFI_START_MS * MS);
 	CHECK_EQ(W.runs, 1);
-	CHECK(!strcmp(W.cmd[0], PK_WIFI_RADIO));
+	CHECK(!strcmp(W.cmd[0], PK_WIFI_CONNECT "wlan9")); /* först bara anslutningen igen */
 	CHECK_EQ(w.losses, 1);
 	pk_wifi_answer(&w, t + 130 * s);
 	CHECK_EQ(w.step, PK_WIFI_OK);
@@ -1560,7 +1560,7 @@ static void test_wifi(void)
 	pk_wifi_describe(&w, t + 5 * s, buf, sizeof(buf));
 	CHECK(!strcmp(buf, "svar=för 4 s sedan steg=- tapp=1 steg=1"));
 
-	/* Tapp: 60 s efter sista svaret steg 1 (två obesvarade eko), sedan eko var 2:a s och steg 2. */
+	/* Tapp: 60 s efter sista svaret steg 1 (två obesvarade eko), sedan eko var 2:a s och steg 2, 3. */
 	uint64_t ok = t + 20 * MS;
 	t = pk_wifi_deadline(&w);
 	pk_wifi_tick(&w, t); /* obesvarat */
@@ -1571,29 +1571,37 @@ static void test_wifi(void)
 	t = w_run_until(&w, ok + PK_WIFI_DEAD_MS * MS);
 	CHECK_EQ(t, ok + PK_WIFI_DEAD_MS * MS);
 	CHECK_EQ(W.runs, 2);
-	CHECK_EQ(w.step, PK_WIFI_STEP_RADIO);
+	CHECK_EQ(w.step, PK_WIFI_STEP_CONNECT);
+	CHECK(!strcmp(W.cmd[1], PK_WIFI_CONNECT "wlan9"));
 	CHECK_EQ(w.losses, 2);
 	CHECK_EQ(pk_wifi_deadline(&w), t + PK_WIFI_FAST_MS * MS);
 	/* Medan barnet kör tas inget nytt steg, ekona fortsätter. */
 	w_run_until(&w, t + PK_WIFI_STEP_MS * MS + 10 * s);
 	CHECK_EQ(W.runs, 2);
-	CHECK(pk_wifi_child(&w, 4242, 1 << 8));
+	CHECK(pk_wifi_child(&w, 4242, 10 << 8)); /* nmcli: anslutningen gick inte */
 	t = w_run_until(&w, pk_wifi_deadline(&w)); /* steget var försenat: direkt */
 	CHECK_EQ(W.runs, 3);
-	CHECK(!strcmp(W.cmd[2], PK_WIFI_MODULE));
+	CHECK_EQ(w.step, PK_WIFI_STEP_RADIO);
+	CHECK(!strcmp(W.cmd[2], PK_WIFI_RADIO PK_WIFI_CONNECT "wlan9")); /* radion, sedan anslut */
+	CHECK(pk_wifi_child(&w, 4242, 1 << 8));
+	t = w_run_until(&w, t + PK_WIFI_STEP_MS * MS);
+	CHECK_EQ(W.runs, 4);
+	CHECK_EQ(w.step, PK_WIFI_STEP_MODULE);
+	CHECK(!strcmp(W.cmd[3], PK_WIFI_MODULE PK_WIFI_CONNECT "wlan9")); /* modulen, sedan anslut */
 	CHECK(pk_wifi_child(&w, 4242, 0));
 	/* Modulen hjälpte inte: vila, ekon var 30:e s, sedan steg 1 igen. */
 	w_run_until(&w, t + PK_WIFI_STEP_MS * MS);
 	CHECK_EQ(w.step, PK_WIFI_REST);
-	CHECK_EQ(W.runs, 3);
+	CHECK_EQ(W.runs, 4);
 	t += PK_WIFI_STEP_MS * MS;
 	int p = W.probes;
 	w_run_until(&w, t + PK_WIFI_RETRY_MS * MS - 1);
 	CHECK(W.probes - p <= (int)(PK_WIFI_RETRY_MS / PK_WIFI_POLL_MS) + 1);
-	CHECK_EQ(W.runs, 3);
-	w_run_until(&w, t + PK_WIFI_RETRY_MS * MS);
 	CHECK_EQ(W.runs, 4);
-	CHECK(!strcmp(W.cmd[3], PK_WIFI_RADIO));
+	w_run_until(&w, t + PK_WIFI_RETRY_MS * MS);
+	CHECK_EQ(W.runs, 5);
+	CHECK_EQ(w.step, PK_WIFI_STEP_CONNECT);
+	CHECK(!strcmp(W.cmd[4], PK_WIFI_CONNECT "wlan9"));
 	CHECK_EQ(w.losses, 2);
 	pk_wifi_child(&w, 4242, 0);
 	t += PK_WIFI_RETRY_MS * MS + 5 * s;
@@ -1608,14 +1616,14 @@ static void test_wifi(void)
 	CHECK_EQ(pk_wifi_deadline(&w), t + PK_WIFI_FAST_MS * MS);
 	pk_wifi_answer(&w, t + 3 * s);
 	w_run_until(&w, t + 50 * s); /* inget steg vid 10 s */
-	CHECK_EQ(W.runs, 4);
+	CHECK_EQ(W.runs, 5);
 	t += 300 * s;
 	pk_wifi_answer(&w, t);
 	pk_wifi_resumed(&w, t);
 	w_run_until(&w, t + PK_WIFI_RESUME_MS * MS - 1);
-	CHECK_EQ(W.runs, 4);
-	w_run_until(&w, t + PK_WIFI_RESUME_MS * MS);
 	CHECK_EQ(W.runs, 5);
+	w_run_until(&w, t + PK_WIFI_RESUME_MS * MS);
+	CHECK_EQ(W.runs, 6);
 	CHECK_EQ(w.losses, 3);
 
 	/* Inget barn (run gick inte), ingen rutt: loggas och vakten går vidare. */
@@ -1625,11 +1633,13 @@ static void test_wifi(void)
 	pk_wifi_answer(&w, t);
 	w_run_until(&w, t + 200 * s);
 	CHECK_EQ(w.child, 0);
-	CHECK(W.runs > 5);
+	CHECK(W.runs > 6);
 
 	fclose(log);
-	CHECK(strstr(text, "skärmen av): steg 1: " PK_WIFI_RADIO) != NULL);
-	CHECK(strstr(text, "steg 2: " PK_WIFI_MODULE) != NULL);
+	CHECK(strstr(text, "skärmen av): steg 1: " PK_WIFI_CONNECT "wlan9\n") != NULL);
+	CHECK(strstr(text, "steg 2: " PK_WIFI_RADIO PK_WIFI_CONNECT "wlan9\n") != NULL);
+	CHECK(strstr(text, "steg 3: " PK_WIFI_MODULE PK_WIFI_CONNECT "wlan9\n") != NULL);
+	CHECK(strstr(text, "steg anslut klart (status 10)") != NULL);
 	CHECK(strstr(text, "steg radio klart (status 1)") != NULL);
 	CHECK(strstr(text, "nytt försök om 600 s") != NULL);
 	CHECK(strstr(text, "svarar igen efter") != NULL);

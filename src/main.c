@@ -728,7 +728,7 @@ static void setup_wifi(struct shell *s, const char *iface)
 {
 	char path[64];
 	s->wifi_iface = iface;
-	pk_wifi_init(&s->wifi, &wifi_ops, s, stderr, pk_now_us());
+	pk_wifi_init(&s->wifi, &wifi_ops, s, stderr, iface, pk_now_us());
 	if (!*iface)
 		return;
 	if (strlen(iface) >= 16 || snprintf(path, sizeof(path), "/sys/class/net/%s", iface) < 0 || access(path, F_OK)) {

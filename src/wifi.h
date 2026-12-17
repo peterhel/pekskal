@@ -3,10 +3,12 @@
  * och NetworkManager får inte tillbaka det själv (plattan nås inte förrän omstart).
  * - var PK_WIFI_POLL_MS skickas ett ICMP-eko till gatewayen för iface (default-rutten i
  *   /proc/net/route); blir ett eko obesvarat skickas nästa efter PK_WIFI_FAST_MS i stället;
- * - har gatewayen inte svarat på PK_WIFI_DEAD_MS: steg 1, 'nmcli radio wifi off', på igen;
- *   svarar den inte PK_WIFI_STEP_MS efter det: steg 2, modulen ur och i (modprobe -r, modprobe);
- *   inte efter det heller: vila i PK_WIFI_RETRY_MS (inget nät i närheten?), sedan steg 1 igen.
- *   Stegen körs med sh -c i ett barn (ops->run), ett i taget, och loggas med barnets status;
+ * - har gatewayen inte svarat på PK_WIFI_DEAD_MS: steg 1, 'nmcli device connect iface' (efter ett
+ *   misslyckat handslag aktiverar NetworkManager inte alltid anslutningen igen själv); svarar den
+ *   inte PK_WIFI_STEP_MS efter det: steg 2, 'nmcli radio wifi off', på igen; sedan steg 3, modulen
+ *   ur och i (modprobe -r, modprobe); steg 2 och 3 slutar med samma connect; inte efter det heller:
+ *   vila i PK_WIFI_RETRY_MS (inget nät i närheten?), sedan steg 1 igen. Stegen körs med sh -c i ett
+ *   barn (ops->run), ett i taget, och loggas med barnets status (nmclis, utskriften går till loggen);
  * - efter en väckning ur s2idle (pk_wifi_resumed) ska gatewayen svara inom PK_WIFI_RESUME_MS,
  *   annars steg 1 direkt; vid start får NetworkManager PK_WIFI_START_MS på sig;
  * - ett svar nollställer allt, och att nätet kom tillbaka loggas med hur länge det var borta och
@@ -31,11 +33,13 @@
 #define PK_WIFI_RETRY_MS 600000
 #define PK_WIFI_RESUME_MS 10000
 #define PK_WIFI_START_MS 120000
-#define PK_WIFI_RADIO "nmcli radio wifi off; sleep 2; nmcli radio wifi on"
-#define PK_WIFI_MODULE "modprobe -r r8723bs; sleep 2; modprobe r8723bs"
+/* Den anslutning NetworkManager väljer för iface (den senast aktiva); väntar högst 40 s. */
+#define PK_WIFI_CONNECT "nmcli -w 40 device connect "
+#define PK_WIFI_RADIO "nmcli radio wifi off; sleep 2; nmcli radio wifi on; sleep 5; "
+#define PK_WIFI_MODULE "modprobe -r r8723bs; sleep 2; modprobe r8723bs; sleep 5; "
 #define PK_WIFI_CMD_MAX 128
 
-enum pk_wifi_step { PK_WIFI_OK, PK_WIFI_STEP_RADIO, PK_WIFI_STEP_MODULE, PK_WIFI_REST };
+enum pk_wifi_step { PK_WIFI_OK, PK_WIFI_STEP_CONNECT, PK_WIFI_STEP_RADIO, PK_WIFI_STEP_MODULE, PK_WIFI_REST };
 
 struct pk_wifi_ops {
 	/* Ett eko till gatewayen; svaret kommer via pk_wifi_answer. -1 = gick inte (ingen rutt). */
@@ -48,7 +52,7 @@ struct pk_wifi {
 	const struct pk_wifi_ops *ops;
 	void *data;
 	FILE *log;
-	char cmd[2][PK_WIFI_CMD_MAX]; /* steg 1 och 2 */
+	char cmd[3][PK_WIFI_CMD_MAX]; /* steg 1, 2 och 3 */
 	uint64_t poll_ms, fast_ms, dead_ms, step_ms, retry_ms, resume_ms;
 	uint64_t ok_at;      /* senaste svaret (eller start/väckning, med anstånd) */
 	uint64_t next_probe; /* nästa eko */
@@ -62,9 +66,10 @@ struct pk_wifi {
 	int losses, fixes;   /* tapp och steg sedan start */
 };
 
-/* Med tiderna PK_WIFI_*, stegen PK_WIFI_RADIO och PK_WIFI_MODULE; första ekot direkt, och
- * inget steg före now_us + PK_WIFI_START_MS. */
-void pk_wifi_init(struct pk_wifi *w, const struct pk_wifi_ops *ops, void *data, FILE *log, uint64_t now_us);
+/* Med tiderna PK_WIFI_*, stegen PK_WIFI_CONNECT, PK_WIFI_RADIO och PK_WIFI_MODULE för iface (NULL =
+ * PK_WIFI_IFACE); första ekot direkt, och inget steg före now_us + PK_WIFI_START_MS. */
+void pk_wifi_init(struct pk_wifi *w, const struct pk_wifi_ops *ops, void *data, FILE *log, const char *iface,
+		  uint64_t now_us);
 /* När pk_wifi_tick ska köras härnäst. */
 uint64_t pk_wifi_deadline(const struct pk_wifi *w);
 void pk_wifi_tick(struct pk_wifi *w, uint64_t now_us);
@@ -74,7 +79,7 @@ void pk_wifi_answer(struct pk_wifi *w, uint64_t now_us);
 void pk_wifi_resumed(struct pk_wifi *w, uint64_t now_us);
 /* Ett barn har dött (pk_app_reap): true om det var stegets. */
 bool pk_wifi_child(struct pk_wifi *w, pid_t pid, int status);
-/* 'svar=för N s sedan steg=-|radio|modul|vila tapp=N steg=N' för pkctl wifi-state. */
+/* 'svar=för N s sedan steg=-|anslut|radio|modul|vila tapp=N steg=N' för pkctl wifi-state. */
 void pk_wifi_describe(const struct pk_wifi *w, uint64_t now_us, char *out, size_t size);
 
 /* Gatewayen för default-rutten genom iface i route (/proc/net/route). -1 = ingen. */
