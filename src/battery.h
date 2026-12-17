@@ -7,13 +7,15 @@
  * - laddsymbolen bara när någon laddare har online = 1 (utan laddare i sysfs: status Charging).
  *   Laddarens och statusens övergångar loggas;
  * - mätaren kan fastna (plattans axp288_fuel_gauge stod på 7 % i timmar medan voltage_ocv låg
- *   på 4,21 V och charge_now på 0): medan status är Discharging och voltage_ocv (annars
+ *   på 4,21 V och charge_now på 0, och visade 7 % med laddaren i): medan voltage_ocv (annars
  *   voltage_now) finns visas i stället en uppskattning ur spänningen (OCV-kurva för en
  *   Li-ion-cell, medelvärde över PK_BAT_AVG_US, i steg om 5 med hysteres) som '~80 %', om
- *   capacity har stått still i mer än PK_BAT_STUCK_US, eller direkt om charge_now är 0 eller
- *   uppskattningen skiljer mer än PK_BAT_FAR från capacity (cap_since börjar om med skalet).
+ *   capacity har stått still i mer än PK_BAT_STUCK_US (inte under status Full), eller direkt om
+ *   charge_now är 0 eller uppskattningen skiljer mer än PK_BAT_FAR från capacity (cap_since
+ *   börjar om med skalet). Det gäller vid urladdning som vid laddning; under laddning är
+ *   spänningen förhöjd, så uppskattningen hamnar hellre lite högt. Laddsymbolen som vanligt.
  *   Det loggas när uppskattningen börjar och slutar; den slutar när capacity rör sig igen
- *   (och inget av det direkta gäller) eller status inte längre är Discharging;
+ *   och inget av det direkta gäller;
  * - under PK_BAT_LOW % utan laddare: fältet rött och en notis, en gång; under PK_BAT_CRIT % en
  *   notis till. Laddare i, eller nivån tillbaka på PK_BAT_REARM %, nollställer.
  * - medan skärmen är av (pk_battery_set_asleep) visas ingen notis och den tänder inte skärmen: den

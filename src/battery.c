@@ -152,18 +152,21 @@ static void update(struct pk_battery *b, uint64_t now_us)
 	const char *src;
 	long uv = voltage(b, now_us, &src);
 	int raw = uv > 0 ? pk_battery_ocv_pct(uv) : -1;
-	bool stuck = now_us - b->cap_since > PK_BAT_STUCK_US;
+	/* Full står still med rätta; under urladdning och laddning gör den inte det. */
+	bool stuck = now_us - b->cap_since > PK_BAT_STUCK_US && strcmp(status, "Full");
 	bool empty = read_long(b->dir, "charge_now") == 0;
 	bool far = raw >= 0 && abs(raw - cap) > PK_BAT_FAR;
 	/* En uppskattning som visas fortsätter tills capacity rör sig (cap_since == now_us). */
 	bool kept = b->est >= 0 && b->cap_since < now_us;
-	if (!strcmp(status, "Discharging") && raw >= 0 && (stuck || empty || far || kept)) {
+	if (raw >= 0 && (stuck || empty || far || kept)) {
 		if (b->est < 0 || abs(raw - b->est) >= PK_BAT_HYST) {
 			if (b->est < 0 && b->log) {
 				fprintf(b->log, "pekskal: batteriets capacity ");
 				if (stuck)
-					fprintf(b->log, "har stått på %d %% i %llu min under urladdning", cap,
-						(unsigned long long)((now_us - b->cap_since) / 60000000));
+					fprintf(b->log, "har stått på %d %% i %llu min %s%s", cap,
+						(unsigned long long)((now_us - b->cap_since) / 60000000),
+						strcmp(status, "Discharging") ? "med status " : "under urladdning",
+						strcmp(status, "Discharging") ? status : "");
 				else if (empty)
 					fprintf(b->log, "%d %% med charge_now 0", cap);
 				else
