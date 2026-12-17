@@ -694,6 +694,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->mouse = d->mouse;
 	e->background = d->background;
 	e->awake = d->awake;
+	e->wake = d->wake;
 	if (e->client)
 		pk_wl_set_mouse(a->wl, e->client, e->mouse);
 	if (same)

@@ -5,6 +5,8 @@
  * ha ljudkortet: pkspelare släpps när den startas, se wl_app.h), '|mus' (pek blir mus, se
  * pk_wl_set_mouse), '|bakgrund' (appen fryses inte när skärmen släcks), '|vaken' (medan appen kör blir det
  * ingen suspend, se sleep.h; t.ex. en telefon som ska ta emot samtal), '|icon=VÄRDE' (en PNG-sökväg eller ett ikonnamn, se icon.h), '|kat=TEXT'
+ * pk_wl_set_mouse), '|bakgrund' (appen fryses inte när skärmen släcks), '|väck' (appen får visa sig själv
+ * med xdg_activation utan giltig token, t.ex. telefonen vid ett samtal, se wake.h), '|icon=VÄRDE' (en PNG-sökväg eller ett ikonnamn, se icon.h), '|kat=TEXT'
  * (kategorin på hemmet, fri text, t.ex. spel eller verktyg; saknas den hamnar appen i Övrigt) och
  * '|push=APPID' (appens id hos pkpush, apps/pkpush: ett push-meddelande väcker eller startar appen,
  * se wake.h; A-Z a-z 0-9 . _ -).
@@ -41,6 +43,7 @@ struct pk_app_def {
 	bool mouse; /* '|mus' */
 	bool background; /* '|bakgrund' */
 	bool awake; /* '|vaken' */
+	bool wake; /* '|väck' */
 	char icon[PK_APP_ICON_MAX]; /* "" = ingen ikon */
 	char cat[PK_APP_CAT_MAX];   /* '|kat=…' som det står; "" = ingen (Övrigt) */
 	char push[PK_APP_PUSH_MAX]; /* '|push=APPID', "" = ingen */

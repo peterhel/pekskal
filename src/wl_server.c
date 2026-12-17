@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <unistd.h>
 
 #include <linux/input-event-codes.h>
@@ -13,6 +14,7 @@
 #include "timelog.h"
 #include "wl_dmabuf.h"
 #include "wl_keymap.h"
+#include "xdg-activation-v1-server-protocol.h"
 #include "xdg-decoration-unstable-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
 
@@ -121,6 +123,15 @@ struct pk_wl {
 	void *client_data;
 	pk_wl_title_cb title_cb;
 	void *title_data;
+	pk_wl_activate_cb activate_cb;
+	void *activate_data;
+	/* Utdelade aktiveringstoken, äldst skrivs över först. */
+	struct token {
+		char s[PK_WL_TOKEN_LEN + 1]; /* "" = ledig */
+		bool trusted;
+		uint64_t t_us;
+	} tokens[8];
+	int next_token;
 	struct pk_dmabuf_ctx *dmabuf; /* NULL = ingen zwp_linux_dmabuf_v1 */
 };
 
@@ -1204,6 +1215,116 @@ static void bind_decoman(struct wl_client *c, void *data, uint32_t version, uint
 	wl_resource_set_implementation(r, &decoman_impl, data, NULL);
 }
 
+/* ---- xdg_activation_v1 ---- */
+
+/*
+ * En token är betrodd om klienten som bad om den var den visade och skärmen var på: användaren
+ * håller på med den appen, som lämnar över till en annan. Serienummer, yta och app_id i begäran
+ * spelar ingen roll. En dold app (t.ex. en telefon i bakgrunden) får också en token, men den är
+ * inte betrodd.
+ */
+static void token_commit(struct wl_client *c, struct wl_resource *r)
+{
+	struct pk_wl *wl = wl_resource_get_user_data(r);
+	if (!wl) {
+		wl_resource_post_error(r, XDG_ACTIVATION_TOKEN_V1_ERROR_ALREADY_USED, "redan committad");
+		return;
+	}
+	wl_resource_set_user_data(r, NULL);
+	struct token *t = &wl->tokens[wl->next_token];
+	wl->next_token = (wl->next_token + 1) % (int)(sizeof(wl->tokens) / sizeof(wl->tokens[0]));
+	unsigned char rnd[PK_WL_TOKEN_LEN / 2];
+	if (getrandom(rnd, sizeof(rnd), GRND_NONBLOCK) != (ssize_t)sizeof(rnd)) {
+		/* Ingen slump (tidigt i starten): tiden och platsen räcker för att skilja dem åt. */
+		uint64_t v = pk_now_us() ^ ((uint64_t)wl->next_token << 56);
+		for (size_t i = 0; i < sizeof(rnd); i++)
+			rnd[i] = (unsigned char)(v >> (8 * (i % 8))) ^ (unsigned char)i;
+	}
+	for (size_t i = 0; i < sizeof(rnd); i++)
+		snprintf(t->s + 2 * i, 3, "%02x", rnd[i]);
+	struct cl *cl = cl_of(c);
+	t->trusted = cl && cl == wl->shown && !wl->asleep;
+	t->t_us = pk_now_us();
+	xdg_activation_token_v1_send_done(r, t->s);
+}
+
+static void token_set_serial(struct wl_client *c, struct wl_resource *r, uint32_t serial, struct wl_resource *seat)
+{
+	(void)c, (void)r, (void)serial, (void)seat;
+}
+
+static void token_set_app_id(struct wl_client *c, struct wl_resource *r, const char *app_id)
+{
+	(void)c, (void)r, (void)app_id;
+}
+
+static void token_set_surface(struct wl_client *c, struct wl_resource *r, struct wl_resource *surface)
+{
+	(void)c, (void)r, (void)surface;
+}
+
+static const struct xdg_activation_token_v1_interface token_impl = {
+	.set_serial = token_set_serial,
+	.set_app_id = token_set_app_id,
+	.set_surface = token_set_surface,
+	.commit = token_commit,
+	.destroy = destroy_res,
+};
+
+static void activation_get_token(struct wl_client *c, struct wl_resource *r, uint32_t id)
+{
+	struct wl_resource *t = wl_resource_create(c, &xdg_activation_token_v1_interface, 1, id);
+	if (!t) {
+		wl_client_post_no_memory(c);
+		return;
+	}
+	wl_resource_set_implementation(t, &token_impl, wl_resource_get_user_data(r), NULL);
+}
+
+/* Tokenen tas ur listan (en gång). true om den fanns, var betrodd och inte för gammal. */
+static bool take_token(struct pk_wl *wl, const char *s)
+{
+	uint64_t now = pk_now_us();
+	for (size_t i = 0; i < sizeof(wl->tokens) / sizeof(wl->tokens[0]); i++) {
+		struct token *t = &wl->tokens[i];
+		if (t->s[0] && !strcmp(t->s, s)) {
+			t->s[0] = '\0';
+			return t->trusted && now - t->t_us <= (uint64_t)PK_WL_TOKEN_MS * 1000;
+		}
+	}
+	return false;
+}
+
+static void activation_activate(struct wl_client *c, struct wl_resource *r, const char *token,
+				struct wl_resource *surface)
+{
+	(void)c;
+	struct pk_wl *wl = wl_resource_get_user_data(r);
+	struct surf *s = wl_resource_get_user_data(surface);
+	bool trusted = take_token(wl, token);
+	if (!s || !s->cl || s->cl->dying || !wl->activate_cb)
+		return;
+	/* Skalet visar klienten (eller den syns redan): ytan blir dess aktiva toplevel. */
+	if (wl->activate_cb(wl->activate_data, s->cl->client, trusted) && s->top && s->cl->top != s)
+		activate(s->cl, s);
+}
+
+static const struct xdg_activation_v1_interface activation_impl = {
+	.destroy = destroy_res,
+	.get_activation_token = activation_get_token,
+	.activate = activation_activate,
+};
+
+static void bind_activation(struct wl_client *c, void *data, uint32_t version, uint32_t id)
+{
+	struct wl_resource *r = wl_resource_create(c, &xdg_activation_v1_interface, version, id);
+	if (!r) {
+		wl_client_post_no_memory(c);
+		return;
+	}
+	wl_resource_set_implementation(r, &activation_impl, data, NULL);
+}
+
 /* ---- wl_output ---- */
 
 static void bind_output(struct wl_client *c, void *data, uint32_t version, uint32_t id)
@@ -1600,7 +1721,8 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	    !wl_global_create(wl->dpy, &xdg_wm_base_interface, WM_BASE_VERSION, wl, bind_wm_base) ||
 	    !wl_global_create(wl->dpy, &wl_subcompositor_interface, 1, wl, bind_subcompositor) ||
 	    !wl_global_create(wl->dpy, &wl_data_device_manager_interface, DDM_VERSION, wl, bind_ddm) ||
-	    !wl_global_create(wl->dpy, &zxdg_decoration_manager_v1_interface, 1, wl, bind_decoman))
+	    !wl_global_create(wl->dpy, &zxdg_decoration_manager_v1_interface, 1, wl, bind_decoman) ||
+	    !wl_global_create(wl->dpy, &xdg_activation_v1_interface, 1, wl, bind_activation))
 		goto fail;
 	wl->client_created.notify = on_client_created;
 	wl_display_add_client_created_listener(wl->dpy, &wl->client_created);
@@ -1763,6 +1885,12 @@ void pk_wl_set_client_cb(struct pk_wl *wl, pk_wl_client_cb cb, void *data)
 {
 	wl->client_cb = cb;
 	wl->client_data = data;
+}
+
+void pk_wl_set_activate_cb(struct pk_wl *wl, pk_wl_activate_cb cb, void *data)
+{
+	wl->activate_cb = cb;
+	wl->activate_data = data;
 }
 
 void pk_wl_set_title_cb(struct pk_wl *wl, pk_wl_title_cb cb, void *data)

@@ -7,6 +7,12 @@
  *   strömknappen); det som visas ändras inte,
  * - startar appen i bakgrunden om den inte kör (den visas inte förrän någon trycker på rutan).
  * pkpush håller meddelandet tills appen ansluter och lyssnar.
+ *
+ * Aktivering (xdg_activation_v1, wl_server.h): en app som kör men inte visas, t.ex. telefonen
+ * (Linphone) med '|bakgrund' när ett samtal kommer, ber om att få visa sitt fönster. Med en
+ * betrodd token, eller utan för en app med '|väck' i applistan, tinas den, tänds skärmen om den är
+ * av (som ett kort tryck på strömknappen) och appen visas (pk_app_show). Annars händer inget. Allt
+ * loggas på stderr.
  */
 #ifndef PK_WAKE_H
 #define PK_WAKE_H
@@ -33,5 +39,9 @@ enum pk_wake_result {
 
 /* Väck appen med push-id push. *app: dess index (-1 om ingen). */
 enum pk_wake_result pk_wake(struct pk_wake *w, const char *push, bool high, uint64_t now_us, int *app);
+
+/* Klienten c vill visas (pk_wl_activate_cb). true = den visas nu (eller visades redan). */
+struct wl_client;
+bool pk_wake_activate(struct pk_wake *w, struct wl_client *c, bool trusted, uint64_t now_us);
 
 #endif

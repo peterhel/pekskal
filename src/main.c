@@ -656,6 +656,13 @@ static void wake_thaw(void *data, int app)
 	pk_app_thaw(data, app);
 }
 
+/* xdg_activation_v1: en app vill visas (wake.h). */
+static bool on_activate(void *data, struct wl_client *c, bool trusted)
+{
+	struct shell *s = data;
+	return pk_wake_activate(&s->wake, c, trusted, pk_now_us());
+}
+
 static const struct pk_sleep_ops sleep_ops = {
 	.freeze = sleep_freeze,
 	.playing = sleep_playing,
@@ -1183,10 +1190,11 @@ int main(int argc, char **argv)
 	if (pk_audio_watch(&s.audio, PK_AUDIO_SND_DIR) >= 0)
 		pk_loop_add(&s.loop, s.audio.ifd, on_audio_inotify, &s);
 	watch_apps(&s);
+	s.wake = (struct pk_wake){ .app = &s.app, .power = &s.power, .thaw = wake_thaw, .thaw_data = &s.app };
+	pk_wl_set_activate_cb(s.wl, on_activate, &s);
 	/* Utan kontrollsocket går skalet som vanligt. */
 	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {
 		s.ctl.power = &s.power;
-		s.wake = (struct pk_wake){ .app = &s.app, .power = &s.power, .thaw = wake_thaw, .thaw_data = &s.app };
 		s.ctl.wake = &s.wake;
 		if (s.wifi_fd >= 0)
 			s.ctl.wifi = &s.wifi;

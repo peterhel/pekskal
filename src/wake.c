@@ -25,3 +25,34 @@ enum pk_wake_result pk_wake(struct pk_wake *w, const char *push, bool high, uint
 		w->thaw(w->thaw_data, *app);
 	return r;
 }
+
+bool pk_wake_activate(struct pk_wake *w, struct wl_client *c, bool trusted, uint64_t now_us)
+{
+	struct pk_app *a = w->app;
+	int i = -1;
+	for (int k = 0; k < PK_APP_MAX && i < 0; k++)
+		if (a->e[k].used && a->e[k].client == c)
+			i = k;
+	if (i < 0) {
+		fprintf(stderr, "pekskal: aktivering från en klient utan app, visas inte\n");
+		return false;
+	}
+	struct pk_app_entry *e = &a->e[i];
+	if (a->cur == i)
+		return true;
+	if (!trusted && !e->wake) {
+		fprintf(stderr, "pekskal: %s vill visas utan giltig token och har inte |väck: visas inte\n", e->name);
+		return false;
+	}
+	bool woke = false;
+	if (w->power && !pk_power_screen_on(w->power) && !w->power->menu) {
+		pk_power_action(w->power, PK_POWER_SHORT, now_us);
+		woke = true;
+	}
+	if (w->thaw)
+		w->thaw(w->thaw_data, i);
+	pk_app_show(a, i);
+	fprintf(stderr, "pekskal: %s visas (aktivering, %s)%s\n", e->name, trusted ? "token" : "|väck",
+		woke ? ", skärmen tänd" : "");
+	return a->cur == i;
+}

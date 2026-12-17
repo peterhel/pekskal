@@ -4,7 +4,8 @@
  * (MAXIMIZED, eller FULLSCREEN efter set_fullscreen),
  * wl_seat med wl_touch, wl_keyboard och wl_pointer (bara för klienter utan wl_touch: ett finger
  * blir vänster musknapp, med enter före och leave efter varje tryck; i musläge, pk_wl_set_mouse,
- * klick, högerklick och drag), och zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
+ * klick, högerklick och drag), xdg_activation_v1 (pk_wl_set_activate_cb) och zwp_linux_dmabuf_v1
+ * om pk_wl_enable_dmabuf (wl_dmabuf.h).
  *
  * Servern vet inget om vridning: skärmen vrids i kompositorn (surface.h), och den visade klienten
  * får appytans storlek, liggande eller stående, och pek i appytans koordinater. En dold klient
@@ -46,6 +47,16 @@ typedef void (*pk_wl_client_cb)(void *data, struct wl_client *c, bool connected)
  * toplevels; den senaste gäller). Båda som de är nu, "" = inte satt; högst PK_WL_TITLE_MAX - 1 byte. */
 #define PK_WL_TITLE_MAX 128
 typedef void (*pk_wl_title_cb)(void *data, struct wl_client *c, const char *title, const char *app_id);
+/*
+ * xdg_activation_v1: klienten c vill visa en av sina ytor (xdg_activation_v1.activate). trusted:
+ * med en token som servern delat ut till den klient som då var visad, medan skärmen var på, för
+ * högst PK_WL_TOKEN_MS sedan och inte använd förut; annars (ingen sådan token, eller en som en
+ * dold klient bett om) false. Skalet bestämmer; true = klienten visas (eller visades redan), och
+ * är ytan en toplevel blir den klientens aktiva.
+ */
+#define PK_WL_TOKEN_MS 10000
+#define PK_WL_TOKEN_LEN 32
+typedef bool (*pk_wl_activate_cb)(void *data, struct wl_client *c, bool trusted);
 /* Klientens fönster fick en ny bild i appytan (t_us = CLOCK_MONOTONIC). */
 typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us);
 
@@ -82,6 +93,7 @@ void pk_wl_set_map_cb(struct pk_wl *wl, pk_wl_map_cb cb, void *data);
 void pk_wl_set_commit_cb(struct pk_wl *wl, pk_wl_commit_cb cb, void *data);
 void pk_wl_set_client_cb(struct pk_wl *wl, pk_wl_client_cb cb, void *data);
 void pk_wl_set_title_cb(struct pk_wl *wl, pk_wl_title_cb cb, void *data);
+void pk_wl_set_activate_cb(struct pk_wl *wl, pk_wl_activate_cb cb, void *data);
 /* Är någon klient ansluten (med eller utan fönster)? */
 bool pk_wl_has_client(const struct pk_wl *wl);
 /* Visa klienten c i appytan (NULL = ingen): den gamla får leave och en configure utan

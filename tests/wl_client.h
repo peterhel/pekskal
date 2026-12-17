@@ -26,6 +26,9 @@ struct tc_state {
 	uint32_t seat_caps;
 	bool subcompositor, data_device_manager, decoration_manager; /* foot kräver de två första */
 	int deco_mode; /* senaste zxdg_toplevel_decoration_v1.configure, 0 = ingen */
+	bool activation; /* xdg_activation_v1 bunden */
+	char token[64];  /* senaste xdg_activation_token_v1.done */
+	int tokens;      /* antal done */
 	int configures;
 	int cfg_w, cfg_h;
 	bool activated; /* senaste toplevel-configure hade ACTIVATED */
@@ -121,6 +124,10 @@ void tc_commit(struct tc *c);
 /* Be om server-side dekoration för fönstret (set_mode = skicka också set_mode). */
 void tc_decorate(struct tc *c);
 void tc_decorate_mode(struct tc *c, bool set_mode);
+/* xdg_activation_v1: be om en token (med serienummer, app_id och fönstret som yta; twice = commit
+ * två gånger, protokollfel); den hamnar i st.token. activate med token för fönstret. */
+void tc_get_token(struct tc *c, bool twice);
+void tc_activate(struct tc *c, const char *token);
 /* Urklipp som foot gör vid start: data_device för sätet, en källa, set_selection. */
 void tc_use_clipboard(struct tc *c);
 /* En underyta till fönstret (en per test). Positionen gäller från fönstrets nästa commit. */
