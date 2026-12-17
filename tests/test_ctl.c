@@ -409,7 +409,10 @@ static void test_shell(void)
 	CHECK_STR(cmd(fd, "key hå\\b\\bej", NULL), "ok 6 tecken");
 	CHECK(!strcmp(S.ui.home.text, "ej"));
 
-	/* tap på en tangent: samma väg som pekskärmen, egen slot, DOWN … UP efter ~50 ms. */
+	/* tap på en tangent: samma väg som pekskärmen, egen slot, DOWN … UP efter ~50 ms. Hemmet
+	 * visas utan tangentbord; här tas det fram för hand. */
+	CHECK(!S.comp.surf[PK_SURF_KBD].visible);
+	pk_surface_set_visible(&S.comp, PK_SURF_KBD, true);
 	int a = pk_kbd_find(&S.ui.kbd, "a");
 	struct pk_rect kz = S.ui.kbd.zones.z[a].px;
 	char line[600];
@@ -424,6 +427,7 @@ static void test_shell(void)
 	CHECK(S.ui.kbd.pressed[PK_TOUCH_SYNTH_SLOT] < 0); /* släppt */
 	fflush(logf);
 	CHECK(strstr(logtext, "touch x=") != NULL); /* tidsloggen fick trycket */
+	pk_surface_set_visible(&S.comp, PK_SURF_KBD, false);
 
 	/* En app (klient via socketpair, 'okänd') som visas mellan textraden och tangentbordet. */
 	int sv[2];

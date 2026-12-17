@@ -1745,8 +1745,11 @@ static void test_integration(void)
 	CHECK(pk_rect_contains(S.comp.surf[PK_SURF_APP].rect, area) &&
 	      pk_rect_contains(area, S.comp.surf[PK_SURF_APP].rect));
 
-	/* Utan klient: tangenten skriver i hemmets textrad. */
-	tap_key("å");
+	/* Utan klient: hemmet visas utan tangentbord, dashboarden till skärmens kant; en tangent (som
+	 * från kontrollsocketen) skriver i hemmets textrad. */
+	CHECK(!S.comp.surf[PK_SURF_KBD].visible);
+	CHECK_EQ(S.ui.home.view.y + S.ui.home.view.h, SCREEN_H);
+	pk_kbd_send(&S.ui.kbd, "å");
 	pump(NULL, NULL);
 	CHECK(!strcmp(S.ui.home.text, "å"));
 
@@ -1813,7 +1816,8 @@ static void test_integration(void)
 	CHECK(!st.activated);
 	CHECK_EQ(st.leaves, 1);
 	CHECK_EQ(st.ntouch, 4);
-	tap_key("ä");
+	CHECK(!S.comp.surf[PK_SURF_KBD].visible);
+	pk_kbd_send(&S.ui.kbd, "ä");
 	pump(c, NULL);
 	CHECK(!strcmp(S.ui.home.text, "åä"));
 	CHECK_EQ(st.nkey, 2);
@@ -2384,7 +2388,7 @@ static void test_apps_landscape(void)
 	CHECK_EQ(pk_app_meta(&S.app, pk_now_us()), PK_APP_META_HOME);
 	CHECK_EQ(S.app.cur, -1);
 	CHECK(!bar->visible);
-	CHECK(S.comp.surf[PK_SURF_KBD].visible);
+	CHECK(!S.comp.surf[PK_SURF_KBD].visible);
 	CHECK(!app->rot && !app->visible);
 	CHECK(pk_rect_contains(app->rect, area) && pk_rect_contains(area, app->rect));
 	pump(NULL, NULL);
@@ -2630,14 +2634,14 @@ static void check_shown(int i, const char *name, bool land, uint32_t color, cons
 	CHECK_EQ(count_lines(rep, want), n + 1);
 }
 
-/* Hemmet visas: ingen app, tangentbordet, stående appyta (dold). */
+/* Hemmet visas: ingen app, inget tangentbord, stående appyta (dold). */
 static void check_home(void)
 {
 	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
 	CHECK_EQ(S.app.cur, -1);
 	CHECK(!S.ui.home.app_shown);
 	CHECK(!app->visible && !app->rot);
-	CHECK(S.comp.surf[PK_SURF_KBD].visible);
+	CHECK(!S.comp.surf[PK_SURF_KBD].visible);
 }
 
 /*

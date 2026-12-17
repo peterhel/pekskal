@@ -13,6 +13,8 @@
  *   då '< Hem   namn   ×'. Hem döljer appen, × stänger den: xdg_toplevel.close, SIGTERM till
  *   processgruppen efter close_ms om klienten inte gått, SIGKILL efter ytterligare term_ms;
  * - tangenttryck och pek går bara till den visade appen, annars till hemmets textrad;
+ * - tangentbordet syns bara medan en stående app visas; hemmet visas utan det, och dashboarden
+ *   går ned till skärmens kant (pk_home_set_bottom);
  * - tryck som går till klienten loggas: input → klientens nästa commit → flip;
  * - rutan för en app som kör har en liten markering;
  * - en app med '|landscape' visas liggande över hela skärmen (bilden vriden medurs: plattan hålls

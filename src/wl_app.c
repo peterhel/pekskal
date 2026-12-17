@@ -135,8 +135,9 @@ void pk_app_show(struct pk_app *a, int i)
 	pk_bar_hide(&a->bar);
 	pk_wl_show(a->wl, e ? e->client : NULL);
 	pk_surface_set_visible(a->ui->comp, PK_SURF_APP, e != NULL);
-	/* Liggande täcker appytan tangentbordets plats: inget tangentbord. */
-	pk_surface_set_visible(a->ui->comp, PK_SURF_KBD, !(e && a->ui->comp->surf[PK_SURF_APP].rot));
+	/* Tangentbordet bara under en stående app: liggande täcker appytan dess plats, och på hemmet
+	 * skriver det bara i textraden, så där får dashboarden ytan. */
+	pk_surface_set_visible(a->ui->comp, PK_SURF_KBD, e && !a->ui->comp->surf[PK_SURF_APP].rot);
 	pk_home_set_app_shown(&a->ui->home, e ? e->name : NULL);
 	if (e && !e->unknown)
 		touch_recent(a, e);
@@ -567,6 +568,8 @@ int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_
 	pk_wl_configure(wl);
 	pk_kbd_set_on_key(&ui->kbd, on_key, a);
 	pk_home_set_on_app(&ui->home, on_app, a);
+	pk_surface_set_visible(ui->comp, PK_SURF_KBD, false);
+	pk_home_set_bottom(&ui->home, ui->comp->h);
 	a->remap_timer = pk_wl_add_timer(wl, on_remap_timeout, a);
 	pk_wl_set_map_cb(wl, on_map, a);
 	pk_wl_set_client_cb(wl, on_client, a);
