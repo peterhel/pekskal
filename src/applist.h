@@ -2,7 +2,7 @@
  * Applistan: en app per rad, 'Namn|kommando' med valfria fält efter, i valfri ordning: '|#rrggbb'
  * (rutans färg), '|landscape' (appen visas liggande, se pk_wl_set_landscape), '|ljud' (appen vill
  * ha ljudkortet: pkspelare släpps när den startas, se wl_app.h), '|mus' (pek blir mus, se
- * pk_wl_set_mouse), '|icon=VÄRDE' (en PNG-sökväg eller ett ikonnamn, se icon.h) och '|kat=TEXT'
+ * pk_wl_set_mouse), '|bakgrund' (appen fryses inte när skärmen släcks), '|icon=VÄRDE' (en PNG-sökväg eller ett ikonnamn, se icon.h) och '|kat=TEXT'
  * (kategorin på hemmet, fri text, t.ex. spel eller verktyg; saknas den hamnar appen i Övrigt).
  * Tomma rader och rader som börjar med '#' hoppas över tyst; felaktiga rader hoppas över med en
  * rad på stderr. Läses från /etc/pekskal/apps.conf och sedan appanvändarens
@@ -33,6 +33,7 @@ struct pk_app_def {
 	bool landscape;
 	bool audio; /* '|ljud' */
 	bool mouse; /* '|mus' */
+	bool background; /* '|bakgrund' */
 	char icon[PK_APP_ICON_MAX]; /* "" = ingen ikon */
 	char cat[PK_APP_CAT_MAX];   /* '|kat=…' som det står; "" = ingen (Övrigt) */
 };

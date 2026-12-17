@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "cgroup.h"
 #include "prio.h"
 
 int pk_launch_user(struct pk_launch_user *u, const char *name)
@@ -65,8 +66,12 @@ static void runtime_dir(uid_t uid)
 	setenv("XDG_RUNTIME_DIR", path, 1);
 }
 
-static void child(const char *cmd, const struct pk_launch_user *u, int fd)
+static void child(const char *cmd, const struct pk_launch_user *u, int fd, const char *cgroup)
 {
+	/* Först in i appens cgroup (som root), så att allt appen startar hamnar där. Går det inte
+	 * startas appen ändå: den fryses bara inte. */
+	if (cgroup && pk_cg_enter(cgroup))
+		dprintf(STDERR_FILENO, "pekskal: %s: %s, appen fryses inte\n", cgroup, strerror(errno));
 	sigset_t none;
 	sigemptyset(&none);
 	sigprocmask(SIG_SETMASK, &none, NULL);
@@ -121,7 +126,7 @@ static void child(const char *cmd, const struct pk_launch_user *u, int fd)
 	die("/bin/sh");
 }
 
-pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd)
+pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd, const char *cgroup)
 {
 	fflush(NULL); /* inget buffrat ska skrivas två gånger */
 	pid_t pid = fork();
@@ -130,6 +135,6 @@ pid_t pk_launch(const char *cmd, const struct pk_launch_user *u, int fd)
 		return -1;
 	}
 	if (pid == 0)
-		child(cmd, u, fd);
+		child(cmd, u, fd, cgroup);
 	return pid;
 }

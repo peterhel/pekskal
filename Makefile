@@ -7,7 +7,7 @@ WAYLAND_SCANNER ?= wayland-scanner
 B := build
 CORE := fb pngw display display_kms surface mm touch loop timelog logbuf prio repaint mixer volkeys powerkey audio
 UI := zones font kbd icon ui_bar ui_home ui_shell applist appwatch recent ui_vol volume metakey ui_note battery
-WL := wl_server wl_dmabuf wl_keymap wl_app wl_launch power ctl xdg-shell-protocol xdg-decoration-unstable-v1-protocol linux-dmabuf-v1-protocol
+WL := cgroup sleep wl_server wl_dmabuf wl_keymap wl_app wl_launch power ctl xdg-shell-protocol xdg-decoration-unstable-v1-protocol linux-dmabuf-v1-protocol
 CORE_O := $(CORE:%=$(B)/%.o)
 UI_O := $(UI:%=$(B)/%.o)
 WL_O := $(WL:%=$(B)/%.o)

@@ -32,7 +32,8 @@ Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
               [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
               [--card-id rt5640] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
-              [--ctl /run/pekskal/ctl] [--power DEV]
+              [--ctl /run/pekskal/ctl] [--power DEV] [--cgroup KATALOG] [--sleep-governor powersave]
+              [--suspend-s 120] [--no-inhibit]
 
 Hemmet är en dashboard under textraden, uppifrån och ned: **Spelas just nu** (apparna som kör,
 en rad med större rutor, 20 mm), **Senast använda** (de senast visade som inte kör, högst en rad
@@ -49,7 +50,7 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|icon=VÄRDE][|kat=TEXT]
+    # Namn|kommando[|#rrggbb][|landscape][|ljud][|mus][|bakgrund][|icon=VÄRDE][|kat=TEXT]
     Terminal|foot|icon=foot
     Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
@@ -159,12 +160,42 @@ loggen); går kommandot fel stängs menyn och skalet går vidare. Starta om skal
 rent (CRTC:n återställs) med status 75, och systemd startar det igen (se nedan); musiken i
 pkspelare är en egen tjänst och spelar vidare.
 
+### Skärmen av: allt sover utom ljudet
+
+Med skärmen av ska bara musiken (pkspelare, en egen tjänst) kosta batteri:
+
+- Apparna fryses. Varje app som skalet startar läggs i en egen cgroup, `app-<ruta>` under skalets
+  egen (`/proc/self/cgroup`, eller `--cgroup KATALOG`; `--cgroup ""` = av), och barnet flyttar
+  sig dit självt före exec. Skärmen av: `1` till `cgroup.freeze`, på: `0`. Appar med
+  `|bakgrund` i listan fryses inte (t.ex. en telefon), inte heller klienter som skalet inte
+  startat (en rad i loggen). En app som stängs tinas först. `pekskal.service` har
+  `Delegate=yes`. Vid start och avslut tinas och tas `app-*` bort.
+- CPU:n: governor `powersave` (`--sleep-governor NAMN`, t.ex. `conservative` om ljudet hackar;
+  `""` = rör inte) i alla `cpufreq/policy*`, tillbaka till den gamla när skärmen tänds och vid
+  avslut. De gamla står i `/run/pekskal-governor` medan skärmen är av; dör skalet läser nästa
+  skal filen och skriver tillbaka dem.
+- Pekskärmen stängs av i kärnan (`1` till `inputN/inhibited`; `--no-inhibit` = läs och kasta som
+  förut). Nästa skal sätter den på igen om ett skal dött med skärmen av.
+- Inga timrar i onödan: ingen omritning, ljudvakten läser status-filerna var sekund bara medan en
+  pcm spelar (öppen men pausad: var 5:e s, ingen öppen: inte alls).
+- Har ingen pcm spelat (`RUNNING`) på 2 min (`--suspend-s S`, `0` = aldrig) med skärmen av:
+  suspend till s2idle (`freeze` till `/sys/power/state`). Spelar något blir det ingen suspend,
+  och inte heller medan någon är inloggad över SSH (en process `sshd-session`, eller `sshd: …@…`
+  i äldre OpenSSH): plattan vore annars onåbar tills knappen trycks. Går det inte, eller hålls
+  den vaken, försöker skalet igen efter 2 min. Strömknappen väcker plattan (skalet ser till att
+  knappens `power/wakeup` är `enabled` vid start), och efter väckningen tänds skärmen som vid
+  ett kort tryck; trycket som väckte plattan släcker den inte igen.
+
+`pkctl sleep-state` visar läget: `ok skärm=av frysta=Spel governor=policy0:powersave(var
+schedutil) suspend=om 87 s suspends=0 pek=avstängd`.
+
 ### Ljudet hänger sig
 
 Plattans ljudprocessor (SOF-DSP:n) kan hänga sig mitt i uppspelning:
 pcm:en står som `RUNNING` i `/proc/asound/cardN/pcm0p/sub0/status`, men `hw_ptr` rör sig inte, en
-ton loopar och volymen verkar inte. Skalet läser status-filerna var sekund medan någon pcm för
-uppspelning är öppen (att en öppnas syns med inotify på `/dev/snd`; i vila läses inget). Står en
+ton loopar och volymen verkar inte. Skalet läser status-filerna var sekund medan någon pcm
+spelar och var 5:e s medan en är öppen utan att spela (att en öppnas syns med inotify på
+`/dev/snd`; i vila läses inget). Står en
 `RUNNING` med samma `hw_ptr` i mer än 2 s loggas det (med `--verbose` loggas också varje öppnad
 pcm:s `hw_params` en gång: format, rate, kanaler, period och buffert), menyn visas som notis ('Ljudet hängde sig /
 Startar om ljudet …', bara om skärmen är på) och ljudet startas om. Starta om ljudet i menyn och
@@ -249,6 +280,7 @@ släpps in. Över SSH:
     sudo ./pkctl screen                # ok on|off
     sudo ./pkctl restart-shell         # som Starta om skalet: ok startar om skalet
     sudo ./pkctl restart-audio         # som Starta om ljudet: ok startar om ljudet
+    sudo ./pkctl sleep-state           # skärmen, frysta appar, governor, suspend-nedräkning
 
 Svaret skrivs på stdout och börjar med `ok` (status 0) eller `fel` (status 1); status 2 om skalet
 inte gick att nå. Skärmdumpen är det skalet komponerat (det som visas eller visas i nästa

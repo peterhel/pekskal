@@ -14,6 +14,8 @@
  *   status inte längre är Discharging;
  * - under PK_BAT_LOW % utan laddare: fältet rött och en notis, en gång; under PK_BAT_CRIT % en
  *   notis till. Laddare i, eller nivån tillbaka på PK_BAT_REARM %, nollställer.
+ * - medan skärmen är av (pk_battery_set_asleep) visas ingen notis och den tänder inte skärmen: den
+ *   sparas och visas när skärmen tänds. Då är 30 s-läsningen batteriets enda timer.
  * Ingen klocka här inne: tiderna kommer utifrån; main väcker pk_battery_tick vid pk_battery_deadline.
  */
 #ifndef PK_BATTERY_H
@@ -58,11 +60,15 @@ struct pk_battery {
 	bool charging;
 	int warned;          /* 0, PK_BAT_LOW eller PK_BAT_CRIT: notisen har visats */
 	uint64_t next;       /* nästa läsning */
+	bool asleep;         /* skärmen är av */
+	char held[PK_NOTE_TEXT_MAX]; /* notisen som kom medan skärmen var av, "" = ingen */
 	FILE *log;
 };
 
 /* Notisen under textraden; leta upp batteriet och laddarna under root och läs första gången. */
 int pk_battery_init(struct pk_battery *b, struct pk_ui *ui, const char *root, FILE *log, uint64_t now_us);
+/* Skärmen släcks (en synlig notis göms) eller tänds (en sparad notis visas). */
+void pk_battery_set_asleep(struct pk_battery *b, bool asleep, uint64_t now_us);
 /* Pekhändelse: true om notisen tog den. */
 bool pk_battery_touch(struct pk_battery *b, const struct pk_touch_event *ev);
 /* När pk_battery_tick ska köras härnäst, 0 = aldrig. */

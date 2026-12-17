@@ -405,6 +405,14 @@ bool pk_audio_child(struct pk_audio *a, pid_t pid, int status, uint64_t now_us)
 	return true;
 }
 
+bool pk_audio_playing(const struct pk_audio *a)
+{
+	for (int i = 0; i < a->npcm; i++)
+		if (a->pcm[i].state == PK_PCM_RUNNING)
+			return true;
+	return false;
+}
+
 uint64_t pk_audio_deadline(const struct pk_audio *a)
 {
 	if (a->step != PK_AUDIO_IDLE)
@@ -426,7 +434,9 @@ void pk_audio_tick(struct pk_audio *a, uint64_t now_us)
 		if (!a->glob[0] || now_us < a->next_read || (!a->active && rewatch(a)))
 			return;
 		int h = read_all(a, now_us);
-		a->next_read = now_us + (a->active ? PK_AUDIO_POLL_MS : PK_AUDIO_IDLE_MS) * MS;
+		/* Var sekund bara medan något spelar: en öppen pcm som inte spelar (pausad) väcker skalet
+		 * mer sällan, också med skärmen av. */
+		a->next_read = now_us + (pk_audio_playing(a) ? PK_AUDIO_POLL_MS : PK_AUDIO_IDLE_MS) * MS;
 		if (h < 0)
 			return;
 		struct pk_audio_pcm p = a->pcm[h];

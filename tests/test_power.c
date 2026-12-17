@@ -9,15 +9,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <linux/input.h>
 
 #include "audio.h"
+#include "cgroup.h"
 #include "display_priv.h"
 #include "power.h"
 #include "powerkey.h"
+#include "sleep.h"
 #include "surface.h"
 #include "ui_shell.h"
 #include "wl_app.h"
@@ -705,6 +709,534 @@ static void test_exec_grab(void)
 	free(text);
 }
 
+static void put(const char *path, const char *text)
+{
+	FILE *f = fopen(path, "w");
+	CHECK(f != NULL);
+	if (f) {
+		fputs(text, f);
+		fclose(f);
+	}
+}
+
+/* Innehållet i path, "" om den inte finns. */
+static const char *got(const char *path)
+{
+	static char buf[256];
+	buf[0] = 0;
+	FILE *f = fopen(path, "r");
+	if (f) {
+		size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+		buf[n] = 0;
+		fclose(f);
+	}
+	return buf;
+}
+
+/* En falsk cgroupfs: katalogerna som kärnan skulle ha fyllt med cgroup.freeze och cgroup.procs. */
+static void fake_cg_files(const char *dir)
+{
+	char path[512];
+	snprintf(path, sizeof(path), "%s/cgroup.freeze", dir);
+	put(path, "0");
+	snprintf(path, sizeof(path), "%s/cgroup.procs", dir);
+	put(path, "");
+}
+
+/* Apparnas cgroups mot en falsk cgroupfs: egen cgroup ur /proc/self/cgroup, städning efter ett
+ * tidigare skal, barnet som lägger sig i sin cgroup, frys och tina. */
+static void test_cgroup(void)
+{
+	char root[] = "cg_XXXXXX", path[512], dir[256];
+	CHECK(mkdtemp(root) != NULL);
+
+	/* /proc/self/cgroup: bara v2-raden räknas. */
+	snprintf(path, sizeof(path), "%s/self", root);
+	put(path, "1:name=systemd:/x\n0::/system.slice/pekskal.service\n");
+	CHECK_EQ(pk_cg_own(path, "/sys/fs/cgroup", dir, sizeof(dir)), 0);
+	CHECK(!strcmp(dir, "/sys/fs/cgroup/system.slice/pekskal.service"));
+	put(path, "0::/\n");
+	CHECK_EQ(pk_cg_own(path, "/sys/fs/cgroup", dir, sizeof(dir)), 0);
+	CHECK(!strcmp(dir, "/sys/fs/cgroup"));
+	put(path, "1:cpu:/x\n");
+	CHECK_EQ(pk_cg_own(path, "/sys/fs/cgroup", dir, sizeof(dir)), -1);
+
+	/* Ett tidigare skal lämnade app-3 fryst (med en process kvar: står kvar, tinad) och app-5 tom. */
+	snprintf(dir, sizeof(dir), "%s/cg", root);
+	mkdir(dir, 0755);
+	snprintf(path, sizeof(path), "%s/app-3", dir);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/app-3/cgroup.freeze", dir);
+	put(path, "1");
+	snprintf(path, sizeof(path), "%s/app-5", dir);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/annan", dir);
+	mkdir(path, 0755);
+	struct pk_cgroup cg;
+	FILE *log = fopen("/dev/null", "w");
+	CHECK_EQ(pk_cg_init(&cg, "", log), -1);
+	CHECK(!cg.ok);
+	char out[256];
+	CHECK_EQ(pk_cg_app_dir(&cg, 0, out, sizeof(out)), -1); /* av: ingen cgroup */
+	CHECK_EQ(pk_cg_init(&cg, dir, log), 0);
+	CHECK(cg.ok);
+	snprintf(path, sizeof(path), "%s/app-3/cgroup.freeze", dir);
+	CHECK(!strcmp(got(path), "0"));
+	snprintf(path, sizeof(path), "%s/app-5", dir);
+	CHECK(access(path, F_OK) != 0);
+	snprintf(path, sizeof(path), "%s/annan", dir);
+	CHECK_EQ(access(path, F_OK), 0); /* inte vår */
+
+	/* Appens cgroup; barnet lägger sig där ('0' till cgroup.procs) före exec. */
+	CHECK_EQ(pk_cg_app_dir(&cg, 1, out, sizeof(out)), 0);
+	snprintf(path, sizeof(path), "%s/app-1", dir);
+	CHECK(!strcmp(out, path));
+	CHECK_EQ(pk_cg_app_dir(&cg, 1, out, sizeof(out)), 0); /* finns redan: samma */
+	fake_cg_files(out);
+	struct pk_launch_user u;
+	CHECK_EQ(pk_launch_user(&u, "nobody"), 0);
+	int sv[2];
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
+	pid_t pid = pk_launch("exit 0", &u, sv[1], out);
+	CHECK(pid > 0);
+	int st = -1;
+	waitpid(pid, &st, 0);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	close(sv[0]);
+	close(sv[1]);
+	snprintf(path, sizeof(path), "%s/cgroup.procs", out);
+	CHECK(!strcmp(got(path), "0"));
+
+	/* Frys och tina. */
+	CHECK_EQ(pk_cg_freeze(&cg, 1, true), 0);
+	snprintf(path, sizeof(path), "%s/cgroup.freeze", out);
+	CHECK(!strcmp(got(path), "1"));
+	CHECK_EQ(pk_cg_freeze(&cg, 1, false), 0);
+	CHECK(!strcmp(got(path), "0"));
+	CHECK_EQ(pk_cg_freeze(&cg, 7, true), -1); /* finns inte */
+
+	/* Tom cgroup tas bort när appen gått. */
+	CHECK_EQ(pk_cg_app_dir(&cg, 2, out, sizeof(out)), 0);
+	pk_cg_remove(&cg, 2);
+	CHECK(access(out, F_OK) != 0);
+
+	/* Vid avslut: allt tinas, de tomma tas bort. */
+	CHECK_EQ(pk_cg_app_dir(&cg, 4, out, sizeof(out)), 0);
+	snprintf(path, sizeof(path), "%s/app-1/cgroup.freeze", dir);
+	put(path, "1");
+	pk_cg_finish(&cg);
+	CHECK(!cg.ok);
+	CHECK(!strcmp(got(path), "0"));
+	CHECK(access(out, F_OK) != 0);
+	fclose(log);
+	snprintf(path, sizeof(path), "rm -rf %s", root);
+	CHECK_EQ(system(path), 0);
+}
+
+/* Skärmen av: apparna i en egen cgroup fryses, utom '|bakgrund', inte okända klienter och inte en
+ * app som stängs; tinas när skärmen tänds och när appen stängs. */
+static void test_app_freeze(void)
+{
+	if (rig_open())
+		return;
+	char root[] = "cgapp_XXXXXX", out[256], path[512];
+	CHECK(mkdtemp(root) != NULL);
+	struct pk_cgroup cg;
+	CHECK_EQ(pk_cg_init(&cg, root, logf), 0);
+	S.app.cg = &cg;
+	struct pk_app_entry *e = S.app.e;
+	/* Tre appar som kör, i var sin cgroup; 1 är '|bakgrund'. */
+	for (int i = 0; i < 3; i++) {
+		e[i].used = true;
+		snprintf(e[i].name, sizeof(e[i].name), "app%d", i);
+		e[i].pid = 100000 + i; /* skördas aldrig: bara en markering */
+		CHECK_EQ(pk_cg_app_dir(&cg, i, out, sizeof(out)), 0);
+		fake_cg_files(out);
+		e[i].in_cg = true;
+	}
+	e[1].background = true;
+	/* En okänd klient (inte startad av skalet): ingen cgroup. */
+	e[3].used = e[3].unknown = true;
+	e[3].client = (struct wl_client *)&cg; /* bara icke-NULL; används inte */
+
+	CHECK_EQ(pk_app_freeze(&S.app, true), 2);
+	CHECK(e[0].frozen && !e[1].frozen && e[2].frozen && !e[3].frozen);
+	snprintf(path, sizeof(path), "%s/app-0/cgroup.freeze", root);
+	CHECK(!strcmp(got(path), "1"));
+	snprintf(path, sizeof(path), "%s/app-1/cgroup.freeze", root);
+	CHECK(!strcmp(got(path), "0")); /* orörd */
+	CHECK_EQ(pk_app_freeze(&S.app, true), 2); /* igen: inget nytt */
+	e[3].client = NULL;
+	e[3].used = e[3].unknown = false;
+
+	/* Skärmen på: alla tinas. app2 har gått under tiden. */
+	e[2].pid = 0;
+	snprintf(path, sizeof(path), "%s/app-2/cgroup.freeze", root);
+	pk_app_freeze(&S.app, false);
+	CHECK(!strcmp(got(path), "0"));
+	CHECK(!e[0].frozen && !e[2].frozen);
+	snprintf(path, sizeof(path), "%s/app-0/cgroup.freeze", root);
+	CHECK(!strcmp(got(path), "0"));
+
+	/* Skärmen av igen (app2 kör inte: fryses inte), och app0 stängs: tinas innan close. */
+	CHECK_EQ(pk_app_freeze(&S.app, true), 1);
+	CHECK(e[0].frozen);
+	pid_t child = fork();
+	if (child == 0) {
+		pause();
+		_exit(0);
+	}
+	e[0].pid = child;
+	pk_app_close(&S.app, 0);
+	CHECK(!e[0].frozen);
+	CHECK(!strcmp(got(path), "0"));
+	kill(child, SIGKILL);
+	waitpid(child, NULL, 0);
+	for (int i = 0; i < 3; i++) {
+		e[i].pid = 0;
+		e[i].in_cg = false;
+	}
+	S.app.cg = NULL;
+	pk_cg_finish(&cg);
+	rig_close();
+	snprintf(path, sizeof(path), "rm -rf %s", root);
+	CHECK_EQ(system(path), 0);
+}
+
+/* Falska ops för sömnen: frys, spelar och suspend. */
+static struct {
+	int freezes, thaws, suspends, suspend_ret;
+	bool playing;
+	const char *hold;
+} Z;
+
+static void z_freeze(void *data, bool frozen)
+{
+	(void)data;
+	if (frozen)
+		Z.freezes++;
+	else
+		Z.thaws++;
+}
+
+static bool z_playing(void *data)
+{
+	(void)data;
+	return Z.playing;
+}
+
+static int z_suspend(void *data)
+{
+	(void)data;
+	Z.suspends++;
+	return Z.suspend_ret;
+}
+
+static const char *z_hold(void *data)
+{
+	(void)data;
+	return Z.hold;
+}
+
+static const struct pk_sleep_ops z_ops = { z_freeze, z_playing, z_suspend, z_hold };
+
+static void policy(const char *cpufreq, int n, const char *gov, const char *avail)
+{
+	char path[512];
+	snprintf(path, sizeof(path), "%s/policy%d", cpufreq, n);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/policy%d/scaling_governor", cpufreq, n);
+	put(path, gov);
+	snprintf(path, sizeof(path), "%s/policy%d/scaling_available_governors", cpufreq, n);
+	put(path, avail);
+}
+
+static const char *gov_of(const char *cpufreq, int n)
+{
+	char path[512];
+	snprintf(path, sizeof(path), "%s/policy%d/scaling_governor", cpufreq, n);
+	return got(path);
+}
+
+/* Governorn mot en falsk sysfs: powersave med skärmen av, tillbaka när den tänds och vid avslut;
+ * de gamla i state, som nästa skal läser om det här dog med skärmen av. Pekskärmens inhibited. */
+static void test_sleep_governor(void)
+{
+	char root[] = "gov_XXXXXX", cpufreq[64], state[64], inh[64];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(cpufreq, sizeof(cpufreq), "%s/cpufreq", root);
+	mkdir(cpufreq, 0755);
+	const char *all = "conservative ondemand userspace powersave performance schedutil\n";
+	policy(cpufreq, 0, "schedutil", all);
+	policy(cpufreq, 4, "powersave", all);                    /* redan: rörs inte */
+	policy(cpufreq, 2, "ondemand", "ondemand performance\n"); /* har ingen powersave */
+	snprintf(state, sizeof(state), "%s/governor", root);
+	snprintf(inh, sizeof(inh), "%s/inhibited", root);
+	put(inh, "0");
+
+	memset(&Z, 0, sizeof(Z));
+	struct pk_sleep sl;
+	FILE *log = fopen("/dev/null", "w");
+	pk_sleep_init(&sl, &z_ops, NULL, log);
+	snprintf(sl.cpufreq, sizeof(sl.cpufreq), "%s", cpufreq);
+	snprintf(sl.state, sizeof(sl.state), "%s", state);
+	snprintf(sl.inhibit, sizeof(sl.inhibit), "%s", inh);
+	CHECK_EQ(pk_sleep_recover(&sl), 0); /* ingen fil */
+	uint64_t t = 1000 * MS;
+	char buf[256];
+
+	pk_sleep_screen(&sl, false, t);
+	CHECK_EQ(Z.freezes, 1);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "powersave"));
+	CHECK(!strcmp(gov_of(cpufreq, 4), "powersave"));
+	CHECK(!strcmp(gov_of(cpufreq, 2), "ondemand"));
+	CHECK(!strcmp(got(state), "policy0 schedutil\n"));
+	CHECK(!strcmp(got(inh), "1"));
+	pk_sleep_describe(&sl, t, buf, sizeof(buf));
+	CHECK(!strcmp(buf, "governor=policy0:powersave(var schedutil) suspend=om 120 s suspends=0 pek=avstängd"));
+	pk_sleep_screen(&sl, false, t); /* igen: inget */
+	CHECK_EQ(Z.freezes, 1);
+
+	pk_sleep_screen(&sl, true, t + 1000 * MS);
+	CHECK_EQ(Z.thaws, 1);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "schedutil"));
+	CHECK(access(state, F_OK) != 0);
+	CHECK(!strcmp(got(inh), "0"));
+	pk_sleep_describe(&sl, t, buf, sizeof(buf));
+	CHECK(!strcmp(buf, "governor=orörd suspend=- suspends=0 pek=på"));
+
+	/* Skalet dör med skärmen av: nästa skal skriver tillbaka ur state. */
+	pk_sleep_screen(&sl, false, t + 2000 * MS);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "powersave"));
+	struct pk_sleep next;
+	pk_sleep_init(&next, &z_ops, NULL, log);
+	snprintf(next.cpufreq, sizeof(next.cpufreq), "%s", cpufreq);
+	snprintf(next.state, sizeof(next.state), "%s", state);
+	snprintf(next.inhibit, sizeof(next.inhibit), "%s", inh);
+	CHECK(!strcmp(got(inh), "1"));
+	CHECK_EQ(pk_sleep_recover(&next), 1);
+	CHECK(!strcmp(got(inh), "0")); /* pekskärmen på igen */
+	CHECK(!strcmp(gov_of(cpufreq, 0), "schedutil"));
+	CHECK(access(state, F_OK) != 0);
+
+	/* Avslut med skärmen av: governorn och pekskärmen tillbaka. */
+	policy(cpufreq, 0, "schedutil", all);
+	sl.npol = 0;
+	sl.off = false;
+	pk_sleep_screen(&sl, false, t + 3000 * MS);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "powersave"));
+	pk_sleep_finish(&sl);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "schedutil"));
+	CHECK(!strcmp(got(inh), "0"));
+	CHECK(access(state, F_OK) != 0);
+
+	/* conservative om ljudet hackar; inget cpufreq: governor rörs inte. */
+	pk_sleep_init(&sl, &z_ops, NULL, log);
+	snprintf(sl.cpufreq, sizeof(sl.cpufreq), "%s", cpufreq);
+	snprintf(sl.gov, sizeof(sl.gov), "conservative");
+	pk_sleep_screen(&sl, false, t);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "conservative"));
+	CHECK(!strcmp(gov_of(cpufreq, 4), "conservative"));
+	pk_sleep_screen(&sl, true, t);
+	CHECK(!strcmp(gov_of(cpufreq, 4), "powersave"));
+	pk_sleep_init(&sl, &z_ops, NULL, log);
+	pk_sleep_screen(&sl, false, t);
+	CHECK(!strcmp(gov_of(cpufreq, 0), "schedutil"));
+
+	/* Strömknappens wakeup. */
+	char wk[64];
+	snprintf(wk, sizeof(wk), "%s/wakeup", root);
+	put(wk, "disabled\n");
+	CHECK_EQ(pk_sleep_wakeup(wk, log), 0);
+	CHECK(!strcmp(got(wk), "enabled"));
+	CHECK_EQ(pk_sleep_wakeup(wk, log), 0);
+	unlink(wk);
+	CHECK_EQ(pk_sleep_wakeup(wk, log), -1);
+	CHECK_EQ(pk_sleep_suspend_default(wk, log), -1); /* finns inte */
+	put(wk, "");
+	CHECK_EQ(pk_sleep_suspend_default(wk, log), 0);
+	CHECK(!strcmp(got(wk), "freeze"));
+
+	fclose(log);
+	snprintf(buf, sizeof(buf), "rm -rf %s", root);
+	CHECK_EQ(system(buf), 0);
+}
+
+/* Suspend-beslutet med falsk klocka och falskt pcm-läge: 2 min utan att något spelat med skärmen
+ * av; spelar något blir det ingen; gick suspend inte räknas tiden om. */
+static void test_sleep_suspend(void)
+{
+	memset(&Z, 0, sizeof(Z));
+	struct pk_sleep sl;
+	FILE *log = fopen("/dev/null", "w");
+	pk_sleep_init(&sl, &z_ops, NULL, log);
+	uint64_t t = 1000 * MS, sus = PK_SLEEP_SUSPEND_MS * MS;
+	char buf[256];
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+	pk_sleep_audio(&sl, false, t); /* skärmen på: räknas inte */
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+
+	pk_sleep_screen(&sl, false, t);
+	CHECK_EQ(pk_sleep_deadline(&sl), t + sus);
+	CHECK(!pk_sleep_tick(&sl, t + sus - 1));
+	CHECK_EQ(Z.suspends, 0);
+
+	/* Musik på efter en minut: ingen nedräkning. Slutar efter 90 s: 2 min därifrån. */
+	pk_sleep_audio(&sl, true, t + 60000 * MS);
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+	pk_sleep_describe(&sl, t + 60000 * MS, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=spelar") != NULL);
+	pk_sleep_audio(&sl, false, t + 90000 * MS);
+	pk_sleep_audio(&sl, false, t + 95000 * MS); /* fortfarande tyst: räknas från första */
+	CHECK_EQ(pk_sleep_deadline(&sl), t + 90000 * MS + sus);
+	pk_sleep_describe(&sl, t + 100000 * MS, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=om 110 s") != NULL);
+
+	/* Vid tiden spelar det ändå (läsningen är färskare än pk_sleep_audio): ingen suspend. */
+	t += 90000 * MS + sus;
+	Z.playing = true;
+	CHECK(!pk_sleep_tick(&sl, t));
+	CHECK_EQ(Z.suspends, 0);
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+	Z.playing = false;
+	pk_sleep_audio(&sl, false, t + 1000 * MS);
+	t += 1000 * MS;
+
+	/* Suspend går inte: nytt försök om 2 min. */
+	Z.suspend_ret = -1;
+	CHECK(!pk_sleep_tick(&sl, t + sus));
+	CHECK_EQ(Z.suspends, 1);
+	CHECK_EQ(pk_sleep_deadline(&sl), t + 2 * sus);
+	Z.suspend_ret = 0;
+	CHECK(pk_sleep_tick(&sl, t + 2 * sus));
+	CHECK_EQ(Z.suspends, 2);
+	CHECK_EQ(sl.suspends, 1);
+	CHECK_EQ(pk_sleep_deadline(&sl), 0); /* skärmen tänds av power */
+
+	/* En SSH-session håller plattan vaken: ingen suspend, tiden räknas om, och sleep-state säger
+	 * varför. När den gått: suspend vid nästa tid. */
+	pk_sleep_screen(&sl, true, t);
+	pk_sleep_screen(&sl, false, t);
+	Z.hold = "ssh";
+	pk_sleep_describe(&sl, t, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=hålls (ssh)") != NULL);
+	CHECK(!pk_sleep_tick(&sl, t + sus));
+	CHECK_EQ(Z.suspends, 2);
+	CHECK_EQ(pk_sleep_deadline(&sl), t + 2 * sus);
+	CHECK(!pk_sleep_tick(&sl, t + 2 * sus));
+	CHECK_EQ(Z.suspends, 2);
+	Z.hold = NULL;
+	pk_sleep_describe(&sl, t + 2 * sus, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=om 120 s") != NULL);
+	CHECK(pk_sleep_tick(&sl, t + 3 * sus));
+	CHECK_EQ(Z.suspends, 3);
+
+	/* Spelar när skärmen släcks: ingen nedräkning förrän det slutar. Aldrig: suspend_ms 0. */
+	pk_sleep_screen(&sl, true, t);
+	Z.playing = true;
+	pk_sleep_screen(&sl, false, t);
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+	pk_sleep_screen(&sl, true, t);
+	Z.playing = false;
+	sl.suspend_ms = 0;
+	pk_sleep_screen(&sl, false, t);
+	CHECK_EQ(pk_sleep_deadline(&sl), 0);
+	pk_sleep_describe(&sl, t, buf, sizeof(buf));
+	CHECK(strstr(buf, "suspend=aldrig") != NULL);
+	fclose(log);
+}
+
+/* Strömknappen med sömnen: kort tryck fryser, suspend via pk_power_tick tänder skärmen, och
+ * trycket som väckte plattan släcker den inte igen. */
+static void test_power_sleep(void)
+{
+	if (rig_open())
+		return;
+	memset(&Z, 0, sizeof(Z));
+	struct pk_sleep sl;
+	pk_sleep_init(&sl, &z_ops, NULL, logf);
+	S.power.sleep = &sl;
+	uint64_t t = 1000 * MS, sus = PK_SLEEP_SUSPEND_MS * MS;
+	frame(t);
+	pk_power_action(&S.power, PK_POWER_SHORT, t);
+	CHECK(!pk_power_screen_on(&S.power));
+	CHECK_EQ(Z.freezes, 1);
+	CHECK_EQ(pk_power_deadline(&S.power), t + sus);
+	frame(t + 10 * MS);
+	CHECK(!pk_display_on(S.disp));
+
+	pk_power_tick(&S.power, t + sus);
+	CHECK_EQ(Z.suspends, 1);
+	CHECK(pk_power_screen_on(&S.power));
+	CHECK_EQ(Z.thaws, 1);
+	CHECK(pk_display_on(S.disp));
+	/* Väckningens tryck läses efter väckningen: skärmen står kvar på. */
+	key(1, t + sus + 100 * MS);
+	key(0, t + sus + 200 * MS);
+	CHECK(pk_power_screen_on(&S.power));
+	/* Nästa tryck släcker. */
+	key(1, t + sus + 900 * MS);
+	key(0, t + sus + 1000 * MS);
+	CHECK(!pk_power_screen_on(&S.power));
+	CHECK_EQ(Z.freezes, 2);
+
+	/* Vaknat men inget tryck kommer: ett tryck långt senare släcker som vanligt. */
+	pk_power_tick(&S.power, t + 3 * sus);
+	CHECK(pk_power_screen_on(&S.power));
+	pk_power_action(&S.power, PK_POWER_SHORT, t + 3 * sus + PK_SLEEP_WAKE_IGNORE_MS * MS);
+	CHECK(!pk_power_screen_on(&S.power));
+	S.power.sleep = NULL;
+	rig_close();
+}
+
+/* SSH-sessioner mot en falsk /proc: sshd-session (OpenSSH 9.8+) och 'sshd: user@…' räknas; lyssnaren,
+ * '[priv]' och andra processer inte. */
+static void test_ssh_sessions(void)
+{
+	char root[] = "proc_XXXXXX", path[256];
+	CHECK(mkdtemp(root) != NULL);
+	static const struct {
+		const char *pid, *comm, *cmdline;
+	} p[] = {
+		{ "1", "systemd", "/sbin/init" },
+		{ "10", "sshd", "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups" },
+		{ "40", "sshd", "sshd: phablet [priv]" },
+		{ "50", "bash", "-bash" },
+	};
+	for (size_t i = 0; i < sizeof(p) / sizeof(p[0]); i++) {
+		snprintf(path, sizeof(path), "%s/%s", root, p[i].pid);
+		mkdir(path, 0755);
+		snprintf(path, sizeof(path), "%s/%s/comm", root, p[i].pid);
+		put(path, p[i].comm);
+		snprintf(path, sizeof(path), "%s/%s/cmdline", root, p[i].pid);
+		put(path, p[i].cmdline);
+	}
+	snprintf(path, sizeof(path), "%s/self", root);
+	mkdir(path, 0755);
+	CHECK_EQ(pk_sleep_ssh_sessions(root), 0);
+	CHECK_EQ(pk_sleep_ssh_sessions("finns-inte"), 0);
+
+	/* Ny: sshd-session. Äldre: 'sshd: phablet@pts/0' (argumenten med NUL emellan). */
+	snprintf(path, sizeof(path), "%s/20", root);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/20/comm", root);
+	put(path, "sshd-session\n");
+	CHECK_EQ(pk_sleep_ssh_sessions(root), 1);
+	snprintf(path, sizeof(path), "%s/30", root);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/30/comm", root);
+	put(path, "sshd\n");
+	snprintf(path, sizeof(path), "%s/30/cmdline", root);
+	FILE *f = fopen(path, "w");
+	if (f) {
+		fwrite("sshd: phablet@pts/0\0\0", 1, 21, f);
+		fclose(f);
+	}
+	CHECK_EQ(pk_sleep_ssh_sessions(root), 2);
+	snprintf(path, sizeof(path), "rm -rf %s", root);
+	CHECK_EQ(system(path), 0);
+}
+
 int main(void)
 {
 	signal(SIGPIPE, SIG_IGN);
@@ -716,6 +1248,12 @@ int main(void)
 	test_restart_shell();
 	test_restart_audio();
 	test_exec_grab();
+	test_cgroup();
+	test_app_freeze();
+	test_sleep_governor();
+	test_sleep_suspend();
+	test_power_sleep();
+	test_ssh_sessions();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
 		return 1;
