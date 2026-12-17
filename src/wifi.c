@@ -10,16 +10,20 @@
 
 #define MS 1000ULL
 
-static const char *const step_name[] = { "-", "radio", "modul", "vila" };
+static const char *const step_name[] = { "-", "anslut", "radio", "modul", "vila" };
 
-void pk_wifi_init(struct pk_wifi *w, const struct pk_wifi_ops *ops, void *data, FILE *log, uint64_t now_us)
+void pk_wifi_init(struct pk_wifi *w, const struct pk_wifi_ops *ops, void *data, FILE *log, const char *iface,
+		  uint64_t now_us)
 {
 	memset(w, 0, sizeof(*w));
 	w->ops = ops;
 	w->data = data;
 	w->log = log;
-	snprintf(w->cmd[0], sizeof(w->cmd[0]), "%s", PK_WIFI_RADIO);
-	snprintf(w->cmd[1], sizeof(w->cmd[1]), "%s", PK_WIFI_MODULE);
+	if (!iface)
+		iface = PK_WIFI_IFACE;
+	snprintf(w->cmd[0], sizeof(w->cmd[0]), PK_WIFI_CONNECT "%s", iface);
+	snprintf(w->cmd[1], sizeof(w->cmd[1]), PK_WIFI_RADIO PK_WIFI_CONNECT "%s", iface);
+	snprintf(w->cmd[2], sizeof(w->cmd[2]), PK_WIFI_MODULE PK_WIFI_CONNECT "%s", iface);
 	w->poll_ms = PK_WIFI_POLL_MS;
 	w->fast_ms = PK_WIFI_FAST_MS;
 	w->dead_ms = PK_WIFI_DEAD_MS;
@@ -62,10 +66,10 @@ static void take_step(struct pk_wifi *w, uint64_t now_us)
 	}
 	if (w->step == PK_WIFI_OK)
 		w->losses++;
-	w->step = w->step == PK_WIFI_STEP_RADIO ? PK_WIFI_STEP_MODULE : PK_WIFI_STEP_RADIO;
+	w->step = w->step == PK_WIFI_OK || w->step == PK_WIFI_REST ? PK_WIFI_STEP_CONNECT : w->step + 1;
 	w->step_at = now_us;
 	w->fixes++;
-	const char *cmd = w->cmd[w->step - PK_WIFI_STEP_RADIO];
+	const char *cmd = w->cmd[w->step - PK_WIFI_STEP_CONNECT];
 	if (w->log)
 		fprintf(w->log, "pekskal: wifi: gatewayen har inte svarat på %llu s (skärmen %s): steg %d: %s\n",
 			(unsigned long long)since, w->off ? "av" : "på", w->step, cmd);

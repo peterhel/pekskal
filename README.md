@@ -234,14 +234,17 @@ skärmen av räknas de 2 minuterna från då.
 
 Plattans rtl8723bs (SDIO) tappar ibland nätet, efter s2idle och ibland i vaket läge, och
 NetworkManager får inte alltid tillbaka det. Skalet skickar därför ett ICMP-eko till gatewayen
-för `wlan0` (default-rutten) var 30:e s. Har den inte svarat på 60 s: `nmcli radio wifi off`, på
-igen; svarar den inte en minut efter det: `modprobe -r r8723bs`, `modprobe r8723bs`; inte efter
-det heller: vila 10 minuter (inget nät i närheten?), sedan om från början. Efter varje väckning ur
+för `wlan0` (default-rutten) var 30:e s. Har den inte svarat på 60 s: `nmcli device connect wlan0`
+(efter ett misslyckat handslag aktiverar NetworkManager inte alltid anslutningen igen); svarar den
+inte en minut efter det: `nmcli radio wifi off`, på igen; en minut till: `modprobe -r r8723bs`,
+`modprobe r8723bs`; båda följs av samma `nmcli device connect`. Inte efter det heller: vila 10
+minuter (inget nät i närheten?), sedan om från början. Efter varje väckning ur
 suspend ska gatewayen svara inom 10 s, annars första steget direkt. Stegen körs i ett barn och
 loggas, liksom tappet (med om skärmen var av, då governorn är `powersave`) och hur länge nätet var
 borta. `--wifi IFACE` byter gränssnitt, `--wifi ""` stänger av vakten; finns gränssnittet inte
 vid start blir det ingen vakt. `pkctl wifi-state` visar `ok wifi=på svar=för 12 s sedan steg=-
-tapp=0 steg=0` (steg `radio`, `modul` eller `vila` medan det pågår).
+tapp=0 steg=0` (steg `anslut`, `radio`, `modul` eller
+`vila` medan det pågår).
 
 Wifi-kretsens strömsparläge ska vara av: `wifi.powersave = 2` under `[connection]` i en fil i
 `/etc/NetworkManager/conf.d/`.
