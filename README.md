@@ -34,8 +34,18 @@ Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root
               [--card-id rt5640] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
               [--ctl /run/pekskal/ctl] [--power DEV]
 
-Hemmet visar en ruta per app (så många som ryms mellan textraden och tangentbordet). Listan
-läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal/apps.conf` (samma
+Hemmet är en dashboard under textraden, uppifrån och ned: **Spelas just nu** (apparna som kör,
+en rad med större rutor, 20 mm), **Senast använda** (de senast visade som inte kör, högst en rad
+och fem), och sedan en rubrik och ett rutnät (16 mm) per kategori ur `|kat=` i listan, i den
+ordning kategorierna först förekommer; appar utan `kat=` hamnar sist under **Övrigt**. En tom
+sektion syns inte. Ryms inte allt rullar hemmet med fingret (rör det sig mer än 3 mm är det en
+rullning och inget tryck, ingen tröghet); ett tryck markerar då rutan direkt och startar appen när
+fingret lyfts. Ryms allt verkar trycket direkt som förut. Rullningen flyttar bildens pixlar och
+ritar bara remsan som blir synlig; textraden ritas inte om. Tangentbordet syns bara under en
+stående app: på hemmet skrev det bara i textraden, och utan det får dashboarden ytan ned till
+skärmens kant (på plattan 160 mm i stället för 120). Senast-listan sparas i
+`/var/lib/pekskal/senast` (ett namn per rad, skriven till en ny fil och flyttad på plats), högst
+var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses från `/etc/pekskal/apps.conf` och sedan `--app-user`s `~/.config/pekskal/apps.conf` (samma
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
@@ -222,7 +232,7 @@ släpps in. Över SSH:
     sudo ./pkctl vol 40
     sudo ./pkctl back                  # Hem
     sudo ./pkctl show Musik            # visa, eller starta som ett tryck på rutan
-    sudo ./pkctl apps                  # en rad per app: namn, tillstånd, pid
+    sudo ./pkctl apps                  # en rad per app: namn, tillstånd, pid, senast=N, kat=Rubrik
     sudo ./pkctl state                 # volym, skalets RSS, visad app
     sudo ./pkctl power short           # som ett kort tryck på strömknappen: ok skärm av|på
     sudo ./pkctl power long            # som ett långt: ok meny
