@@ -1,0 +1,9 @@
+# ~/.config/pekskal/push.conf (appanvändarens), för pkpush.
+# ntfy-servern som apparnas servrar skickar till (UnifiedPush). Utan server: ingen ström.
+server = https://ntfy.example.org
+# Valfri åtkomsttoken (ntfy: 'ntfy token add'), en rad i en egen fil, chmod 600. Loggas aldrig.
+# token_file = ~/.config/pekskal/ntfy.token
+# Sekunder utan något från servern (ntfy skickar keepalive var 45 s) innan strömmen kopplas upp igen.
+# keepalive = 110
+# Skalets väckningssocket; tom = väck inte.
+# wake_sock = /run/pekskal-wake.sock

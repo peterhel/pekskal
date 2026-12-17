@@ -1,0 +1,24 @@
+# pkpush: den enda nätanslutningen för push (ntfy) i pekskal; appar registrerar sig och lyssnar på
+# /run/pkpush.sock (pkpush.socket). Ska alltid köra, inte bara när någon ansluter: därför också
+# WantedBy=multi-user.target. Installera: binären i /usr/local/bin, den här filen och
+# pkpush.socket i /etc/systemd/system/, sedan
+# systemctl daemon-reload && systemctl enable --now pkpush.socket pkpush.service.
+#
+# Konfigurationen: ~phablet/.config/pekskal/push.conf (push.conf.example), token-filen 0600.
+[Unit]
+Description=pkpush (UnifiedPush via ntfy i pekskal)
+Requires=pkpush.socket
+After=pkpush.socket network-online.target
+Wants=network-online.target
+
+[Service]
+User=phablet
+ExecStart=/usr/local/bin/pkpush
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+Also=pkpush.socket
