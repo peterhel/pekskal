@@ -4,8 +4,7 @@
  * stående; utan någon av dem följer appen plattan), '|ljud' (appen vill
  * ha ljudkortet: pkspelare släpps när den startas, se wl_app.h), '|mus' (pek blir mus, se
  * pk_wl_set_mouse), '|bakgrund' (appen fryses inte när skärmen släcks), '|vaken' (medan appen kör blir det
- * ingen suspend, se sleep.h; t.ex. en telefon som ska ta emot samtal), '|icon=VÄRDE' (en PNG-sökväg eller ett ikonnamn, se icon.h), '|kat=TEXT'
- * pk_wl_set_mouse), '|bakgrund' (appen fryses inte när skärmen släcks), '|väck' (appen får visa sig själv
+ * ingen suspend, se sleep.h; t.ex. en telefon som ska ta emot samtal), '|väck' (appen får visa sig själv
  * med xdg_activation utan giltig token, t.ex. telefonen vid ett samtal, se wake.h), '|icon=VÄRDE' (en PNG-sökväg eller ett ikonnamn, se icon.h), '|kat=TEXT'
  * (kategorin på hemmet, fri text, t.ex. spel eller verktyg; saknas den hamnar appen i Övrigt) och
  * '|push=APPID' (appens id hos pkpush, apps/pkpush: ett push-meddelande väcker eller startar appen,
