@@ -213,6 +213,22 @@ eller `av`); finns filen inte är labbläget på. Medan det är på står ett or
 batteriet i textraden, och `pkctl sleep-state` säger `suspend=av (labbläge)`. Stängs det av med
 skärmen av räknas de 2 minuterna från då.
 
+### Wifi-vakten
+
+Plattans rtl8723bs (SDIO) tappar ibland nätet, efter s2idle och ibland i vaket läge, och
+NetworkManager får inte alltid tillbaka det. Skalet skickar därför ett ICMP-eko till gatewayen
+för `wlan0` (default-rutten) var 30:e s. Har den inte svarat på 60 s: `nmcli radio wifi off`, på
+igen; svarar den inte en minut efter det: `modprobe -r r8723bs`, `modprobe r8723bs`; inte efter
+det heller: vila 10 minuter (inget nät i närheten?), sedan om från början. Efter varje väckning ur
+suspend ska gatewayen svara inom 10 s, annars första steget direkt. Stegen körs i ett barn och
+loggas, liksom tappet (med om skärmen var av, då governorn är `powersave`) och hur länge nätet var
+borta. `--wifi IFACE` byter gränssnitt, `--wifi ""` stänger av vakten; finns gränssnittet inte
+vid start blir det ingen vakt. `pkctl wifi-state` visar `ok wifi=på svar=för 12 s sedan steg=-
+tapp=0 steg=0` (steg `radio`, `modul` eller `vila` medan det pågår).
+
+Wifi-kretsens strömsparläge ska vara av: `wifi.powersave = 2` under `[connection]` i en fil i
+`/etc/NetworkManager/conf.d/`.
+
 ### Ljudet hänger sig
 
 Plattans ljudprocessor (SOF-DSP:n) kan hänga sig mitt i uppspelning:
@@ -305,6 +321,7 @@ släpps in. Över SSH:
     sudo ./pkctl restart-shell         # som Starta om skalet: ok startar om skalet
     sudo ./pkctl restart-audio         # som Starta om ljudet: ok startar om ljudet
     sudo ./pkctl sleep-state           # skärmen, frysta appar, governor, suspend-nedräkning
+    sudo ./pkctl wifi-state            # wifi-vakten: senaste svar från gatewayen, steg, antal tapp
     sudo ./pkctl lab off               # labbläget av (on, state): ok labbläge av
     sudo ./pkctl wake org.ex.chatt hög # som pkpush: väck appen med push=org.ex.chatt
 
