@@ -113,12 +113,14 @@ struct pk_audio_pcm {
 	enum pk_audio_pcm_state state;
 	unsigned long hw;
 	uint64_t since; /* RUNNING med samma hw_ptr sedan dess */
+	bool params;    /* hw_params loggade (verbose) sedan den öppnades */
 };
 
 struct pk_audio {
 	const struct pk_audio_ops *ops;
 	void *data;
 	FILE *log;
+	bool verbose; /* logga varje öppnad pcm:s hw_params (format, rate, period, buffert) en gång */
 	char glob[PK_AUDIO_PATH_MAX]; /* status-filerna; "" = ingen vakt (inget kort) */
 	char module[PK_AUDIO_MODULE_MAX]; /* laddas om med modprobe; PK_AUDIO_MODULE från början, "" = ingen */
 	char dsp_dev[PK_AUDIO_DEV_MAX];   /* SST: ljudprocessorns enhet till unbind/bind, "" = SOF (modprobe) */

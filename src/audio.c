@@ -161,6 +161,32 @@ static void failure(struct pk_audio *a, uint64_t now_us)
 			a->fails, ms / 1000);
 }
 
+/* verbose: pcm:ens hw_params (filen bredvid status) på en rad. false om de inte är satta än. */
+static bool log_params(struct pk_audio *a, const char *status)
+{
+	char path[PK_AUDIO_PATH_MAX + 16], buf[512];
+	const char *slash = strrchr(status, '/');
+	int dir = slash ? (int)(slash - status) : 0;
+	snprintf(path, sizeof(path), "%.*s/hw_params", dir, status);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	ssize_t n = fd < 0 ? -1 : read(fd, buf, sizeof(buf) - 1);
+	if (fd >= 0)
+		close(fd);
+	if (n <= 0)
+		return false;
+	buf[n] = 0;
+	if (!strncmp(buf, "closed", 6))
+		return false;
+	while (n > 0 && buf[n - 1] == '\n')
+		buf[--n] = 0;
+	for (char *c = buf; *c; c++)
+		if (*c == '\n')
+			*c = ',';
+	if (a->log)
+		fprintf(a->log, "pekskal: ljudet: %.*s: %s\n", dir, status, buf);
+	return true;
+}
+
 /* Läs alla status-filer. Den som stått RUNNING med samma hw_ptr för länge, annars -1. */
 static int read_all(struct pk_audio *a, uint64_t now_us)
 {
@@ -174,7 +200,10 @@ static int read_all(struct pk_audio *a, uint64_t now_us)
 			snprintf(p->path, sizeof(p->path), "%s", g.gl_pathv[i]);
 			p->state = read_status(p->path, &p->hw);
 			p->since = now_us;
+			p->params = false;
 			for (int j = 0; j < a->npcm; j++) {
+				if (!strcmp(a->pcm[j].path, p->path) && p->state != PK_PCM_CLOSED)
+					p->params = a->pcm[j].params;
 				if (strcmp(a->pcm[j].path, p->path) || a->pcm[j].state != PK_PCM_RUNNING ||
 				    p->state != PK_PCM_RUNNING)
 					continue;
@@ -184,6 +213,8 @@ static int read_all(struct pk_audio *a, uint64_t now_us)
 					playing(a);
 			}
 			any |= p->state != PK_PCM_CLOSED;
+			if (a->verbose && p->state != PK_PCM_CLOSED && !p->params)
+				p->params = log_params(a, p->path);
 			if (p->state == PK_PCM_RUNNING && now_us - p->since > PK_AUDIO_HANG_MS * MS && hung < 0)
 				hung = n - 1;
 		}

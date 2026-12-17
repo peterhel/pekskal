@@ -145,7 +145,8 @@ Plattans ljudprocessor (SOF-DSP:n) kan hänga sig mitt i uppspelning:
 pcm:en står som `RUNNING` i `/proc/asound/cardN/pcm0p/sub0/status`, men `hw_ptr` rör sig inte, en
 ton loopar och volymen verkar inte. Skalet läser status-filerna var sekund medan någon pcm för
 uppspelning är öppen (att en öppnas syns med inotify på `/dev/snd`; i vila läses inget). Står en
-`RUNNING` med samma `hw_ptr` i mer än 2 s loggas det, menyn visas som notis ('Ljudet hängde sig /
+`RUNNING` med samma `hw_ptr` i mer än 2 s loggas det (med `--verbose` loggas också varje öppnad
+pcm:s `hw_params` en gång: format, rate, kanaler, period och buffert), menyn visas som notis ('Ljudet hängde sig /
 Startar om ljudet …', bara om skärmen är på) och ljudet startas om. Starta om ljudet i menyn och
 `pkctl restart-audio` gör samma sak för hand:
 

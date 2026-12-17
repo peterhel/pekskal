@@ -886,6 +886,7 @@ int main(int argc, char **argv)
 	s.jack = jack;
 	open_volume(&s, verbose);
 	pk_audio_init(&s.audio, &audio_ops, &s, stderr);
+	s.audio.verbose = verbose;
 	s.audio_module = audio_module;
 	if (audio_module)
 		snprintf(s.audio.module, sizeof(s.audio.module), "%s", audio_module);

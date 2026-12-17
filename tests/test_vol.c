@@ -1428,6 +1428,58 @@ static void test_audio_detect(void)
 	CHECK_EQ(system(cmd), 0);
 }
 
+/* --verbose: en öppnad pcm:s hw_params loggas en gång (inte innan de är satta), igen efter stängd. */
+static void test_audio_params_log(void)
+{
+	char root[] = "params_XXXXXX", path[128], params[128];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(path, sizeof(path), "%s/pcm0p", root);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/pcm0p/sub0", root);
+	mkdir(path, 0700);
+	snprintf(params, sizeof(params), "%s/pcm0p/sub0/hw_params", root);
+	snprintf(path, sizeof(path), "%s/pcm0p/sub0/status", root);
+	for (int verbose = 0; verbose < 2; verbose++) {
+		char *buf = NULL;
+		size_t len = 0;
+		FILE *log = open_memstream(&buf, &len);
+		memset(&F, 0, sizeof(F));
+		struct pk_audio a;
+		pk_audio_init(&a, &fake_ops, NULL, log);
+		a.verbose = verbose;
+		uint64_t t = 1000 * MS;
+		write_file(path, "closed\n");
+		write_file(params, "closed\n");
+		pk_audio_set_card(&a, root, t);
+		pk_audio_tick(&a, t);
+		status(path, "SETUP", 0); /* öppen, inga parametrar än */
+		t += PK_AUDIO_IDLE_MS * MS;
+		pk_audio_tick(&a, t);
+		write_file(params, "access: MMAP_INTERLEAVED\nformat: S16_LE\nsubformat: STD\nchannels: 2\n"
+				   "rate: 48000 (48000/1)\nperiod_size: 960\nbuffer_size: 7680\n");
+		for (int i = 1; i <= 3; i++) {
+			status(path, "RUNNING", 1024 * i);
+			pk_audio_tick(&a, t + i * 1000 * MS);
+		}
+		write_file(path, "closed\n");
+		pk_audio_tick(&a, t + 4000 * MS);
+		status(path, "RUNNING", 1); /* öppnas igen: nästa läsning i vila */
+		pk_audio_tick(&a, t + 4000 * MS + PK_AUDIO_IDLE_MS * MS);
+		fflush(log);
+		int lines = 0;
+		for (const char *c = buf; (c = strstr(c, "period_size: 960,buffer_size: 7680")); c++)
+			lines++;
+		CHECK_EQ(lines, verbose ? 2 : 0);
+		if (verbose)
+			CHECK(strstr(buf, "pcm0p/sub0: access: MMAP_INTERLEAVED,format: S16_LE,") != NULL);
+		fclose(log);
+		free(buf);
+	}
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
 /* Omstarten: release, döda, modprobe -r, modprobe, kortet, alsactl restore, mixern igen. */
 static void test_audio_restart(void)
 {
@@ -1976,6 +2028,7 @@ int main(void)
 	test_volume();
 	test_audio_parse();
 	test_audio_detect();
+	test_audio_params_log();
 	test_audio_restart();
 	test_audio_backoff();
 	test_audio_holders();
