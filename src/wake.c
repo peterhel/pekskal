@@ -26,6 +26,25 @@ enum pk_wake_result pk_wake(struct pk_wake *w, const char *push, bool high, uint
 	return r;
 }
 
+enum pk_open_result pk_wake_open(struct pk_wake *w, const char *url, uint64_t now_us, int *app)
+{
+	struct pk_app *a = w->app;
+	*app = -1;
+	for (int i = 0; i < PK_APP_MAX && *app < 0; i++)
+		if (a->e[i].used && a->e[i].link && !a->e[i].unknown)
+			*app = i;
+	if (*app < 0)
+		return PK_OPEN_NO_APP;
+	if (w->power && !pk_power_screen_on(w->power) && !w->power->menu)
+		pk_power_action(w->power, PK_POWER_SHORT, now_us);
+	if (w->thaw)
+		w->thaw(w->thaw_data, *app);
+	int r = pk_app_open(a, *app, url);
+	fprintf(stderr, "pekskal: länk till %s: %s\n", a->e[*app].name,
+		r < 0 ? "gick inte att starta" : r ? "stängs och startas med den" : "startad med den");
+	return r < 0 ? PK_OPEN_FAILED : r ? PK_OPEN_RESTART : PK_OPEN_STARTED;
+}
+
 bool pk_wake_activate(struct pk_wake *w, struct wl_client *c, bool trusted, bool launch, uint64_t now_us)
 {
 	struct pk_app *a = w->app;
