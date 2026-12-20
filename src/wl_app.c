@@ -254,6 +254,8 @@ void pk_app_show(struct pk_app *a, int i)
 	pk_home_set_app_shown(&a->ui->home, e ? e->name : NULL);
 	if (e && !e->unknown)
 		touch_recent(a, e);
+	if (e)
+		pk_home_set_tile_unread(&a->ui->home, i, 0); /* visad = läst */
 }
 
 static void on_key(void *data, const char *utf8, uint32_t keysym)

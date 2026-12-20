@@ -54,7 +54,8 @@
  *   En enable med content_type siffror, tal, telefon eller pin ger 123-läget, annars bokstäver;
  *   tangenttrycken går som förut via wl_keyboard;
  * - tryck som går till klienten loggas: input → klientens nästa commit → flip;
- * - rutan för en app som kör har en liten markering;
+ * - rutan för en app som kör har en liten markering; visas appen nollas rutans olästa notiser
+ *   (pk_home_set_tile_unread, wake.h);
  * - skärmen följer plattan (pk_app_set_device_rot): hemmet, appar, raden, laddaren och
  *   tangentbordet läggs ut för den vridna skärmen (surface.h), och den visade appen får en ny
  *   configure i appytans nya storlek. Undantag: en app med '|landscape' visas alltid liggande, i

@@ -23,6 +23,10 @@
 #define INITIAL_MM 8.0
 #define MARK_MM 3.0
 #define MARK_EDGE_MM 0.4 /* ljus kant runt kör-markeringen över en ikon */
+#define UNREAD_MM 4.5   /* olästa: rött fält i rutans övre vänstra hörn */
+#define UNREAD_TEXT_MM 3.0
+#define UNREAD_BG pk_rgb(0xd0, 0x10, 0x10)
+#define UNREAD_FG pk_rgb(0xff, 0xff, 0xff)
 #define ICON_RADIUS_MM 2.5
 #define MARGIN_MM 4.0
 #define HEAD_TEXT_MM 3.5
@@ -297,6 +301,20 @@ static void draw_item(struct pk_home *h, struct pk_fb *fb, int k, struct pk_rect
 			fill_clip(fb, (struct pk_rect){ mark.x - e, mark.y - e, mark.w + 2 * e, mark.h + 2 * e }, clip, LABEL_FG);
 		}
 		fill_clip(fb, mark, clip, TILE_FG);
+	}
+	if (t->unread > 0) {
+		/* Olästa notiser: antalet (9+ över nio) i rött, med ljus kant som kör-markeringen. */
+		char num[8];
+		snprintf(num, sizeof(num), t->unread > 9 ? "9+" : "%d", t->unread);
+		int bw = pk_mm_to_px_x(&h->m, UNREAD_MM), bh = pk_mm_to_px_y(&h->m, UNREAD_MM);
+		int tp = pk_mm_to_px_y(&h->m, UNREAD_TEXT_MM), e = pk_mm_to_px_x(&h->m, MARK_EDGE_MM);
+		int tw = pk_font_width(h->font, tp, num) + bw / 2;
+		bw = tw > bw ? tw : bw;
+		e = e < 1 ? 1 : e;
+		struct pk_rect b = { r.x + e, r.y + e, bw, bh };
+		fill_clip(fb, (struct pk_rect){ b.x - e, b.y - e, b.w + 2 * e, b.h + 2 * e }, clip, LABEL_FG);
+		fill_clip(fb, b, clip, UNREAD_BG);
+		text_clip(h, tp, fb, b, clip, num, UNREAD_FG);
 	}
 	char name[PK_HOME_NAME_MAX + 4];
 	int n = fit(h, h->label_px, t->name, label.w);
@@ -647,6 +665,7 @@ void pk_home_set_tile(struct pk_home *h, int i, const char *name, uint32_t color
 		t->cat[0] = 0;
 	t->color = color;
 	t->running = t->closing = false;
+	t->unread = 0;
 	if (!relayout(h, false))
 		redraw_tile(h, i);
 }
@@ -700,6 +719,14 @@ void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool closing
 	/* Börjar eller slutar den köra flyttar den till eller från 'Spelas just nu'. */
 	if (!moved || !relayout(h, false))
 		redraw_tile(h, i);
+}
+
+void pk_home_set_tile_unread(struct pk_home *h, int i, int n)
+{
+	if (i < 0 || i >= h->ntiles || !h->tile[i].used || h->tile[i].unread == (n < 0 ? 0 : n))
+		return;
+	h->tile[i].unread = n < 0 ? 0 : n;
+	redraw_tile(h, i);
 }
 
 void pk_home_set_volume(struct pk_home *h, int pct, bool muted)

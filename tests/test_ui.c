@@ -496,6 +496,21 @@ static void test_typing(void)
 	pk_home_set_tile_state(&r.ui.home, 1, false, false);
 	frame(&r);
 	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t1.x + 1, t1.y + 1), 0x3366cc);
+	/* Olästa: rött med ljus kant i övre vänstra hörnet; 0 tar bort det, och en ny app på rutan också. */
+	int ue = pk_mm_to_px_x(&r.m, 0.4) + 2;
+	pk_home_set_tile_unread(&r.ui.home, 1, 3);
+	CHECK_EQ(r.ui.home.tile[1].unread, 3);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t1.x + ue, t1.y + ue), 0xd01010);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t1.x, t1.y), 0xf4f4f0);
+	pk_home_set_tile_unread(&r.ui.home, 1, 0);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t1.x + ue, t1.y + ue), 0x3366cc);
+	pk_home_set_tile_unread(&r.ui.home, 1, 12);
+	pk_home_set_tile(&r.ui.home, 1, r.ui.home.tile[1].name, 0x3366cc);
+	CHECK_EQ(r.ui.home.tile[1].unread, 0);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t1.x + ue, t1.y + ue), 0x3366cc);
 	ev.type = PK_TOUCH_UP;
 	CHECK(!pk_ui_touch(&r.ui, &ev));
 	/* Mellan rutan och tangentbordet: ingen tar trycket. */
