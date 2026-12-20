@@ -1217,7 +1217,7 @@ static bool ptr_seq(const struct tc_state *st, int n, const int *want, int nwant
 		CHECK(ptr_seq(&(st), (n), w_, sizeof(w_) / sizeof(w_[0]))); \
 	} while (0)
 
-/* Musläge ('|mus'): ingen wl_touch i sätet; kort tryck = vänsterklick där fingret gick ned, långt
+/* Musläge med drag ('|mus=drag'): ingen wl_touch i sätet; kort tryck = vänsterklick där fingret gick ned, långt
  * (PK_WL_LONG_PRESS_MS, via händelsernas tid eller timern) = högerklick, drag (PK_WL_SLOP_MM) =
  * vänster nere medan pekaren följer fingret. */
 static void test_mouse(void)
@@ -1228,7 +1228,7 @@ static void test_mouse(void)
 	if (!c)
 		return;
 	struct wl_client *wc = last_client;
-	pk_wl_set_mouse(S.wl, wc, true);
+	pk_wl_set_mouse(S.wl, wc, PK_MOUSE_DRAG, 0);
 	pump(c, NULL);
 	CHECK(st.seat_caps & WL_SEAT_CAPABILITY_POINTER);
 	CHECK(!(st.seat_caps & WL_SEAT_CAPABILITY_TOUCH));
@@ -1305,7 +1305,7 @@ static void test_mouse(void)
 		CHECK(st.touch[n + 4].x == 150 && st.touch[n + 6].x == 160);
 
 	/* Utan musläge: sätet har wl_touch igen och klienten tar den. */
-	pk_wl_set_mouse(S.wl, wc, false);
+	pk_wl_set_mouse(S.wl, wc, PK_MOUSE_OFF, 0);
 	pump(c, NULL);
 	CHECK(st.seat_caps & WL_SEAT_CAPABILITY_TOUCH);
 	n = st.ntouch = 0;
@@ -1318,7 +1318,7 @@ static void test_mouse(void)
 	CHECK_EQ(st.touch[n].type, TC_DOWN);
 
 	/* Musläge igen fast klienten har wl_touch: pek går ändå till pekaren. */
-	pk_wl_set_mouse(S.wl, wc, true);
+	pk_wl_set_mouse(S.wl, wc, PK_MOUSE_DRAG, 0);
 	pump(c, NULL);
 	CHECK(!(st.seat_caps & WL_SEAT_CAPABILITY_TOUCH));
 	n = st.ntouch = 0;
@@ -1330,6 +1330,157 @@ static void test_mouse(void)
 	CHECK(!pk_wl_touch(S.wl, &ev));
 	pump(c, NULL);
 	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_LEAVE, -1, F);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
+/* Musläge ('|mus', PK_MOUSE_HOVER): svep flyttar pekaren utan knapp och den står kvar när fingret
+ * lyfts; kort tryck = motion dit och sedan vänsterklick; långt = högerklick; två fingrar: tryck =
+ * högerklick, svep = drag med vänster nere; lift_mm: pekaren ovanför fingret. */
+static void test_mouse_hover(void)
+{
+	struct tc_state st;
+	struct tc *c = connect_client_flags(&st, TC_POINTER);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	struct wl_client *wc = last_client;
+	pk_wl_set_mouse(S.wl, wc, PK_MOUSE_HOVER, 0);
+	pump(c, NULL);
+	CHECK(st.seat_caps & WL_SEAT_CAPABILITY_POINTER);
+	CHECK(!(st.seat_caps & WL_SEAT_CAPABILITY_TOUCH));
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, app_rect.w, app_rect.h, 0xff0000ff, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	const int x0 = 100, y0 = app_rect.y + 100;
+
+	/* Svep: enter och motion dit fingret gick ned, motion efter fingret, ingen knapp och ingen
+	 * leave när det lyfts. */
+	int n = st.ntouch = 0;
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, x0, y0, 1000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + 50, y0, 1050000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 1100000; /* kort, men fingret har rört sig: inget klick */
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F);
+	if (st.ntouch == n + 6) {
+		CHECK(st.touch[n].x == 100 && st.touch[n].y == 100);
+		CHECK(st.touch[n + 2].x == 100 && st.touch[n + 4].x == 150 && st.touch[n + 4].y == 100);
+	}
+
+	/* Kort tryck någon annanstans: pekaren står redan på ytan (ingen enter), motion dit före
+	 * vänsterklicket. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0 + 200, y0 + 50, 2000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + 202, y0 + 50, 2050000 }; /* darrar */
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 2000000 + (PK_WL_TAP_MS - 50) * 1000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F, TC_P_BUTTON, 1, F, TC_P_BUTTON, 0, F);
+	CHECK(st.touch[n].x == 300 && st.touch[n].y == 150);
+
+	/* Ett tryck som ligger kvar för länge för ett klick men inte för högerklick: bara motion. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 3000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 3000000 + (PK_WL_TAP_MS + 50) * 1000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_MOTION, -1, F);
+
+	/* Långt tryck (enligt händelsernas tid): högerklick, och pekaren följer fingret sedan. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 4000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + 3, y0, 4000000 + PK_WL_LONG_PRESS_MS * 1000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us += 100000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_MOTION, -1, F, TC_P_BUTTON, 3, F, TC_P_BUTTON, 2, F, TC_P_MOTION, -1, F);
+
+	/* Tryck med två fingrar: högerklick när det första lyfts, inget vänsterklick. Ett tredje
+	 * finger är skalets. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 5000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	struct pk_touch_event ev2 = { PK_TOUCH_DOWN, 1, x0 + 100, y0, 5020000 };
+	CHECK(pk_wl_touch(S.wl, &ev2));
+	struct pk_touch_event ev3 = { PK_TOUCH_DOWN, 2, x0 + 200, y0, 5030000 };
+	CHECK(!pk_wl_touch(S.wl, &ev3));
+	ev3.type = PK_TOUCH_UP;
+	CHECK(!pk_wl_touch(S.wl, &ev3));
+	ev2.type = PK_TOUCH_UP;
+	ev2.t_us = 5100000;
+	CHECK(pk_wl_touch(S.wl, &ev2));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 5110000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_MOTION, -1, F, TC_P_BUTTON, 3, F, TC_P_BUTTON, 2, F);
+
+	/* Svep med två fingrar: vänster ned när ett av dem rört sig, pekaren efter det första,
+	 * vänster upp när ett lyfts; det andra fingret gör sedan ingenting. Långt, men inget
+	 * högerklick. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 6000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev2 = (struct pk_touch_event){ PK_TOUCH_DOWN, 1, x0 + 100, y0, 6010000 };
+	CHECK(pk_wl_touch(S.wl, &ev2));
+	ev2 = (struct pk_touch_event){ PK_TOUCH_MOTION, 1, x0 + 140, y0, 6050000 };
+	CHECK(pk_wl_touch(S.wl, &ev2));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + 40, y0, 6900000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev2.x += 20;
+	CHECK(pk_wl_touch(S.wl, &ev2));
+	ev2.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev2));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_MOTION, -1, F, TC_P_BUTTON, 1, F, TC_P_MOTION, -1, F, TC_P_BUTTON, 0, F);
+	if (st.ntouch == n + 8)
+		CHECK(st.touch[n + 4].x == 140 && st.touch[n + 4].y == 100);
+
+	/* Höjd: nytt läge, pekaren som stod kvar lämnar. Sedan står pekaren lift_mm ovanför
+	 * fingret (10 mm på 107 mm och 800 bildpunkter: 74), och trycket klickar där. Nära
+	 * överkanten stannar den vid 0. */
+	n = st.ntouch = 0;
+	pk_wl_set_mouse(S.wl, wc, PK_MOUSE_HOVER, 10);
+	const int lift = 10 * SCREEN_W / 107;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0 + 200, 7000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 7100000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, app_rect.y + 20, 8000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 8400000; /* inget klick, inget högerklick */
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_LEAVE, -1, F, TC_P_ENTER, -1, F, TC_P_MOTION, -1, F, TC_P_BUTTON, 1, F, TC_P_BUTTON, 0, F,
+		TC_P_MOTION, -1, F);
+	if (st.ntouch == n + 12) {
+		CHECK(st.touch[n + 2].x == 100 && st.touch[n + 2].y == 300 - lift);
+		CHECK(st.touch[n + 4].x == 100 && st.touch[n + 4].y == 300 - lift);
+		CHECK(st.touch[n + 10].y == 0);
+	}
+
+	/* Appen döljs: pekaren som stod kvar lämnar. */
+	n = st.ntouch = 0;
+	pk_wl_show(S.wl, NULL);
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_LEAVE, -1, F);
 	CHECK_EQ(tc_error(c), 0);
 	close_window(c);
 }
@@ -5047,6 +5198,7 @@ int main(void)
 	test_pointer();
 	test_fullscreen();
 	test_mouse();
+	test_mouse_hover();
 	test_landscape();
 	test_subsurface();
 	test_subsurface_review();
