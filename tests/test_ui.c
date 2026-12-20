@@ -1362,7 +1362,7 @@ static void test_applist(void)
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, utantgb, autostart, länk, tyst, icon=…, kat=… eller push=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, utantgb, autostart, länk, tyst, icon=…, kat=…, skala=… eller push=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
@@ -1411,6 +1411,19 @@ static void test_applist(void)
 	fclose(err);
 	CHECK(l.a[0].quiet && !l.a[1].quiet);
 	CHECK(strstr(errbuf, "t.conf:3: fälten"));
+	free(errbuf);
+
+	/* skala=N: 1..4; utan = 0 (ingen). */
+	l.n = 0;
+	errbuf = NULL;
+	err = open_memstream(&errbuf, &errlen);
+	CHECK_EQ(pk_applist_parse(&l, "Retro|retroarch|landscape| skala=2 \nTerm|foot\nFel|f|skala=5\nFel2|f|skala=\n"
+				  "Fel3|f|skala=22\nTre|t|skala=3\n", "k.conf", err), 3);
+	fclose(err);
+	CHECK(l.a[0].scale == 2 && l.a[0].landscape && l.a[1].scale == 0 && l.a[2].scale == 3);
+	CHECK(strstr(errbuf, "k.conf:3: skala= ska vara 1, 2, 3 eller 4"));
+	CHECK(strstr(errbuf, "k.conf:4: skala="));
+	CHECK(strstr(errbuf, "k.conf:5: skala="));
 	free(errbuf);
 
 	/* länk: appen som öppnar länkar; bara gemener. */
