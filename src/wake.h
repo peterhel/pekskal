@@ -19,6 +19,15 @@
  * Länkar (pkopen, 'open URL' i ctl.h): en app ber skalet öppna en länk. Den går till appen med
  * '|länk' i applistan (den första), som startas med länken och visas (pk_app_open); kör den
  * stängs den först och startas sedan med länken. Är skärmen av tänds den (som ett kort tryck).
+ *
+ * Notiser ('notify APP|RUBRIK|TEXT' i ctl.h, från pknotis i apps/pknotis): APP är appens namn i
+ * applistan (först exakt, sedan utan hänsyn till versaler) eller dess push-id. Appens ruta får en
+ * oläst till (pk_home_set_tile_unread) och en notis överst (ui_toast.h) med rutans ikon, utom:
+ * - appen visas (eller dess laddare) och skärmen är på: ingenting, den syns ju redan;
+ * - appen har '|tyst': bara rutans räknare.
+ * Skärmen tänds inte: med den av väntar notisen tills den tänds (som batteriets). Den app som
+ * visas när skärmen släcks får ingen oläst, men notisen väntar. Tryck på notisen gör som ett
+ * tryck på rutan (visar eller startar appen); när appen visas nollas räknaren.
  */
 #ifndef PK_WAKE_H
 #define PK_WAKE_H
@@ -28,10 +37,12 @@
 
 struct pk_app;
 struct pk_power;
+struct pk_toast;
 
 struct pk_wake {
 	struct pk_app *app;
 	struct pk_power *power; /* NULL = ingen skärm att tända */
+	struct pk_toast *toast; /* NULL = inga notiser överst, bara räknaren */
 	void (*thaw)(void *data, int app); /* appens index; NULL = inget att tina */
 	void *thaw_data;
 };
@@ -49,6 +60,19 @@ enum pk_open_result {
 	PK_OPEN_RESTART, /* kör: stängs och startas med länken */
 	PK_OPEN_FAILED,  /* gick inte att starta */
 };
+
+enum pk_notify_result {
+	PK_NOTIFY_NO_APP,  /* ingen app heter så eller har det push-id:t */
+	PK_NOTIFY_SHOWN,   /* visas överst */
+	PK_NOTIFY_HELD,    /* skärmen är av: visas när den tänds */
+	PK_NOTIFY_QUIET,   /* '|tyst' (eller inga notiser): bara räknaren */
+	PK_NOTIFY_VISIBLE, /* appen syns: ingenting */
+	PK_NOTIFY_FAILED,  /* slut på minne */
+};
+
+/* En notis till appen name (namn eller push-id). Bara app och rubrik loggas. *app: index (-1 om ingen). */
+enum pk_notify_result pk_wake_notify(struct pk_wake *w, const char *name, const char *title, const char *text,
+				     uint64_t now_us, int *app);
 
 /* Öppna url (pk_applist_url_ok) i appen med '|länk'. *app: dess index (-1 om ingen). */
 enum pk_open_result pk_wake_open(struct pk_wake *w, const char *url, uint64_t now_us, int *app);

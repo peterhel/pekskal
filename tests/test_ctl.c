@@ -29,6 +29,7 @@
 #include "surface.h"
 #include "timelog.h"
 #include "ui_shell.h"
+#include "ui_toast.h"
 #include "wake.h"
 #include "wifi.h"
 #include "wl_app.h"
@@ -990,6 +991,126 @@ static void test_wake(void)
 	unlink(rep);
 }
 
+static void on_toast_tap(void *data, int app)
+{
+	(void)data;
+	S.ui.home.on_app(S.ui.home.app_data, app);
+}
+
+/*
+ * notify APP|RUBRIK|TEXT (pknotis): en notis överst och en oläst på rutan; inte för appen som syns,
+ * bara räknaren med '|tyst', och med skärmen av väntar notisen. Texten loggas inte.
+ */
+static void test_notify(void)
+{
+	if (rig_open())
+		return;
+	char why[600], cwd[256], conf[1024], rep[192];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/notify-app.txt", tmpdir);
+	snprintf(conf, sizeof(conf), "Chatt|exec %s/launch_client -c 00ff00 %s|push=org.ex.chatt\nPost|post|tyst\n", cwd,
+		 rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+
+	/* Parsning: de två första '|' delar, styrtecken blir mellanslag. */
+	struct pk_ctl_cmd c;
+	const char *err;
+	CHECK_EQ(pk_ctl_parse("notify Chatt|Anna|Hej | du\tnu", &c, &err), 0);
+	CHECK(c.op == PK_CTL_NOTIFY && !strcmp(c.arg, "Chatt") && !strcmp(c.arg + c.n[0], "Anna") &&
+	      !strcmp(c.arg + c.n[1], "Hej | du nu"));
+	CHECK_EQ(pk_ctl_parse("notify Chatt||", &c, &err), 0);
+	CHECK(!c.arg[c.n[0]] && !c.arg[c.n[1]]);
+	CHECK_EQ(pk_ctl_parse("notify Chatt|Anna", &c, &err), -1);
+	CHECK_STR(err, "notify APP|RUBRIK|TEXT");
+	CHECK_EQ(pk_ctl_parse("notify |Anna|x", &c, &err), -1);
+	CHECK_EQ(pk_ctl_parse("notify", &c, &err), -1);
+
+	/* Appanvändaren får skicka notify på väckningssocketen. */
+	S.ctl.wake_uid = 1000;
+	fake_uid = 1000;
+	int fd = wake_connect(why, sizeof(why));
+	CHECK(fd >= 0);
+	if (fd < 0) {
+		rig_close();
+		return;
+	}
+	CHECK_STR(cmd(fd, "state", NULL), "fel bara wake, open och notify");
+	CHECK_STR(cmd(fd, "notify Chatt|a|b", NULL), "fel ingen väckning");
+	struct pk_toast t;
+	pk_toast_init(&t, &S.comp, S.ui.font, &S.ui.home.m);
+	pk_toast_set_on_tap(&t, on_toast_tap, NULL);
+	struct pk_wake w = { .app = &S.app, .power = &S.power, .thaw = fake_thaw, .toast = &t };
+	S.ctl.wake = &w;
+	FILE *ctl_log = S.ctl.log;
+	S.ctl.log = logf;
+
+	/* Namnet (också med fel versaler) eller push-id:t; tom rubrik = appens namn. Appen startas inte. */
+	CHECK_STR(cmd(fd, "notify Okänd|a|b", NULL), "fel ingen app Okänd");
+	CHECK_STR(cmd(fd, "notify chatt|Anna|Hej | du", NULL), "ok visas Chatt");
+	CHECK(t.n == 1 && !strcmp(t.item[0].title, "Anna") && !strcmp(t.item[0].text, "Hej | du") && t.item[0].app == 0);
+	CHECK(pk_toast_visible(&t) && S.ui.home.tile[0].unread == 1);
+	CHECK_STR(cmd(fd, "notify org.ex.chatt||Ny bild", NULL), "ok visas Chatt");
+	CHECK(t.n == 2 && !strcmp(t.item[0].title, "Chatt") && S.ui.home.tile[0].unread == 2);
+	CHECK(!S.app.e[0].pid && !S.app.e[0].launching);
+	/* |tyst: bara räknaren. */
+	CHECK_STR(cmd(fd, "notify Post|Faktura|hemlig text", NULL), "ok tyst Post");
+	CHECK(t.n == 2 && S.ui.home.tile[1].unread == 1);
+	/* Kontrollsocketens logg har varken rubrik eller text, och ingen rad om notify. */
+	fflush(logf);
+	CHECK(!strstr(logtext, "hemlig") && !strstr(logtext, "Hej") && !strstr(logtext, "notify"));
+	S.ctl.log = ctl_log;
+
+	/* Tryck på den översta: som rutan (Chatt startas och visas), notisen går, räknaren nollas. */
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 1, 400, t.item_h / 2, 0 };
+	CHECK(pk_toast_touch(&t, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_toast_touch(&t, &ev));
+	CHECK(t.n == 1 && S.app.e[0].launching);
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(S.ui.home.tile[0].unread, 0);
+	CHECK_EQ(S.ui.home.tile[1].unread, 1);
+
+	/* Appen syns: ingenting. */
+	CHECK_STR(cmd(fd, "notify Chatt|X|y", NULL), "ok syns redan Chatt");
+	CHECK(t.n == 1 && S.ui.home.tile[0].unread == 0);
+
+	/* Skärmen av: det som syntes tas bort, nya väntar och skärmen tänds inte. Den visade appen
+	 * får ingen oläst, men notisen väntar ändå. */
+	pk_power_action(&S.power, PK_POWER_SHORT, pk_now_us());
+	pk_loop_once(&S.loop, 0);
+	CHECK(!pk_power_screen_on(&S.power));
+	pk_toast_set_asleep(&t, true, pk_now_us());
+	CHECK(t.n == 0);
+	CHECK_STR(cmd(fd, "notify Chatt|Sov|z", NULL), "ok väntar Chatt");
+	CHECK(!pk_power_screen_on(&S.power) && t.n == 1 && !pk_toast_visible(&t));
+	CHECK_EQ(S.ui.home.tile[0].unread, 0);
+	pk_app_show(&S.app, -1);
+	CHECK_STR(cmd(fd, "notify Chatt|Sov|2", NULL), "ok väntar Chatt");
+	CHECK_EQ(S.ui.home.tile[0].unread, 1);
+	pk_toast_set_asleep(&t, false, pk_now_us());
+	CHECK(pk_toast_visible(&t) && t.n == 2);
+	close(fd);
+
+	/* Root på kontrollsocketen får också. */
+	fake_uid = 0;
+	fd = ctl_connect(why, sizeof(why));
+	CHECK_STR(cmd(fd, "notify Post|r|t", NULL), "ok tyst Post");
+	CHECK_EQ(S.ui.home.tile[1].unread, 2);
+	close(fd);
+
+	S.app.close_ms = S.app.term_ms = 200;
+	pk_app_close(&S.app, 0);
+	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[0].client, 3000);
+	CHECK(!S.app.e[0].pid);
+	pk_toast_finish(&t);
+	rig_close();
+	unlink(rep);
+}
+
 /* Som cmd, men barnen skördas medan svaret väntas (som SIGCHLD i main). */
 static const char *cmd_reap(int fd, const char *line)
 {
@@ -1107,7 +1228,7 @@ static void test_open(void)
 		rig_close();
 		return;
 	}
-	CHECK_STR(cmd(fd, "state", NULL), "fel bara wake och open");
+	CHECK_STR(cmd(fd, "state", NULL), "fel bara wake, open och notify");
 	CHECK_STR(cmd(fd, "open https://a.se", NULL), "fel ingen väckning");
 	memset(thawed, 0, sizeof(thawed));
 	struct pk_wake w = { .app = &S.app, .power = &S.power, .thaw = fake_thaw };
@@ -1252,6 +1373,7 @@ int main(void)
 	test_shell();
 	test_power();
 	test_wake();
+	test_notify();
 	test_close();
 	test_open();
 	test_listen();

@@ -61,10 +61,16 @@
  *                            Svar 'ok startar NAMN', 'ok startar om NAMN' (den körde: stängs och
  *                            startas med länken), 'fel ingen app med |länk' eller 'fel NAMN gick
  *                            inte att starta'. URL: pk_applist_url_ok.
+ *   notify APP|RUBRIK|TEXT   en notis till appen (wake.h, pk_wake_notify), från pknotis: APP är
+ *                            namnet i applistan eller push-id:t, TEXT får innehålla '|'; styrtecken
+ *                            blir mellanslag. Tom RUBRIK = appens namn. Svar 'ok visas NAMN',
+ *                            'ok väntar NAMN' (skärmen av), 'ok tyst NAMN', 'ok syns redan NAMN',
+ *                            'fel ingen app APP' eller 'fel slut på minne'. Bara APP och RUBRIK
+ *                            loggas.
  *
  * pkpush och apparna kör som appanvändaren och når inte kontrollsocketen (katalogen är root:s). För
  * dem finns en egen socket, väckningssocketen (pk_ctl_listen_wake, PK_CTL_WAKE_DEFAULT): ägd av
- * appanvändaren, 0600, och där gäller bara 'wake' och 'open', från appanvändaren eller root.
+ * appanvändaren, 0600, och där gäller bara 'wake', 'open' och 'notify', från appanvändaren eller root.
  *
  * Tryck och drag går genom samma väg som pekskärmen (touch-callbacken: volymlist, app,
  * tangentbord, tidslogg) men med en egen slot, PK_TOUCH_SYNTH_SLOT. Ett tryck eller drag åt
@@ -117,6 +123,7 @@ enum pk_ctl_op {
 	PK_CTL_ROTATE,
 	PK_CTL_CLOSE,
 	PK_CTL_OPEN,
+	PK_CTL_NOTIFY,
 };
 
 struct pk_ctl_cmd {
@@ -126,7 +133,8 @@ struct pk_ctl_cmd {
 	bool ppm;  /* shot -ppm */
 	bool app;  /* tap -app */
 	/* shot: filen ("" = standard), key: texten avkodad (en specialtangent: PK_CTL_SPECIAL NAMN }),
-	 * show och close: namnet, wake: APPID, open: URL */
+	 * show och close: namnet, wake: APPID, open: URL, notify: APP, RUBRIK och TEXT efter varandra
+	 * med NUL emellan, RUBRIK från arg + n[0] och TEXT från arg + n[1] */
 	char arg[PK_CTL_LINE_MAX];
 };
 
@@ -163,7 +171,7 @@ struct pk_ctl {
 	/* Avvisad: har fått sitt 'fel', stängs när det den skickat är läst. Stängs en unix-socket
 	 * med oläst data får klienten ECONNRESET i stället för svaret. */
 	bool rejected[PK_CTL_CLIENTS];
-	bool wake_only[PK_CTL_CLIENTS]; /* från väckningssocketen: bara 'wake' och 'open' */
+	bool wake_only[PK_CTL_CLIENTS]; /* från väckningssocketen: bara 'wake', 'open' och 'notify' */
 	char path[PK_CTL_PATH_MAX];
 	char wake_path[PK_CTL_PATH_MAX];
 	char dir[PK_CTL_PATH_MAX];
@@ -195,13 +203,14 @@ int pk_ctl_init(struct pk_ctl *c, struct pk_loop *loop, struct pk_app *app, stru
 int pk_ctl_listen(struct pk_ctl *c, const char *path);
 /*
  * Väckningssocketen på path (direkt i en katalog som /run): en gammal tas bort, den nya blir
- * uid:s, 0600. Bara 'wake' och 'open', och bara från uid eller root. -1 vid fel (orsaken i loggen).
+ * uid:s, 0600. Bara 'wake', 'open' och 'notify', och bara från uid eller root. -1 vid fel (orsaken i loggen).
  */
 int pk_ctl_listen_wake(struct pk_ctl *c, const char *path, uid_t uid);
 /* En ansluten klient (från accept eller en socketpair i tester). Inte root, eller fullt: svar
  * 'fel …', -1; fd:n stängs när det klienten skickat är läst (ledig plats) eller direkt. */
 int pk_ctl_add_client(struct pk_ctl *c, int fd);
-/* Samma för väckningssocketen: root eller wake_uid släpps in, och får bara skicka 'wake' och 'open'. */
+/* Samma för väckningssocketen: root eller wake_uid släpps in, och får bara skicka 'wake', 'open' och
+ * 'notify'. */
 int pk_ctl_add_wake_client(struct pk_ctl *c, int fd);
 /* Stäng allt och ta bort socketen. Går bra på en nollställd struct som aldrig startats. */
 void pk_ctl_finish(struct pk_ctl *c);
