@@ -1,0 +1,5 @@
+# baresip-konton (~/.baresip/accounts, 0600). En rad per konto. Fyll i och avkommentera:
+#
+#<sip:<SIP_USER>@<ASTERISK_HOST>;transport=udp>;auth_pass=<SIP_PASSWORD>;regint=600;audio_codecs=opus,PCMA,PCMU
+#
+# Med ;auth_user=<SIP_AUTH_USER> om inloggningsnamnet skiljer sig från användaren i URI:n.

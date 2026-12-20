@@ -1,0 +1,10 @@
+# Privat pulseaudio för baresip (bara ekosläckning). Egen socket, rör inte hårdvaran direkt:
+# spelar via ALSA default (plug -> softvol -> dmix) och spelar in via dsnoop, så andra program delar som förut.
+load-module module-native-protocol-unix socket=/run/user/32011/lamina-ec/native auth-anonymous=1
+load-module module-alsa-sink device=default sink_name=hw_out tsched=0 fragments=4 fragment_size=1920 rate=48000 channels=2
+load-module module-alsa-source device=dsnoop:rt5640 source_name=hw_in tsched=0 fragments=4 fragment_size=1920 rate=48000 channels=2
+load-module module-echo-cancel source_master=hw_in sink_master=hw_out source_name=ec_in sink_name=ec_out aec_method=webrtc use_master_format=0 rate=16000 channels=1 aec_args="analog_gain_control=0 digital_gain_control=1 noise_suppression=1 high_pass_filter=1"
+# Vila mellan samtal: stäng hårdvaruströmmarna (och därmed ekosläckningen) 1 s efter att baresip släppt ljudet.
+load-module module-suspend-on-idle timeout=1
+set-default-sink ec_out
+set-default-source ec_in
