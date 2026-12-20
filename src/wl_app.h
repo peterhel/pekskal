@@ -40,8 +40,8 @@
  *   Ett tryck på raden går aldrig till appen. Hem döljer appen, × stänger den: xdg_toplevel.close, SIGTERM till
  *   processgruppen efter close_ms om klienten inte gått, SIGKILL efter ytterligare term_ms. Utan
  *   klient (eller med en som inte svarar, ovan): SIGTERM direkt och SIGKILL efter close_ms. Visas
- *   appen igen (rutan, en 'spara ändringar?'-dialog) stängs den inte; inte om SIGTERM redan är
- *   skickad;
+ *   appen igen efter ett nytt tryck (rutan, en 'spara ändringar?'-dialog) stängs den inte; inte om
+ *   visningen kommer från samma tryck som × eller SIGTERM redan är skickad;
  * - tangenttryck och pek går bara till den visade appen, annars till hemmets textrad;
  * - tangentbordet syns bara medan en app (inte en liggande) visas; hemmet visas utan det, och
  *   dashboarden går ned till skärmens kant (pk_home_set_bottom). Tgb i raden döljer eller visar det
@@ -133,6 +133,7 @@ struct pk_app_entry {
 	bool reaped;              /* processen pid är skördad men dess grupp lever (group_ms) */
 	bool launching;           /* startad, lever och har inte visat något än */
 	int closing;              /* 0 = nej, 1 = close skickad, 2 = SIGTERM skickad */
+	unsigned close_tap;       /* trycket (pk_app.tap) som stängde den, 0 = inget (pkctl close) */
 	uint64_t ping_us;         /* processen pid dog med fönstret mappat: ping skickad då, ingen pong
 				   * än (klienten kan vara död); 0 = ingen */
 	bool in_cg;               /* startad i en egen cgroup (pk_app.cg) */
@@ -156,6 +157,8 @@ struct pk_app {
 	int pending;   /* startad app som visas när den mappar, -1 = ingen */
 	int loading;   /* appen vars laddare visas, -1 = ingen */
 	bool key_sent; /* tangenten i det pågående trycket gick till klienten */
+	unsigned tap;  /* räknas upp vid varje DOWN (pk_app_touch), aldrig 0 */
+	bool in_touch; /* inne i pk_app_touch */
 	bool can_launch;
 	struct pk_app_entry *adding; /* under launch: klienten som ansluter är den här appens */
 	struct pk_launch_user user;

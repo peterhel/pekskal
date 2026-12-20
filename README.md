@@ -90,8 +90,8 @@ markering). En app visas från skärmens överkant ned till tangentbordet, över
 volym och labbläge syns bara på hemmet. Windows-knappen tar fram raden `< Hem  Esc  Meny  Tgb  namn  ×`
 överst (se nedan); `×` stänger appen: `xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till
 SIGKILL. En app utan klient (eller med en som inte svarar, nedan) får SIGTERM direkt och SIGKILL
-efter 3 s. Ett tryck på rutan innan dess visar appen igen och avbryter stängningen (en
-'spara ändringar?'-dialog), men inte efter SIGTERM.
+efter 3 s. Ett nytt tryck på rutan innan dess visar appen igen och avbryter stängningen (en
+'spara ändringar?'-dialog), men inte en visning från samma tryck som `×`, och inte efter SIGTERM.
 
 Dör appens första process medan dess fönster finns och något annat i processgruppen lever (NeoChat
 kraschade och push-tjänsten den startat hade ärvt dess Wayland-socket), får klienten en

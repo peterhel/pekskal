@@ -4106,6 +4106,55 @@ static void test_app_dead_client(void)
 }
 
 /*
+ * × och en visning i samma tryck (inget nytt tryck sedan dess): stängningen går vidare. Ett nytt
+ * tryck på rutan, eller en visning efter 'pkctl close' (inget tryck), avbryter den som förut.
+ */
+static void test_close_same_tap(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], conf[512], rep[128];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/tryck.txt", rundir);
+	snprintf(conf, sizeof(conf), "Tryck|exec %s/launch_client -i %s", cwd, rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	S.app.close_ms = 5000;
+	tap_tile(0);
+	pid_t pid = S.app.e[0].pid;
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	/* × och visningen från samma tryck: står kvar på hemmet och stängs. */
+	tap_close();
+	CHECK_EQ(S.app.e[0].closing, 1);
+	pk_app_show(&S.app, 0);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_EQ(S.app.e[0].closing, 1);
+	/* Ett nytt tryck på rutan: visas igen, stängs inte. */
+	tap_tile(0);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(S.app.e[0].closing, 0);
+	/* Stängd utan tryck (pkctl close): en visning avbryter. */
+	pk_app_close(&S.app, 0);
+	CHECK_EQ(S.app.e[0].closing, 1);
+	pk_app_show(&S.app, 0);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(S.app.e[0].closing, 0);
+	/* Städa: SIGTERM efter close_ms. */
+	S.app.close_ms = 100;
+	tap_close();
+	RUN_UNTIL(!S.app.e[0].pid, 3000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	kill(-pid, SIGKILL);
+	while (waitpid(-1, NULL, 0) > 0)
+		;
+	app_rig_close();
+	unlink(rep);
+}
+
+/*
  * Applistan ändras medan skalet kör, i en egen katalog med bevakningen som i main: nya appar får
  * rutor, en borttagen app som kör står kvar som okänd tills den stängts, ändrade flaggor och
  * kommandon gäller (kommandot vid nästa start), och en oförändrad lista ritar inget. '+' efter
@@ -4610,6 +4659,7 @@ int main(void)
 	test_app_remap();
 	test_orphan_process();
 	test_app_dead_client();
+	test_close_same_tap();
 	test_launch_token();
 	test_app_group();
 	test_apps_reload();

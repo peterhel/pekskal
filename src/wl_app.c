@@ -220,14 +220,15 @@ static void show_loader(struct pk_app *a, struct pk_app_entry *e);
 void pk_app_show(struct pk_app *a, int i)
 {
 	struct pk_app_entry *e = i >= 0 && i < PK_APP_MAX && a->e[i].used && a->e[i].client ? &a->e[i] : NULL;
-	if (e && e->closing == 2) {
-		/* SIGTERM är skickad: stängningen går vidare, och det som visas står kvar. */
+	if (e && e->closing && (e->closing == 2 || (e->close_tap && e->close_tap == a->tap))) {
+		/* SIGTERM är skickad, eller visningen kommer från samma tryck som × (inget nytt tryck
+		 * sedan dess): stängningen går vidare, och det som visas står kvar. */
 		fprintf(stderr, "pekskal: %s stängs, visas inte\n", e->name);
 		return;
 	}
 	if (e && e->closing) {
-		/* Visas den igen (en 'spara ändringar?'-dialog, eller ett tryck på rutan) ska den inte
-		 * dödas medan den syns. */
+		/* Visas den igen efter att man gått därifrån (ett nytt tryck på rutan, en 'spara
+		 * ändringar?'-dialog) ska den inte dödas medan den syns. */
 		fprintf(stderr, "pekskal: %s visas igen, stängs inte\n", e->name);
 		stop_closing(e);
 	}
@@ -441,6 +442,7 @@ void pk_app_close(struct pk_app *a, int i)
 	if (!e->close_timer)
 		e->close_timer = pk_wl_add_timer(a->wl, on_close_timeout, e);
 	e->closing = 1;
+	e->close_tap = a->in_touch ? a->tap : 0;
 	update_tile(e);
 	/* Startar den fortfarande, eller finns inget fönster som kan få close (klienten borta men
 	 * processen lever, eller inget mappat): direkt till signalerna. */
@@ -1184,7 +1186,7 @@ static bool bar_touch(struct pk_app *a, const struct pk_touch_event *ev)
 	return true;
 }
 
-void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev)
+static void touch(struct pk_app *a, const struct pk_touch_event *ev)
 {
 	if (bar_touch(a, ev) || pk_load_touch(&a->load, ev)) /* laddaren täcker hemmet */
 		return;
@@ -1202,4 +1204,13 @@ void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev)
 	if (a->key_sent && l && l->n && l->e[l->n - 1].t_input == ev->t_us)
 		pk_timelog_await_commit(a->log);
 	a->key_sent = false;
+}
+
+void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev)
+{
+	if (ev->type == PK_TOUCH_DOWN && !++a->tap)
+		a->tap = 1;
+	a->in_touch = true;
+	touch(a, ev);
+	a->in_touch = false;
 }
