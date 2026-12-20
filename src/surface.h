@@ -1,6 +1,7 @@
 /*
- * Ytor och komposition. Högst nio ytor, ritade i ordning bakgrund, app, appens laddare,
- * tangentbord, raden över en liggande app, notisen, volymlist, wifimenyn, strömmenyn.
+ * Ytor och komposition. Högst tio ytor, ritade i ordning bakgrund, app, appens laddare,
+ * tangentbord, raden över en liggande app, notisen, notiserna överst (ui_toast.h), volymlist,
+ * wifimenyn, strömmenyn.
  * Varje yta har en egen CPU-buffert och en rektangel på skärmen. Ingen alfa: den översta
  * synliga ytan vinner. Bara skadade områden kopieras till backbufferten.
  *
@@ -16,7 +17,7 @@
 
 #include "fb.h"
 
-enum pk_surface_id { PK_SURF_BG, PK_SURF_APP, PK_SURF_LOAD, PK_SURF_KBD, PK_SURF_BAR, PK_SURF_NOTE, PK_SURF_VOL, PK_SURF_WIFI, PK_SURF_MENU, PK_SURF_COUNT };
+enum pk_surface_id { PK_SURF_BG, PK_SURF_APP, PK_SURF_LOAD, PK_SURF_KBD, PK_SURF_BAR, PK_SURF_NOTE, PK_SURF_TOAST, PK_SURF_VOL, PK_SURF_WIFI, PK_SURF_MENU, PK_SURF_COUNT };
 
 #define PK_DAMAGE_MAX 16
 

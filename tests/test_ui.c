@@ -21,6 +21,7 @@
 #include "ui_home.h"
 #include "ui_load.h"
 #include "ui_note.h"
+#include "ui_toast.h"
 #include "ui_vol.h"
 #include "ui_shell.h"
 #include "zones.h"
@@ -2048,6 +2049,130 @@ static void test_home_rot(void)
 	rig_close(&r);
 }
 
+static int toast_taps[8], ntoast_taps;
+static void on_toast_tap(void *data, int app)
+{
+	(void)data;
+	if (ntoast_taps < 8)
+		toast_taps[ntoast_taps++] = app;
+}
+
+/* Notiser överst: nyaste överst, högst tre, 4 s var, väntar med skärmen av, tryck och svep uppåt. */
+static void test_toast(void)
+{
+	struct rig r;
+	if (rig_open(&r, 94, 151))
+		return;
+	struct pk_toast t;
+	pk_toast_init(&t, &r.c, r.ui.font, &r.m);
+	pk_toast_set_on_tap(&t, on_toast_tap, NULL);
+	ntoast_taps = 0;
+	CHECK(!pk_toast_visible(&t) && pk_toast_deadline(&t) == 0);
+	int h = pk_mm_to_px_y(&r.m, PK_TOAST_H_MM);
+	CHECK_EQ(t.item_h, h);
+
+	/* En utan ikon: rutans färg och bokstaven; listen överst över hela bredden. */
+	CHECK_EQ(pk_toast_push(&t, 4, "Chatt", 0x40a060, NULL, 0, 0, "Anna", "Hej! Ses vi i kväll?", 1000), 0);
+	CHECK(pk_toast_visible(&t));
+	CHECK(t.rect.x == 0 && t.rect.y == 0 && t.rect.w == 800 && t.rect.h == h);
+	CHECK_EQ(pk_toast_deadline(&t), 1000 + PK_TOAST_SHOW_US);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t.pad + 1, t.pad + 1) & 0xffffff, 0x40a060);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 799, 1) & 0xffffff, 0x30343c);
+	/* Rubriken (vit) och texten (ljusgrå) finns till höger om ikonen. */
+	int white = 0, grey = 0;
+	for (int y = 0; y < h; y++)
+		for (int x = t.pad + t.icon_px; x < 800; x++) {
+			uint32_t p = *pk_fb_at(pk_display_front(r.d), x, y) & 0xffffff;
+			white += p == 0xffffff;
+			grey += p == 0xc8ccd4;
+		}
+	CHECK(white > 20 && grey > 20);
+
+	/* En ikon (en röd ruta 40x40) skalas till listens ikon. Nyaste överst. */
+	uint32_t icon[40 * 40];
+	for (int i = 0; i < 40 * 40; i++)
+		icon[i] = 0xc01010;
+	CHECK_EQ(pk_toast_push(&t, 2, "Post", 0x2040a0, icon, 40, 40, "Faktura", "Förfaller 30/12", 2000), 0);
+	CHECK(t.n == 2 && t.item[0].app == 2 && t.item[1].app == 4 && t.rect.h == 2 * h);
+	frame(&r);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t.pad + 2, t.pad + 2) & 0xffffff, 0xc01010);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), t.pad + 1, h + t.pad + 1) & 0xffffff, 0x40a060);
+	/* En lång rad slutar med '…' och går inte utanför listen. */
+	char lng[300];
+	memset(lng, 'W', sizeof(lng) - 1);
+	lng[sizeof(lng) - 1] = 0;
+	CHECK_EQ(pk_toast_push(&t, 1, "Webb", 0x3366cc, NULL, 0, 0, lng, lng, 3000), 0);
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "toast.ppm"), 0);
+	CHECK_EQ(*pk_fb_at(pk_display_front(r.d), 799 - t.pad / 2, h / 2) & 0xffffff, 0x30343c);
+	/* En fjärde: den äldsta (Chatt) går. */
+	CHECK_EQ(pk_toast_push(&t, 5, "Spel", 0x808080, NULL, 0, 0, "Din tur", "", 4000), 0);
+	CHECK(t.n == 3 && t.item[0].app == 5 && t.item[1].app == 1 && t.item[2].app == 2 && t.rect.h == 3 * h);
+	CHECK_EQ(pk_toast_deadline(&t), 2000 + PK_TOAST_SHOW_US);
+	pk_toast_tick(&t, 2000 + PK_TOAST_SHOW_US);
+	CHECK(t.n == 2 && t.item[1].app == 1 && t.rect.h == 2 * h);
+
+	/* Tryck på den nedre: on_tap med dess app, och den går. Fingret är notisens till UP. */
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 1, 400, h + h / 2, 0 };
+	CHECK(pk_toast_touch(&t, &ev));
+	ev.type = PK_TOUCH_MOTION;
+	ev.x += 3;
+	CHECK(pk_toast_touch(&t, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_toast_touch(&t, &ev));
+	CHECK(ntoast_taps == 1 && toast_taps[0] == 1);
+	CHECK(t.n == 1 && t.item[0].app == 5 && t.rect.h == h);
+	/* Under listerna: inte notisens. */
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 1, 400, h + 5, 0 };
+	CHECK(!pk_toast_touch(&t, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(!pk_toast_touch(&t, &ev));
+	/* Ett drag i sidled är varken tryck eller svep. */
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 2, 100, h / 2, 0 };
+	CHECK(pk_toast_touch(&t, &ev));
+	ev.type = PK_TOUCH_MOTION;
+	ev.x = 300;
+	CHECK(pk_toast_touch(&t, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_toast_touch(&t, &ev));
+	CHECK(t.n == 1 && ntoast_taps == 1);
+	/* Svep uppåt: borta, utan on_tap; resten av fingret är fortfarande notisens. */
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 2, 100, h - 2, 0 };
+	CHECK(pk_toast_touch(&t, &ev));
+	ev.type = PK_TOUCH_MOTION;
+	ev.y = h - 2 - pk_mm_to_px_y(&r.m, PK_TOAST_SWIPE_MM);
+	CHECK(pk_toast_touch(&t, &ev));
+	CHECK(t.n == 0 && !pk_toast_visible(&t));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_toast_touch(&t, &ev));
+	CHECK_EQ(ntoast_taps, 1);
+	frame(&r);
+	CHECK(*pk_fb_at(pk_display_front(r.d), 799, 1) != 0x30343c);
+
+	/* Skärmen av: det som syns tas bort, nya väntar utan tid och visas när den tänds. */
+	CHECK_EQ(pk_toast_push(&t, 4, "Chatt", 0x40a060, NULL, 0, 0, "Syntes", "", 10000), 0);
+	pk_toast_set_asleep(&t, true, 11000);
+	CHECK(t.n == 0 && !pk_toast_visible(&t));
+	CHECK_EQ(pk_toast_push(&t, 4, "Chatt", 0x40a060, NULL, 0, 0, "Väntar", "1", 12000), 1);
+	CHECK_EQ(pk_toast_push(&t, 2, "Post", 0x2040a0, NULL, 0, 0, "Väntar", "2", 13000), 1);
+	CHECK(t.n == 2 && !pk_toast_visible(&t) && pk_toast_deadline(&t) == 0);
+	pk_toast_tick(&t, 99000000);
+	CHECK_EQ(t.n, 2);
+	pk_toast_set_asleep(&t, false, 20000000);
+	CHECK(pk_toast_visible(&t) && t.n == 2 && t.rect.h == 2 * h);
+	CHECK_EQ(pk_toast_deadline(&t), 20000000 + PK_TOAST_SHOW_US);
+
+	/* Skärmen vriden: listerna i den nya bredden, med samma höjd. */
+	CHECK_EQ(pk_ui_rotate(&r.ui, 1), 0);
+	CHECK_EQ(pk_toast_set_metrics(&t, &r.ui.home.m), 0);
+	CHECK(pk_toast_visible(&t) && t.rect.w == 1280 && t.rect.h == 2 * h);
+	pk_toast_tick(&t, 20000000 + PK_TOAST_SHOW_US);
+	CHECK(t.n == 0 && !pk_toast_visible(&t));
+	pk_toast_finish(&t);
+	rig_close(&r);
+}
+
 int main(void)
 {
 	test_applist();
@@ -2064,6 +2189,7 @@ int main(void)
 	test_typing();
 	test_bar();
 	test_load();
+	test_toast();
 	test_timelog();
 	if (failed) {
 		fprintf(stderr, "%d av %d kontroller föll\n", failed, checks);
