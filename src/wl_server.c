@@ -43,6 +43,7 @@ struct cl {
 	int cfg_w, cfg_h;         /* senaste configure-storlek, 0 = ingen skickad */
 	int out_w, out_h;         /* senaste wl_output-mode till klienten, 0 = inget skickat */
 	bool mouse;               /* musläge (pk_wl_set_mouse): ingen wl_touch, pek blir mus */
+	int scale;                /* klientens koordinater gånger scale är appytans (pk_wl_set_scale) */
 	bool dying;               /* rivs: skicka inget, städa bara */
 	char title[PK_WL_TITLE_MAX], app_id[PK_WL_TITLE_MAX]; /* senaste från någon toplevel, "" = ingen */
 	uint32_t ping;            /* serien i en xdg_wm_base.ping utan pong, 0 = ingen (pk_wl_ping) */
@@ -387,26 +388,33 @@ static struct pk_rect extent(const struct surf *s)
 	return tree_extent(s, x, y);
 }
 
-static void draw_tree(struct pk_fb *dst, struct surf *s, int ox, int oy, struct pk_rect clip)
+/* s med (ox, oy) i klientens koordinater, n gånger större i dst; clip i dst. */
+static void draw_tree(struct pk_fb *dst, struct surf *s, int ox, int oy, struct pk_rect clip, int n)
 {
 	if (!s->has_content) /* avkartad: barnen syns inte heller */
 		return;
 	struct surf *c;
 	wl_list_for_each(c, &s->below, sublink)
-		draw_tree(dst, c, ox + c->x, oy + c->y, clip);
-	struct pk_rect r = pk_rect_intersect((struct pk_rect){ ox, oy, s->w, s->h }, clip);
+		draw_tree(dst, c, ox + c->x, oy + c->y, clip, n);
+	struct pk_rect d = { ox * n, oy * n, s->w * n, s->h * n }, r = pk_rect_intersect(d, clip);
 	if (!pk_rect_empty(r))
-		pk_fb_blit_turn_scaled(dst, r.x, r.y, &s->view, s->w, s->h, (struct pk_rect){ r.x - ox, r.y - oy, r.w, r.h }, 0);
+		pk_fb_blit_turn_scaled(dst, r.x, r.y, &s->view, d.w, d.h, (struct pk_rect){ r.x - d.x, r.y - d.y, r.w, r.h }, 0);
 	wl_list_for_each(c, &s->above, sublink)
-		draw_tree(dst, c, ox + c->x, oy + c->y, clip);
+		draw_tree(dst, c, ox + c->x, oy + c->y, clip, n);
 }
 
-/* Är appytan bara t:s bild (ingen underyta, samma storlek)? Då visas den direkt, utan kopia;
- * är bilden mindre (viewport) skalas den upp när skärmen målas. */
-static bool can_direct(const struct surf *t, const struct pk_fb *fb)
+/* Är appytan bara t:s bild (ingen underyta, samma storlek gånger klientens skala n)? Då visas den
+ * direkt, utan kopia; är bilden mindre (viewport, skala) skalas den upp när skärmen målas. */
+static bool can_direct(const struct surf *t, const struct pk_fb *fb, int n)
 {
-	return t && t->has_content && t->view.px && t->w == fb->w && t->h == fb->h && wl_list_empty(&t->below) &&
-	       wl_list_empty(&t->above);
+	return t && t->has_content && t->view.px && t->w * n == fb->w && t->h * n == fb->h &&
+	       wl_list_empty(&t->below) && wl_list_empty(&t->above);
+}
+
+/* Den visade klientens skala. */
+static int shown_scale(const struct pk_wl *wl)
+{
+	return wl->shown ? wl->shown->scale : 1;
 }
 
 /*
@@ -414,10 +422,11 @@ static bool can_direct(const struct surf *t, const struct pk_fb *fb)
  * Är trädet bara toplevelns bild visas den direkt i appytan och bara skadan anmäls; appytans egen
  * bild ritas då inte, och hela ritas om när den behövs igen.
  */
-static void recompose(struct pk_wl *wl, struct pk_rect r)
+static void recompose_app(struct pk_wl *wl, struct pk_rect r)
 {
 	struct pk_fb *fb = pk_surface_fb(wl->comp, PK_SURF_APP);
-	struct surf *t = shown_top(wl), *d = can_direct(t, fb) ? t : NULL;
+	int n = shown_scale(wl);
+	struct surf *t = shown_top(wl), *d = can_direct(t, fb, n) ? t : NULL;
 	if (wl->direct && !d)
 		r = (struct pk_rect){ 0, 0, fb->w, fb->h };
 	wl->direct = d;
@@ -430,17 +439,24 @@ static void recompose(struct pk_wl *wl, struct pk_rect r)
 		return;
 	}
 	/* Täcker roten hela r behövs ingen svart botten. */
-	if (!t || !t->has_content || !pk_rect_contains((struct pk_rect){ 0, 0, t->w, t->h }, r))
+	if (!t || !t->has_content || !pk_rect_contains((struct pk_rect){ 0, 0, t->w * n, t->h * n }, r))
 		pk_fb_fill(fb, r, 0);
 	if (t)
-		draw_tree(fb, t, 0, 0, r);
+		draw_tree(fb, t, 0, 0, r, n);
 	pk_surface_damage(wl->comp, PK_SURF_APP, r);
+}
+
+/* Samma med r i den visade klientens koordinater. */
+static void recompose(struct pk_wl *wl, struct pk_rect r)
+{
+	int n = shown_scale(wl);
+	recompose_app(wl, (struct pk_rect){ r.x * n, r.y * n, r.w * n, r.h * n });
 }
 
 static void recompose_all(struct pk_wl *wl)
 {
 	struct pk_fb *fb = pk_surface_fb(wl->comp, PK_SURF_APP);
-	recompose(wl, (struct pk_rect){ 0, 0, fb->w, fb->h });
+	recompose_app(wl, (struct pk_rect){ 0, 0, fb->w, fb->h });
 }
 
 /* En buffert vi kan läsa: dmabuf (kontrollerad redan vid import) eller wl_shm med rimlig
@@ -556,8 +572,8 @@ static void cl_size(struct pk_wl *wl, const struct cl *cl, int *w, int *h)
 		*w = cl->cfg_w;
 		*h = cl->cfg_h;
 	} else {
-		*w = app->fb.w;
-		*h = app->fb.h;
+		*w = app->fb.w / cl->scale;
+		*h = app->fb.h / cl->scale;
 	}
 }
 
@@ -598,7 +614,10 @@ static void send_output(struct pk_wl *wl, struct wl_resource *r, int w, int h)
 	bool rot = w > h && fb->w < fb->h; /* klientens bredd är skärmens höjd */
 	int sw = rot ? fb->h : fb->w, sh = rot ? fb->w : fb->h;
 	int mw = rot ? wl->h_mm : wl->w_mm, mh = rot ? wl->w_mm : wl->h_mm;
-	wl_output_send_geometry(r, 0, 0, sw > 0 ? mw * w / sw : 0, sh > 0 ? mh * h / sh : 0,
+	/* Med skala n täcker klientens bildpunkter n x n av skärmens: samma millimetrar. */
+	struct cl *cl = cl_of(wl_resource_get_client(r));
+	int n = cl ? cl->scale : 1;
+	wl_output_send_geometry(r, 0, 0, sw > 0 ? mw * w * n / sw : 0, sh > 0 ? mh * h * n / sh : 0,
 				WL_OUTPUT_SUBPIXEL_UNKNOWN, "pekskal", "panel", WL_OUTPUT_TRANSFORM_NORMAL);
 	wl_output_send_mode(r, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, w, h, 60000);
 	if (wl_resource_get_version(r) >= WL_OUTPUT_SCALE_SINCE_VERSION)
@@ -2046,6 +2065,7 @@ static void on_client_created(struct wl_listener *l, void *data)
 	}
 	cl->wl = wl;
 	cl->client = c;
+	cl->scale = 1;
 	wl_list_init(&cl->surfaces);
 	wl_list_init(&cl->toplevels);
 	wl_list_insert(wl->clients.prev, &cl->link);
@@ -2435,6 +2455,21 @@ void pk_wl_set_mouse(struct pk_wl *wl, struct wl_client *c, bool on)
 			wl_seat_send_capabilities(r, seat_caps(cl));
 }
 
+void pk_wl_set_scale(struct pk_wl *wl, struct wl_client *c, int n)
+{
+	struct cl *cl = cl_of(c);
+	n = n < 1 ? 1 : n > PK_WL_SCALE_MAX ? PK_WL_SCALE_MAX : n;
+	if (!cl || cl->dying || cl->scale == n)
+		return;
+	cl->scale = n;
+	cl->cfg_w = cl->cfg_h = 0; /* en dold klient får också den nya storleken */
+	if (cl == wl->shown) {
+		cancel_touches(wl);
+		recompose_all(wl);
+	}
+	configure_all(cl);
+}
+
 /* Har den visade klienten något i listan (wl->touches, wl->pointers)? */
 static bool shown_has(struct pk_wl *wl, struct wl_list *l)
 {
@@ -2542,9 +2577,9 @@ bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev)
 		return false;
 	}
 	uint32_t t = (uint32_t)(ev->t_us / 1000);
-	int ax, ay;
+	int ax, ay, n = shown_scale(wl);
 	pk_surface_from_screen(app, ev->x, ev->y, &ax, &ay);
-	wl_fixed_t x = wl_fixed_from_int(ax), y = wl_fixed_from_int(ay);
+	wl_fixed_t x = wl_fixed_from_int(ax) / n, y = wl_fixed_from_int(ay) / n;
 	if (ev->slot == wl->ptr_slot) {
 		if (ev->type == PK_TOUCH_DOWN)
 			ptr_down(wl, ev, x, y);

@@ -1685,6 +1685,84 @@ static void test_viewport(void)
 	set_area(app_rect);
 }
 
+/*
+ * Klientskala (pk_wl_set_scale, '|skala=N'): klienten får appytan delad med N, dess bild skalas
+ * upp N gånger (direkt i vridningen när den fyller appytan), en underyta också, och pek kommer
+ * delat med N. Ändrad skala gäller direkt.
+ */
+static void test_client_scale(void)
+{
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
+	struct tc_state st;
+	struct tc *c = connect_client(&st);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	pk_wl_set_scale(S.wl, last_client, 2);
+	pump(c, NULL);
+	pk_comp_set_rot(&S.comp, 1);
+	const struct pk_rect land = { 0, 0, SCREEN_H, SCREEN_W };
+	const int W = land.w, H = land.h;
+	set_area(land);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	CHECK(st.cfg_w == W / 2 && st.cfg_h == H / 2);
+	CHECK(st.mode_w == W / 2 && st.mode_h == H / 2);
+	CHECK(st.out_w_mm == 172 && st.out_h_mm == 107); /* samma panel */
+	tc_draw_pattern(c, W / 2, H / 2, 0x500000, 0, 0, W / 2, H / 2, false);
+	pump(c, NULL);
+	CHECK(app->src != NULL && app->src->w == W / 2);
+	CHECK_EQ(vp_bad(W, H, 0x500000, 0, 0, W / 2, H / 2, 0, 0, W, H), 0);
+	/* Skadan (10, 10, 5, 5) syns som (20, 20, 10, 10). */
+	tc_draw_pattern(c, W / 2, H / 2, 0x600000, 10, 10, 5, 5, false);
+	pump(c, NULL);
+	CHECK_EQ(vp_bad(W, H, 0x600000, 0, 0, W / 2, H / 2, 20, 20, 30, 30), 0);
+	CHECK_EQ(rot_px(30, 30), TC_PATTERN(0x500000, 15, 15));
+
+	/* Pek delat med 2, med halva bildpunkter. */
+	int n0 = st.ntouch;
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, 101, 60, 1000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	CHECK(st.ntouch > n0 && st.touch[n0].type == TC_DOWN && st.touch[n0].x == 50.5 && st.touch[n0].y == 30);
+
+	/* En underyta på (10, 10), 20 x 20: på skärmen (20, 20), 40 x 40; appytan ritas ur trädet. */
+	tc_sub_create(c);
+	tc_sub_position(c, 10, 10);
+	tc_commit(c);
+	tc_sub_draw(c, 20, 20, 0xffff0000);
+	pump(c, NULL);
+	CHECK(app->src == NULL);
+	CHECK_EQ(rot_px(20, 20), 0xff0000);
+	CHECK_EQ(rot_px(59, 59), 0xff0000);
+	CHECK_EQ(rot_px(60, 60), TC_PATTERN(0x500000, 30, 30)); /* utanför skadan: förra bilden */
+	CHECK_EQ(rot_px(19, 19), TC_PATTERN(0x500000, 9, 9));
+	tc_sub_destroy(c);
+	pump(c, NULL);
+	CHECK(app->src != NULL);
+
+	/* Skala 3: 426 x 266, ingen jämn kvot mot appytan: ritas ur trädet, svart i kanten. */
+	pk_wl_set_scale(S.wl, last_client, 3);
+	pump(c, NULL);
+	CHECK(st.cfg_w == W / 3 && st.cfg_h == H / 3);
+	tc_draw_pattern(c, W / 3, H / 3, 0x700000, 0, 0, W / 3, H / 3, false);
+	pump(c, NULL);
+	CHECK(app->src == NULL);
+	CHECK_EQ(rot_px(3 * 100 + 2, 3 * 50 + 1), TC_PATTERN(0x700000, 100, 50));
+	CHECK_EQ(rot_px(W - 1, 10), 0);
+	/* Tillbaka till 1: hela appytan igen. */
+	pk_wl_set_scale(S.wl, last_client, 1);
+	pump(c, NULL);
+	CHECK(st.cfg_w == W && st.cfg_h == H);
+	CHECK(st.mode_w == W);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+	pk_comp_set_rot(&S.comp, 0);
+	set_area(app_rect);
+}
+
 /* Granskning av underytorna (261216-1101-3dk), ett test per punkt. */
 static void test_subsurface_review(void)
 {
@@ -2979,6 +3057,53 @@ static void test_apps_landscape(void)
 	app_rig_close();
 	unlink(rep);
 	unlink(rep2);
+}
+
+/* '|skala=2' i applistan: den liggande appen får 640 x 400 och fyller ändå skärmen, pek kommer
+ * halverat; flaggan bort ur listan: hela appytan igen. */
+static void test_apps_scale(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], rep[128], conf[512];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/app-skala.txt", rundir);
+	snprintf(conf, sizeof(conf), "Retro|exec %s/launch_client -i -c 00ff00 %s|landscape|skala=2\n", cwd, rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	CHECK_EQ(S.app.e[0].scale, 2);
+	pump(NULL, NULL);
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
+	tap_tile(0);
+	RUN_UNTIL(S.app.cur == 0 && count_lines(rep, "configure 640 400") > 0 && screen_px(10, SCREEN_H - 1) == 0x00ff00 &&
+			  screen_px(SCREEN_W - 1, 1) == 0x00ff00,
+		  3000);
+	CHECK(S.comp.rot == 1 && app->rect.w == SCREEN_H && app->rect.h == SCREEN_W);
+	CHECK(count_lines(rep, "configure 640 400") > 0);
+	CHECK_EQ(count_lines(rep, "configure 1280 800"), 0);
+	CHECK_EQ(screen_px(10, SCREEN_H - 1), 0x00ff00); /* hela skärmen */
+	CHECK_EQ(screen_px(SCREEN_W - 1, 1), 0x00ff00);
+	/* Skärmens (101, 61) i den liggande appytan är appens (50, 30). */
+	tap_at(101, 61);
+	RUN_UNTIL(count_lines(rep, "touch 50 30") == 1, 1000);
+	CHECK_EQ(count_lines(rep, "touch 50 30"), 1);
+	/* Flaggan tas bort medan appen kör: hela appytan. */
+	snprintf(conf, sizeof(conf), "Retro|exec %s/launch_client -i -c 00ff00 %s|landscape\n", cwd, rep);
+	l.n = 0;
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
+	pk_app_update_apps(&S.app, &l);
+	CHECK_EQ(S.app.cur, 0);
+	RUN_UNTIL(count_lines(rep, "configure 1280 800") > 0, 1000);
+	CHECK(count_lines(rep, "configure 1280 800") > 0);
+	S.app.close_ms = 200;
+	S.app.term_ms = 200;
+	pk_app_close(&S.app, 0);
+	RUN_UNTIL(!S.app.e[0].pid, 2000);
+	RUN_UNTIL(!pk_wl_has_client(S.wl), 1000);
+	app_rig_close();
+	unlink(rep);
 }
 
 /*
@@ -5148,6 +5273,7 @@ int main(void)
 	test_subsurface_review();
 	test_direct();
 	test_viewport();
+	test_client_scale();
 	test_multi();
 	test_activation();
 	test_dmabuf();
@@ -5158,6 +5284,7 @@ int main(void)
 	test_launch();
 	test_apps();
 	test_apps_landscape();
+	test_apps_scale();
 	test_apps_landscape_kbd();
 	test_apps_portrait_kbd();
 	test_apps_rotate();

@@ -156,6 +156,14 @@ void pk_wl_configure(struct pk_wl *wl);
  * knapp nere. Enter och leave runt varje tryck som annars.
  */
 void pk_wl_set_mouse(struct pk_wl *wl, struct wl_client *c, bool on);
+/*
+ * Klienten c i skala n ('|skala=N' i applistan, 1..PK_WL_SCALE_MAX): den får configure och
+ * wl_output i appytans storlek delad med n (avrundat nedåt), dess bild skalas upp n gånger med
+ * närmaste granne (i helskärm direkt i vridningen, som med wp_viewporter) och pek kommer i dess
+ * koordinater, delade med n. Gäller direkt, också för en klient som kör.
+ */
+#define PK_WL_SCALE_MAX 4
+void pk_wl_set_scale(struct pk_wl *wl, struct wl_client *c, int n);
 
 /*
  * Pek i skärmkoordinater. true = händelsen gick till klienten och skalet ska låta bli den.
