@@ -41,6 +41,7 @@ struct pk_dmabuf_ctx {
 	void *sync_data;
 	pk_dmabuf_check_fn check;
 	FILE *log;
+	bool nt; /* SSE4.1: raderna läses med movntdqa */
 	int copies;
 	uint64_t sum_us, max_us, sum_px;
 };
@@ -94,6 +95,48 @@ static bool is_dma_buf(int fd)
 	return fstatfs(fd, &st) == 0 && st.f_type == DMA_BUF_MAGIC;
 }
 
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+
+/*
+ * En rad ur bufferten med movntdqa (SSE4.1, Silvermont har det): ur WC-minne läses 64 byte i en
+ * läsning i stället för en per instruktion; ur vanligt minne är det en vanlig läsning. Källan
+ * läses i ordning, 16-bytejusterad i mitten.
+ */
+__attribute__((target("sse4.1"))) static void copy_row_nt(uint32_t *dst, const uint32_t *src, int n)
+{
+	int i = 0;
+	for (; i < n && (uintptr_t)(src + i) & 15; i++)
+		dst[i] = src[i];
+	for (; i + 16 <= n; i += 16) {
+		__m128i *s = (__m128i *)(src + i);
+		__m128i a = _mm_stream_load_si128(s), b = _mm_stream_load_si128(s + 1);
+		__m128i c = _mm_stream_load_si128(s + 2), d = _mm_stream_load_si128(s + 3);
+		_mm_storeu_si128((__m128i *)(dst + i), a);
+		_mm_storeu_si128((__m128i *)(dst + i + 4), b);
+		_mm_storeu_si128((__m128i *)(dst + i + 8), c);
+		_mm_storeu_si128((__m128i *)(dst + i + 12), d);
+	}
+	for (; i < n; i++)
+		dst[i] = src[i];
+}
+
+static bool have_nt(void)
+{
+	return __builtin_cpu_supports("sse4.1");
+}
+#else
+static void copy_row_nt(uint32_t *dst, const uint32_t *src, int n)
+{
+	memcpy(dst, src, (size_t)n * 4);
+}
+
+static bool have_nt(void)
+{
+	return false;
+}
+#endif
+
 static void copy_swap(uint32_t *dst, const uint32_t *src, int n)
 {
 	for (int i = 0; i < n; i++) {
@@ -114,8 +157,13 @@ void pk_dmabuf_copy(struct pk_dmabuf *b, struct pk_fb *dst, const struct pk_rect
 		if (pk_rect_empty(r[i]))
 			continue;
 		px += (uint64_t)r[i].w * r[i].h;
-		if (!b->swap) {
+		if (!b->swap && !ctx->nt) {
 			pk_fb_blit(dst, r[i].x, r[i].y, &src, r[i]);
+			continue;
+		}
+		if (!b->swap) {
+			for (int y = r[i].y; y < r[i].y + r[i].h; y++)
+				copy_row_nt(pk_fb_at(dst, r[i].x, y), pk_fb_at(&src, r[i].x, y), r[i].w);
 			continue;
 		}
 		for (int y = r[i].y; y < r[i].y + r[i].h; y++)
@@ -439,6 +487,7 @@ struct pk_dmabuf_ctx *pk_dmabuf_create(struct wl_display *dpy, dev_t dev)
 	ctx->dev = dev;
 	ctx->sync = ioctl_sync;
 	ctx->check = is_dma_buf;
+	ctx->nt = have_nt();
 	if (make_table(ctx)) {
 		free(ctx);
 		return NULL;

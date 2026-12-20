@@ -1701,6 +1701,16 @@ static void test_dmabuf(void)
 	CHECK_EQ(screen_px(119, y0 + 109), 0x445566);
 	CHECK_EQ(screen_px(120, y0 + 100), 0x112233);
 	CHECK_EQ(st.releases, rel + 2);
+	/* Skada som inte börjar eller slutar på 16 byte (kopian läser 64 byte åt gången i mitten). */
+	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff0a0b0c, .dx = 3, .dy = 1, .dw = 45, .dh = 2 });
+	pump(c, NULL);
+	CHECK_EQ(screen_px(2, y0 + 1), 0x112233);
+	CHECK_EQ(screen_px(3, y0 + 1), 0x0a0b0c);
+	CHECK_EQ(screen_px(20, y0 + 2), 0x0a0b0c);
+	CHECK_EQ(screen_px(47, y0 + 2), 0x0a0b0c);
+	CHECK_EQ(screen_px(48, y0 + 2), 0x112233);
+	CHECK_EQ(screen_px(3, y0 + 3), 0x112233);
+	CHECK_EQ(st.releases, rel + 3);
 
 	/* ABGR: R och B byter plats; offset och stride med utfyllnad. */
 	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff332211, .format = DRM_FORMAT_ABGR8888,
