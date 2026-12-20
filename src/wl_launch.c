@@ -36,6 +36,26 @@ int pk_launch_user(struct pk_launch_user *u, const char *name)
 	return 0;
 }
 
+const char *pk_launch_drop(const struct pk_launch_user *u)
+{
+	if (!u || !u->drop)
+		return NULL;
+	if (initgroups(u->name, u->gid))
+		return "initgroups";
+	if (setgid(u->gid))
+		return "setgid";
+	if (setuid(u->uid))
+		return "setuid";
+	if (setuid(0) == 0 || getuid() != u->uid || geteuid() != u->uid || getegid() != u->gid) {
+		errno = EPERM;
+		return "rättigheterna släpptes inte";
+	}
+	setenv("HOME", u->home, 1);
+	setenv("USER", u->name, 1);
+	setenv("LOGNAME", u->name, 1);
+	return NULL;
+}
+
 /*
  * I barnet: skriv orsaken och avbryt. Appen startas aldrig halvfärdig. Rakt på fd 2: skalets
  * stderr är en loggbuffert i minnet, och barnets kopia av den skrivs aldrig.
@@ -95,21 +115,9 @@ static void child(const char *cmd, const struct pk_launch_user *u, int fd, const
 			close(i);
 	}
 
-	if (u->drop) {
-		if (initgroups(u->name, u->gid))
-			die("initgroups");
-		if (setgid(u->gid))
-			die("setgid");
-		if (setuid(u->uid))
-			die("setuid");
-		if (setuid(0) == 0 || getuid() != u->uid || geteuid() != u->uid || getegid() != u->gid) {
-			errno = EPERM;
-			die("rättigheterna släpptes inte");
-		}
-		setenv("HOME", u->home, 1);
-		setenv("USER", u->name, 1);
-		setenv("LOGNAME", u->name, 1);
-	}
+	const char *why = pk_launch_drop(u);
+	if (why)
+		die(why);
 	if (geteuid() == 0 || getuid() == 0) {
 		errno = EPERM;
 		die("vägrar starta appen som root");
