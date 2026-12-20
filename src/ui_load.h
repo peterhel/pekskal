@@ -6,7 +6,8 @@
  *
  * Ringen tar ett steg var PK_LOAD_STEP_US: bara de två punkter som ändras ritas och skadas.
  * Startar appen inte (pk_load_fail) står 'Kunde inte starta namn' i stället för namnet och
- * ringen, och inget rör sig. Bufferten finns bara medan laddaren syns. Klockan kommer utifrån.
+ * ringen (eller en annan text, pk_load_fail_text), och inget rör sig. Bufferten finns bara medan
+ * laddaren syns. Klockan kommer utifrån.
  */
 #ifndef PK_UI_LOAD_H
 #define PK_UI_LOAD_H
@@ -29,6 +30,7 @@ struct pk_load {
 	struct pk_font *font;
 	struct pk_metrics m;
 	bool failed;
+	char fail[128]; /* texten som står i stället för namnet och ringen medan failed */
 	/* Det som visas, för att rita om det när skärmen vrids: namnet, färgen och ikonen (ägs av
 	 * hemmets ruta). */
 	char name[64];
@@ -56,6 +58,8 @@ int pk_load_show(struct pk_load *l, const char *name, uint32_t color, const uint
 int pk_load_move(struct pk_load *l, const struct pk_metrics *m, struct pk_rect r);
 /* 'Kunde inte starta name' i stället för namnet och ringen; ringen står still. */
 void pk_load_fail(struct pk_load *l, const char *name);
+/* Som pk_load_fail, med en egen text (wl_app.h: 'namn svarar inte'). */
+void pk_load_fail_text(struct pk_load *l, const char *text);
 /* Göm laddaren och släpp bufferten. */
 void pk_load_hide(struct pk_load *l);
 bool pk_load_visible(const struct pk_load *l);
