@@ -333,13 +333,14 @@ static void test_menu_layout(void)
 			CHECK(pk_rect_empty(pk_rect_intersect(b, p->btn[j])));
 	}
 	/* Ordningen uppifrån: Starta om skalet, Starta om, Stäng av, Starta om ljudet, Labbläge, Rotation,
-	 * Avbryt. */
+	 * Notisljud, Avbryt. */
 	CHECK(p->btn[PK_POWER_SHELL].y < p->btn[PK_POWER_REBOOT].y);
 	CHECK(p->btn[PK_POWER_REBOOT].y < p->btn[PK_POWER_POWEROFF].y);
 	CHECK(p->btn[PK_POWER_POWEROFF].y < p->btn[PK_POWER_AUDIO].y);
 	CHECK(p->btn[PK_POWER_AUDIO].y < p->btn[PK_POWER_LAB].y);
 	CHECK(p->btn[PK_POWER_LAB].y < p->btn[PK_POWER_ROT].y);
-	CHECK(p->btn[PK_POWER_ROT].y < p->btn[PK_POWER_CANCEL].y);
+	CHECK(p->btn[PK_POWER_ROT].y < p->btn[PK_POWER_CHIME].y);
+	CHECK(p->btn[PK_POWER_CHIME].y < p->btn[PK_POWER_CANCEL].y);
 
 	/* Synlig och överst: menyns färg på skärmen, inte hemmets. */
 	pk_power_action(&S.power, PK_POWER_LONG, 1000 * MS);
@@ -1625,6 +1626,56 @@ static void test_chime(void)
 	CHECK_EQ(system(cmd), 0);
 }
 
+/* Notisljud i menyn: växlar och sparar, menyn står kvar och knappen ritas om. */
+static void test_menu_chime(void)
+{
+	if (rig_open())
+		return;
+	uint64_t t = 1000 * MS;
+	int x, y;
+	char root[] = "mchime_XXXXXX", path[64];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(path, sizeof(path), "%s/notisljud", root);
+
+	/* Utan notisljud: knappen gör ingenting, menyn står kvar. */
+	pk_power_action(&S.power, PK_POWER_LONG, t);
+	btn_center(PK_POWER_CHIME, &x, &y);
+	tap(x, y, t + 100 * MS);
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+	CHECK_EQ(pk_power_set_chime(&S.power, false), -1);
+
+	struct pk_chime c;
+	pk_chime_init(&c, path, logf);
+	S.power.chime = &c;
+	frame(t + 110 * MS);
+	struct pk_rect b = S.power.btn[PK_POWER_CHIME];
+	b.x += S.power.rect.x;
+	b.y += S.power.rect.y;
+	uint32_t sum_on = 0, sum_off = 0;
+	for (int yy = b.y; yy < b.y + b.h; yy++)
+		for (int xx = b.x; xx < b.x + b.w; xx++)
+			sum_on = sum_on * 31 + screen_px(xx, yy);
+	tap(x, y, t + 200 * MS);
+	CHECK(!c.on);
+	CHECK(!strcmp(got(path), "off\n"));
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+	frame(t + 210 * MS);
+	for (int yy = b.y; yy < b.y + b.h; yy++)
+		for (int xx = b.x; xx < b.x + b.w; xx++)
+			sum_off = sum_off * 31 + screen_px(xx, yy);
+	CHECK(sum_on != sum_off); /* 'Notisljud: på' blev 'Notisljud: av' */
+	tap(x, y, t + 300 * MS);
+	CHECK(c.on);
+	CHECK(!strcmp(got(path), "on\n"));
+	S.power.chime = NULL;
+	rig_close();
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
 /* Strömknappen med sömnen: kort tryck fryser, suspend via pk_power_tick tänder skärmen, och
  * trycket som väckte plattan släcker den inte igen. */
 static void test_power_sleep(void)
@@ -2102,6 +2153,7 @@ int main(void)
 	test_menu_lab();
 	test_menu_rot();
 	test_chime();
+	test_menu_chime();
 	test_power_sleep();
 	test_ssh_sessions();
 	test_wifi();

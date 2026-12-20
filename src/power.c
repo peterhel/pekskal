@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "audio.h"
+#include "chime.h"
 #include "font.h"
 #include "orient.h"
 #include "sleep.h"
@@ -29,10 +30,11 @@
 #define GAP_MM 3.0
 
 static const char *const labels[PK_POWER_BUTTONS] = { "Starta om skalet", "Starta om", "Stäng av",
-							"Starta om ljudet", "Labbläge", "Rotation", "Avbryt" };
+							"Starta om ljudet", "Labbläge", "Rotation", "Notisljud",
+							"Avbryt" };
 static const char *const busy[PK_POWER_CANCEL] = { "Startar om skalet …", "Startar om …", "Stänger av …",
-						   "Startar om ljudet …", NULL, NULL };
-static const char *const verbs[PK_POWER_CANCEL] = { NULL, "reboot", "poweroff", NULL, NULL, NULL };
+						   "Startar om ljudet …", NULL, NULL, NULL };
+static const char *const verbs[PK_POWER_CANCEL] = { NULL, "reboot", "poweroff", NULL, NULL, NULL, NULL };
 
 static void draw(struct pk_power *p)
 {
@@ -49,13 +51,15 @@ static void draw(struct pk_power *p)
 		/* Valt: bara vad som händer, inga knappar. */
 		pk_font_draw_centered(p->font, p->text_px, fb, all, busy[p->chosen], TEXT_FG);
 	} else {
-		char lab[32], rot[32];
+		char lab[32], rot[32], chime[32];
 		snprintf(lab, sizeof(lab), "Labbläge: %s", !p->sleep ? "-" : p->sleep->lab ? "på" : "av");
 		snprintf(rot, sizeof(rot), "Rotation: %s", !p->orient ? "-" : p->orient->lock < 0 ? "auto" : "låst");
+		snprintf(chime, sizeof(chime), "Notisljud: %s", !p->chime ? "-" : p->chime->on ? "på" : "av");
 		for (int i = 0; i < PK_POWER_BUTTONS; i++) {
-			bool warn = i != PK_POWER_CANCEL && i != PK_POWER_LAB && i != PK_POWER_ROT;
+			bool warn = i < PK_POWER_LAB;
 			pk_fb_fill(fb, p->btn[i], i == p->pressed ? BTN_DOWN : warn ? BTN_WARN : BTN_BG);
-			const char *text = i == PK_POWER_LAB ? lab : i == PK_POWER_ROT ? rot : labels[i];
+			const char *text = i == PK_POWER_LAB ? lab : i == PK_POWER_ROT ? rot : i == PK_POWER_CHIME ? chime :
+					   labels[i];
 			pk_font_draw_centered(p->font, p->text_px, fb, p->btn[i], text, TEXT_FG);
 		}
 	}
@@ -249,6 +253,13 @@ static void choose(struct pk_power *p, int i, uint64_t now_us)
 			draw(p);
 		return;
 	}
+	if (i == PK_POWER_CHIME) {
+		if (p->chime)
+			pk_power_set_chime(p, !p->chime->on);
+		else
+			draw(p);
+		return;
+	}
 	if (i == PK_POWER_AUDIO) {
 		if (start_audio(p, now_us, false))
 			show_menu(p, false);
@@ -281,6 +292,16 @@ int pk_power_set_rotation(struct pk_power *p, int lock, uint64_t now_us)
 	pk_orient_set_active(p->orient, !p->off, now_us);
 	if (p->app)
 		pk_app_set_device_rot(p->app, pk_orient_get(p->orient));
+	if (p->menu && p->chosen < 0)
+		draw(p);
+	return ret;
+}
+
+int pk_power_set_chime(struct pk_power *p, bool on)
+{
+	if (!p->chime)
+		return -1;
+	int ret = pk_chime_set(p->chime, on);
 	if (p->menu && p->chosen < 0)
 		draw(p);
 	return ret;
