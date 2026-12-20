@@ -46,6 +46,16 @@ $(B)/test_wl: $(CORE_O) $(UI_O) $(WL_O) $(B)/test_wl.o $(B)/test_wl_client.o
 $(B)/test_ctl: $(CORE_O) $(UI_O) $(WL_O) $(B)/test_ctl.o $(B)/test_wl_client.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(shell pkg-config --libs wayland-client)
 
+# Mätbänken för en app i helskärm (make bench); ingår inte i make test.
+$(B)/bench_scanout: $(CORE_O) $(UI_O) $(WL_O) $(B)/bench_scanout.o $(B)/test_wl_client.o
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS) $(shell pkg-config --libs wayland-client)
+
+$(B)/bench_scanout.o: tests/bench_scanout.c src/*.h tests/*.h $(GEN_H) | $(B)
+	$(CC) $(CFLAGS) -Isrc -I$(B) -c -o $@ $<
+
+bench: $(B)/bench_scanout
+	$(B)/bench_scanout
+
 # Appen som test_wl startar via app-rutan.
 $(B)/launch_client: tests/launch_client.c $(B)/xdg-shell-protocol.o $(B)/xdg-activation-v1-protocol.o $(GEN_H) | $(B)
 	$(CC) $(CFLAGS) -I$(B) -o $@ $< $(B)/xdg-shell-protocol.o $(B)/xdg-activation-v1-protocol.o $(shell pkg-config --libs wayland-client)
@@ -84,4 +94,4 @@ test: $(B)/test_core $(B)/test_ui $(B)/test_vol $(B)/test_power $(B)/test_wl $(B
 clean:
 	rm -rf $(B) pekskal pkctl pkopen
 
-.PHONY: all test clean
+.PHONY: all test bench clean

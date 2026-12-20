@@ -50,6 +50,14 @@ struct tc {
 	struct tc_dmabuf pending; /* create: ritas när created kommer */
 	struct zwp_text_input_manager_v3 *text_manager;
 	struct zwp_text_input_v3 *text;
+	/* tc_ring_*: buffertar som återanvänds, upptagna från attach tills release. */
+	struct ring {
+		struct tc *c;
+		struct wl_buffer *b;
+		uint32_t *px;
+		bool busy;
+	} ring[TC_RING];
+	int ring_w, ring_h, ring_n;
 };
 
 static void nop() {}
@@ -885,6 +893,72 @@ void tc_dmabuf_draw(struct tc *c, const struct tc_dmabuf *d)
 		zwp_linux_buffer_params_v1_add_listener(p, &params_listener, c);
 		zwp_linux_buffer_params_v1_create(p, d->w, d->h, format, d->flags);
 	}
+}
+
+static void ring_release(void *d, struct wl_buffer *b)
+{
+	(void)b;
+	struct ring *r = d;
+	r->c->st->releases++;
+	r->busy = false;
+}
+
+static const struct wl_buffer_listener ring_listener = { .release = ring_release };
+
+int tc_ring_create(struct tc *c, int w, int h)
+{
+	size_t size = (size_t)w * h * 4;
+	for (int i = 0; i < TC_RING; i++) {
+		struct ring *r = &c->ring[i];
+		int fd = memfd_create("tc-ring", MFD_CLOEXEC);
+		if (fd < 0 || ftruncate(fd, size))
+			return -1;
+		r->px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		if (r->px == MAP_FAILED)
+			return -1;
+		struct zwp_linux_buffer_params_v1 *p = zwp_linux_dmabuf_v1_create_params(c->dmabuf);
+		zwp_linux_buffer_params_v1_add(p, fd, 0, 0, w * 4, 0, 0);
+		close(fd);
+		r->b = zwp_linux_buffer_params_v1_create_immed(p, w, h, DRM_FORMAT_XRGB8888, 0);
+		zwp_linux_buffer_params_v1_destroy(p);
+		r->c = c;
+		wl_buffer_add_listener(r->b, &ring_listener, r);
+	}
+	c->ring_w = w;
+	c->ring_h = h;
+	return 0;
+}
+
+uint32_t *tc_ring_next(struct tc *c)
+{
+	for (int k = 0; k < TC_RING; k++) {
+		struct ring *r = &c->ring[(c->ring_n + k) % TC_RING];
+		if (!r->busy) {
+			c->ring_n = (int)(r - c->ring);
+			return r->px;
+		}
+	}
+	return NULL;
+}
+
+void tc_ring_commit(struct tc *c, int dx, int dy, int dw, int dh)
+{
+	struct ring *r = &c->ring[c->ring_n];
+	struct wl_surface *surf = c->win[c->cur].surf;
+	r->busy = true;
+	c->ring_n = (c->ring_n + 1) % TC_RING;
+	wl_surface_attach(surf, r->b, 0, 0);
+	wl_surface_damage_buffer(surf, dx, dy, dw, dh);
+	wl_callback_add_listener(wl_surface_frame(surf), &frame_listener, c);
+	wl_surface_commit(surf);
+}
+
+int tc_ring_busy(struct tc *c)
+{
+	int n = 0;
+	for (int i = 0; i < TC_RING; i++)
+		n += c->ring[i].busy;
+	return n;
 }
 
 uint32_t tc_protocol_error(struct tc *c, const char **iface)
