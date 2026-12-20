@@ -1,0 +1,7 @@
+# D-Bus-aktivering: pknotis startas när den första notisen kommer. Installera i
+# /usr/local/share/dbus-1/services/ (sessionsbussens katalog). Med systemd --user startas den som
+# pknotis.service (miljön där), annars direkt med Exec.
+[D-BUS Service]
+Name=org.freedesktop.Notifications
+Exec=/usr/local/bin/pknotis
+SystemdService=pknotis.service
