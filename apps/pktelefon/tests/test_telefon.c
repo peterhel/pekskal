@@ -290,6 +290,8 @@ static void test_listcalls(void)
 	CHECK(pt_phone_msg(&p, &m, 0) && p.call == PT_C_INCOMING && !strcmp(p.id, "x2") && p.others == 1);
 	CHECK(pt_phone_target(&p) && !strcmp(pt_phone_target(&p), "x2"));
 	pt_phone_hangup(&p, "Avvisat");
+	m = ev("CALL_CLOSED", "x2", "");
+	CHECK(!pt_phone_msg(&p, &m, 0) && p.others == 1); /* det appen lade på: x1 väntar kvar */
 
 	/* Utgående som ringer hos den andra. */
 	m = resp(PT_TOK_LISTCALLS, true, "> [line 1, id u1]  0:00:04   RINGING   sip:0709@x");

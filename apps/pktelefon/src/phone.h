@@ -32,6 +32,7 @@ struct pt_phone {
 	enum pt_reg reg;
 	char note[320]; /* rad på knappsatsen efter ett samtal eller fel; töms vid nästa tryck */
 	int others;     /* andra samtal som baresip håller (listcalls, ett inkommande under samtalet) */
+	char hung[96];  /* id för samtalet appen lade på: dess CALL_CLOSED gäller inget av de andra */
 };
 
 void pt_phone_init(struct pt_phone *p);

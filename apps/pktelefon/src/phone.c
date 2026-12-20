@@ -59,6 +59,7 @@ void pt_phone_hangup(struct pt_phone *p, const char *note)
 {
 	if (p->call == PT_C_IDLE)
 		return;
+	snprintf(p->hung, sizeof(p->hung), "%s", p->id);
 	end_call(p);
 	snprintf(p->note, sizeof(p->note), "%s", note);
 }
@@ -143,7 +144,7 @@ static bool event(struct pt_phone *p, const struct pt_msg *m, long now)
 		return true;
 	case PT_EV_CALL_CLOSED:
 		if (!ours(p, m)) {
-			if (m->id[0] && p->others > 0)
+			if (m->id[0] && strcmp(m->id, p->hung) && p->others > 0)
 				p->others--;
 			return false;
 		}
