@@ -3902,6 +3902,245 @@ static void test_app_group(void)
 	unlink(rep);
 }
 
+/*
+ * RetroArch: appen öppnar en ny anslutning (WAYLAND_DISPLAY) för spelet medan den första klienten
+ * finns kvar. Ingen okänd ruta: den nya klientens fönster visas som appen, med appens '|landscape'
+ * och '|mus', och den gamla får finnas kvar tills den går. Går den visade klienten innan den nya
+ * mappat visas den nya när den mappar.
+ */
+static void test_app_group_new_client(void)
+{
+	if (app_rig_open())
+		return;
+	S.app.group_ms = 50;
+	char cwd[256], conf[2048], rep[128], rep2[128], sock[160];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/meny.txt", rundir);
+	snprintf(rep2, sizeof(rep2), "%s/spel.txt", rundir);
+	snprintf(sock, sizeof(sock), "%s/pekskal-spel", rundir);
+	if (pk_wl_listen(S.wl, "pekskal-spel")) {
+		printf("app_group_new_client: socketen gick inte att skapa i %s, hoppas över (sandlåda?)\n", rundir);
+		app_rig_close();
+		return;
+	}
+	if (geteuid() == 0)
+		chmod(sock, 0777); /* appen kör som nobody */
+	/* Menyn (WAYLAND_SOCKET) lever kvar (-i); spelet ansluter via socketen efter en stund. Korts
+	 * meny avslutas på en tangent. Kommandona ligger i skript: på raden blir de för långa
+	 * (PK_APP_CMD_MAX). */
+	char sh[2][160], body[1024];
+	const char *menu_opt[2] = { "-i -c ff0000", "-c ff0000" }, *game_opt[2] = { "-c 00ff00", "-c 0000ff" },
+		   *wait[2] = { "0.5", "1" };
+	for (int k = 0; k < 2; k++) {
+		snprintf(sh[k], sizeof(sh[k]), "%s/spel%d.sh", rundir, k);
+		snprintf(body, sizeof(body),
+			 "%s/launch_client %s %s & exec 3>&-; sleep %s; exec env -u WAYLAND_SOCKET "
+			 "WAYLAND_DISPLAY=%s %s/launch_client -i %s %s\n",
+			 cwd, menu_opt[k], rep, wait[k], sock, cwd, game_opt[k], rep2);
+		FILE *f = fopen(sh[k], "w");
+		CHECK(f != NULL);
+		if (f) {
+			fputs(body, f);
+			fclose(f);
+		}
+	}
+	snprintf(conf, sizeof(conf), "Retro|exec sh %s|landscape|mus\nKort|exec sh %s\n", sh[0], sh[1]);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+
+	tap_tile(0);
+	pid_t pid = S.app.e[0].pid;
+	CHECK(pid > 0);
+	if (pid <= 0) { /* kill(-0) vore hela testets grupp, make också */
+		app_rig_close();
+		return;
+	}
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	struct wl_client *menu = S.app.e[0].client;
+	CHECK(menu != NULL);
+	RUN_UNTIL(screen_px(10, 10) == 0xff0000, 1000);
+	CHECK_EQ(screen_px(10, 10), 0xff0000);
+	/* Spelet mappar: det är appen nu och visas, liggande och med mus. Menyn är kvar. */
+	RUN_UNTIL(S.app.e[0].client != menu && pk_wl_shown(S.wl) == S.app.e[0].client, 3000);
+	CHECK(S.app.e[0].client != menu);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(pk_wl_shown(S.wl) == S.app.e[0].client);
+	RUN_UNTIL(screen_px(10, 10) == 0x00ff00, 1000);
+	CHECK_EQ(screen_px(10, 10), 0x00ff00);
+	CHECK_EQ(S.comp.rot, 1);
+	RUN_UNTIL(count_lines(rep2, "configure 1280 800") > 0, 1000);
+	CHECK(count_lines(rep2, "configure 1280 800") > 0);
+	CHECK(file_has(rep2, "caps 3\n"));
+	CHECK(pk_wl_client_mapped(S.wl, menu));
+	for (int i = 1; i < PK_APP_MAX; i++)
+		CHECK(!S.app.e[i].used || !S.app.e[i].unknown);
+	CHECK(!S.app.e[2].used);
+	/* Hem och tillbaka: spelet. */
+	tap_home();
+	CHECK_EQ(S.app.cur, -1);
+	tap_tile(0);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(pk_wl_shown(S.wl) == S.app.e[0].client);
+	/* × stänger gruppen: menyn och spelet. */
+	S.app.close_ms = 100;
+	tap_close();
+	RUN_UNTIL(!S.app.e[0].pid, 3000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	CHECK(!S.app.e[0].client);
+	CHECK(kill(-pid, 0) == -1 && errno == ESRCH);
+	pk_app_show(&S.app, -1);
+
+	/* Den visade klienten går innan spelet mappat (tangenten avslutar menyn): spelet visas när det
+	 * mappar, ingen okänd ruta. */
+	unlink(rep2);
+	tap_tile(1);
+	pid = S.app.e[1].pid;
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	menu = S.app.e[1].client;
+	CHECK_EQ(pk_wl_send_utf8(S.wl, "x"), 0);
+	RUN_UNTIL(S.app.e[1].client != menu, 2000);
+	CHECK(S.app.e[1].client != menu);
+	RUN_UNTIL(S.app.cur == 1 && S.app.e[1].client && pk_wl_shown(S.wl) == S.app.e[1].client, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(S.app.e[1].client && pk_wl_shown(S.wl) == S.app.e[1].client);
+	RUN_UNTIL(screen_px(10, 10) == 0x0000ff, 1000);
+	CHECK_EQ(screen_px(10, 10), 0x0000ff);
+	CHECK(!S.app.e[2].used);
+	tap_close();
+	RUN_UNTIL(!S.app.e[1].pid, 3000);
+	CHECK_EQ(S.app.e[1].pid, 0);
+	if (pid > 0)
+		kill(-pid, SIGKILL);
+	app_rig_close();
+	unlink(rep);
+	unlink(rep2);
+	unlink(sh[0]);
+	unlink(sh[1]);
+}
+
+/* En klient över socketpair som inte visas av sig själv (connect_client visar den). */
+static struct tc *connect_hidden(struct tc_state *st, struct wl_client **wc)
+{
+	int sv[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv)) {
+		perror("socketpair");
+		return NULL;
+	}
+	if (!(*wc = pk_wl_add_client_fd(S.wl, sv[0]))) {
+		close(sv[1]);
+		return NULL;
+	}
+	return tc_connect_fd_flags(sv[1], st, 0);
+}
+
+/*
+ * Samma sak som test_app_group_new_client utan socket i filsystemet (går i sandlådan): klienterna
+ * är testets egna över socketpair, och appens processgrupp sätts till testets. En andra klient från
+ * gruppen blir ingen okänd ruta; när den mappar är den appen och visas, liggande och med mus, och
+ * den första finns kvar utan att vara appen.
+ */
+static void test_app_group_takeover(void)
+{
+	if (app_rig_open())
+		return;
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, "Retro|true|landscape|mus", "test", stderr), 1);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	struct pk_app_entry *e = &S.app.e[0];
+	e->pid = getpgrp(); /* som om skalet startat den; ingen signal går dit (stängs inte) */
+	struct tc_state s1, s2;
+	struct wl_client *w1 = NULL, *w2 = NULL;
+	struct tc *c1 = connect_hidden(&s1, &w1);
+	CHECK(c1 != NULL);
+	if (!c1) {
+		e->pid = 0;
+		app_rig_close();
+		return;
+	}
+	pump(c1, NULL);
+	CHECK(e->client == w1); /* utan klient: den första blir appens direkt */
+	tc_make_toplevel(c1);
+	pump(c1, NULL);
+	tc_draw(c1, s1.cfg_w, s1.cfg_h, 0xffff0000, 0, 0, s1.cfg_w, s1.cfg_h);
+	pump(c1, NULL);
+	pk_app_show(&S.app, 0);
+	pump(c1, NULL);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK(pk_wl_shown(S.wl) == w1);
+
+	/* Den andra ansluter: ingen ruta, inte appen än, men musläge från början. */
+	struct tc *c2 = connect_hidden(&s2, &w2);
+	CHECK(c2 != NULL);
+	if (c2) {
+		pump(c1, c2);
+		CHECK(e->client == w1);
+		CHECK(!S.app.e[1].used);
+		CHECK(s2.seat_caps & WL_SEAT_CAPABILITY_POINTER);
+		CHECK(!(s2.seat_caps & WL_SEAT_CAPABILITY_TOUCH));
+		CHECK(pk_wl_shown(S.wl) == w1);
+		/* Den mappar: appen, och visas liggande i stället för den första. */
+		tc_make_toplevel(c2);
+		pump(c1, c2);
+		tc_draw(c2, s2.cfg_w, s2.cfg_h, 0xff00ff00, 0, 0, s2.cfg_w, s2.cfg_h);
+		pump(c1, c2);
+		pump(c1, c2);
+		CHECK(e->client == w2);
+		CHECK_EQ(S.app.cur, 0);
+		CHECK(pk_wl_shown(S.wl) == w2);
+		CHECK_EQ(S.comp.rot, 1);
+		CHECK(!S.app.e[1].used);
+		CHECK(pk_wl_client_mapped(S.wl, w1));
+		/* Den första går: appen visas fortfarande. */
+		tc_disconnect(c1);
+		c1 = NULL;
+		pump(NULL, c2);
+		CHECK(e->client == w2);
+		CHECK_EQ(S.app.cur, 0);
+		CHECK(pk_wl_shown(S.wl) == w2);
+		/* Hem och tillbaka: den andra. */
+		pk_app_show(&S.app, -1);
+		pk_app_show(&S.app, 0);
+		CHECK(pk_wl_shown(S.wl) == w2);
+	}
+
+	/* Den visade går innan nästa mappat: Hem, och den nya visas när den mappar. */
+	struct tc_state s3;
+	struct wl_client *w3 = NULL;
+	struct tc *c3 = connect_hidden(&s3, &w3);
+	CHECK(c3 != NULL);
+	if (c2 && c3) {
+		pump(c2, c3);
+		CHECK(e->client == w2 && !S.app.e[1].used);
+		tc_disconnect(c2);
+		c2 = NULL;
+		pump(NULL, c3);
+		CHECK_EQ(S.app.cur, -1);
+		CHECK(!e->client);
+		CHECK_EQ(S.app.pending, 0);
+		tc_make_toplevel(c3);
+		pump(c3, NULL);
+		tc_draw(c3, s3.cfg_w, s3.cfg_h, 0xff0000ff, 0, 0, s3.cfg_w, s3.cfg_h);
+		pump(c3, NULL);
+		pump(c3, NULL);
+		CHECK(e->client == w3);
+		CHECK_EQ(S.app.cur, 0);
+		CHECK(pk_wl_shown(S.wl) == w3);
+	}
+	e->pid = 0;
+	if (c1)
+		tc_disconnect(c1);
+	if (c2)
+		tc_disconnect(c2);
+	if (c3)
+		tc_disconnect(c3);
+	pump(NULL, NULL);
+	app_rig_close();
+}
+
 /* En app vars klient försvunnit (protokollfel) men vars process lever: rutan stänger processen
  * (SIGTERM direkt, rutan markerad som 'stänger') och kan sedan starta den igen. */
 static void test_orphan_process(void)
@@ -4755,6 +4994,8 @@ int main(void)
 	test_close_same_tap();
 	test_launch_token();
 	test_app_group();
+	test_app_group_new_client();
+	test_app_group_takeover();
 	test_app_autostart();
 	test_apps_reload();
 	test_apps_recent();
