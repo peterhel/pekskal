@@ -1,0 +1,6 @@
+#!/bin/sh
+# URL-hanterare i Alpine-roten (Chatt/Fractal): pekskal har ingen namngiven Wayland-socket, så en app kan inte
+# starta en webbläsare själv. URL:en läggs i ~/webb/öppna.url (0600); Webb-rutan öppnar den vid nästa start.
+umask 077
+printf "%s\n" "$1" > "$HOME/webb/öppna.url"
+echo "$(date +%T) pk-oppna-url: sparad till ~/webb/öppna.url (öppna Webb-rutan)" >&2
