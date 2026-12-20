@@ -108,6 +108,7 @@ int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int
 		damage(c, s->rect);
 	free(s->fb.px);
 	s->fb = (struct pk_fb){ px, w, h, w };
+	s->src = NULL;
 	s->rect = (struct pk_rect){ x, y, w, h };
 	s->visible = false;
 	return 0;
@@ -137,6 +138,11 @@ void pk_surface_to_screen(const struct pk_surface *s, int sx, int sy, int *x, in
 struct pk_fb *pk_surface_fb(struct pk_comp *c, enum pk_surface_id id)
 {
 	return &c->surf[id].fb;
+}
+
+void pk_surface_set_src(struct pk_comp *c, enum pk_surface_id id, const struct pk_fb *src)
+{
+	c->surf[id].src = src;
 }
 
 void pk_surface_damage(struct pk_comp *c, enum pk_surface_id id, struct pk_rect r)
@@ -192,7 +198,7 @@ static void paint_rect(const struct pk_comp *c, struct pk_fb *dst, struct pk_rec
 		if (pk_rect_empty(o))
 			continue;
 		struct pk_rect p = pk_comp_rect_to_phys(c, o);
-		pk_fb_blit_turn(dst, p.x, p.y, &s->fb, (struct pk_rect){ o.x - s->rect.x, o.y - s->rect.y, o.w, o.h }, c->rot);
+		pk_fb_blit_turn(dst, p.x, p.y, s->src ? s->src : &s->fb, (struct pk_rect){ o.x - s->rect.x, o.y - s->rect.y, o.w, o.h }, c->rot);
 	}
 }
 

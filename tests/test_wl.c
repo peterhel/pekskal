@@ -391,7 +391,10 @@ static void test_client(void)
 	pump(c, NULL);
 	CHECK_EQ(S.maps, 1);
 	CHECK(pk_wl_mapped(S.wl));
-	CHECK_EQ(*pk_fb_at(pk_surface_fb(&S.comp, PK_SURF_APP), 5, 5) & 0xffffff, 0x336699);
+	/* Fönstret fyller appytan ensamt: dess bild visas direkt, appytans egen ritas inte. */
+	CHECK(S.comp.surf[PK_SURF_APP].src != NULL);
+	CHECK_EQ(*pk_fb_at(S.comp.surf[PK_SURF_APP].src, 5, 5) & 0xffffff, 0x336699);
+	CHECK_EQ(*pk_fb_at(pk_surface_fb(&S.comp, PK_SURF_APP), 5, 5) & 0xffffff, 0);
 	CHECK_EQ(S.flips, flips + 1);
 	CHECK_EQ(screen_px(10, app_rect.y + 10), 0x336699);
 	CHECK_EQ(screen_px(799, app_rect.y + app_rect.h - 1), 0x336699);
@@ -1516,6 +1519,74 @@ static long damage_area(void)
 	for (int i = 0; i < S.comp.cur.n; i++)
 		n += (long)S.comp.cur.r[i].w * S.comp.cur.r[i].h;
 	return n;
+}
+
+/* Fyller fönstret appytan ensamt visas dess bild direkt (ingen kopia till appytans egen bild); med en
+ * underyta, en annan storlek, dolt eller borta ritas appytan ur trädet igen, hel. */
+static void test_direct(void)
+{
+	struct tc_state st;
+	struct tc *c = open_window(&st, 0, 0xff112233);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
+	const int y = app_rect.y, w = app_rect.w, h = app_rect.h;
+	CHECK(app->src != NULL);
+	CHECK_EQ(screen_px(100, y + 100), 0x112233);
+	/* Bara skadan kopieras: resten står kvar från förra bilden. */
+	tc_draw(c, w, h, 0xff445566, 20, 20, 10, 10);
+	pump(c, NULL);
+	CHECK(app->src != NULL);
+	CHECK_EQ(screen_px(25, y + 25), 0x445566);
+	CHECK_EQ(screen_px(100, y + 100), 0x112233);
+
+	/* En underyta: appytans egen bild ritas hel ur trädet, också det som ändrades i direktläget. */
+	tc_sub_create(c);
+	tc_sub_position(c, 0, 0);
+	tc_commit(c);
+	tc_sub_draw(c, 10, 10, 0xffff0000);
+	pump(c, NULL);
+	CHECK(app->src == NULL);
+	CHECK_EQ(*pk_fb_at(&app->fb, 5, 5) & 0xffffff, 0xff0000);
+	CHECK_EQ(*pk_fb_at(&app->fb, 25, 25) & 0xffffff, 0x445566);
+	CHECK_EQ(*pk_fb_at(&app->fb, 100, 100) & 0xffffff, 0x112233);
+	CHECK_EQ(screen_px(5, y + 5), 0xff0000);
+	CHECK_EQ(screen_px(25, y + 25), 0x445566);
+	CHECK_EQ(*pk_fb_at(&app->fb, w - 1, h - 1) & 0xffffff, 0x112233);
+	CHECK_EQ(screen_px(w - 1, kbd_rect.y - 1), 0x112233); /* tangentbordet täcker appens nederkant */
+	tc_sub_destroy(c);
+	pump(c, NULL);
+	CHECK(app->src != NULL);
+	CHECK_EQ(screen_px(5, y + 5), 0x112233);
+
+	/* En mindre bild: inte direkt, svart där den inte når. Full storlek igen: direkt. */
+	tc_draw(c, w - 100, h, 0xff778899, 0, 0, w - 100, h);
+	pump(c, NULL);
+	CHECK(app->src == NULL);
+	CHECK_EQ(screen_px(10, y + 10), 0x778899);
+	CHECK_EQ(screen_px(w - 50, y + 10), 0);
+	tc_draw(c, w, h, 0xff0000ff, 0, 0, w, h);
+	pump(c, NULL);
+	CHECK(app->src != NULL);
+	CHECK_EQ(screen_px(w - 50, y + 10), 0x0000ff);
+
+	/* Dold: ingen direkt bild; visad igen: direkt, med samma bild. */
+	pk_wl_show(S.wl, NULL);
+	pump(c, NULL);
+	CHECK(app->src == NULL);
+	pk_wl_show(S.wl, last_client);
+	pump(c, NULL);
+	CHECK(app->src != NULL);
+	CHECK_EQ(screen_px(10, y + 10), 0x0000ff);
+
+	/* Fönstret förstörs medan det visas direkt: appytan släpper bilden. */
+	tc_destroy_window(c);
+	pump(c, NULL);
+	CHECK(app->src == NULL);
+	CHECK_EQ(*pk_fb_at(&app->fb, 10, 10) & 0xffffff, 0);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
 }
 
 /* Granskning av underytorna (261216-1101-3dk), ett test per punkt. */
@@ -4729,6 +4800,7 @@ int main(void)
 	test_landscape();
 	test_subsurface();
 	test_subsurface_review();
+	test_direct();
 	test_multi();
 	test_activation();
 	test_dmabuf();

@@ -141,6 +141,8 @@ struct pk_wl {
 	} tokens[8];
 	int next_token;
 	struct pk_dmabuf_ctx *dmabuf; /* NULL = ingen zwp_linux_dmabuf_v1 */
+	/* Toplevel vars bild appytan visar direkt (pk_surface_set_src), NULL = appytans egen bild. */
+	struct surf *direct;
 };
 
 #define FRAME_MS 16
@@ -276,11 +278,16 @@ static uint32_t *px_alloc(int w, int h)
 	return p == MAP_FAILED ? NULL : p;
 }
 
+static void recompose_all(struct pk_wl *wl);
+
 static void free_px(struct surf *s)
 {
 	if (s->px.px)
 		munmap(s->px.px, px_bytes(s->px.w, s->px.h));
 	s->px = (struct pk_fb){ 0 };
+	/* Appytan visade bilden direkt: rita den ur trädet i stället. */
+	if (s->wl->direct == s)
+		recompose_all(s->wl);
 }
 
 static struct surf *root_of(struct surf *s)
@@ -347,14 +354,33 @@ static void draw_tree(struct pk_fb *dst, struct surf *s, int ox, int oy, struct 
 		draw_tree(dst, c, ox + c->x, oy + c->y, clip);
 }
 
-/* Rita om r (appytans koordinater) ur den aktiva toplevelns träd; där inget finns blir det svart. */
+/* Är appytan bara t:s bild (ingen underyta, samma storlek)? Då visas den direkt, utan kopia. */
+static bool can_direct(const struct surf *t, const struct pk_fb *fb)
+{
+	return t && t->has_content && t->px.px && t->px.w == fb->w && t->px.h == fb->h && wl_list_empty(&t->below) &&
+	       wl_list_empty(&t->above);
+}
+
+/*
+ * Rita om r (appytans koordinater) ur den aktiva toplevelns träd; där inget finns blir det svart.
+ * Är trädet bara toplevelns bild visas den direkt i appytan och bara skadan anmäls; appytans egen
+ * bild ritas då inte, och hela ritas om när den behövs igen.
+ */
 static void recompose(struct pk_wl *wl, struct pk_rect r)
 {
 	struct pk_fb *fb = pk_surface_fb(wl->comp, PK_SURF_APP);
+	struct surf *t = shown_top(wl), *d = can_direct(t, fb) ? t : NULL;
+	if (wl->direct && !d)
+		r = (struct pk_rect){ 0, 0, fb->w, fb->h };
+	wl->direct = d;
+	pk_surface_set_src(wl->comp, PK_SURF_APP, d ? &d->px : NULL);
 	r = pk_rect_intersect(r, (struct pk_rect){ 0, 0, fb->w, fb->h });
 	if (pk_rect_empty(r))
 		return;
-	struct surf *t = shown_top(wl);
+	if (d) {
+		pk_surface_damage(wl->comp, PK_SURF_APP, r);
+		return;
+	}
 	/* Täcker roten hela r behövs ingen svart botten. */
 	if (!t || !t->has_content || !pk_rect_contains((struct pk_rect){ 0, 0, t->px.w, t->px.h }, r))
 		pk_fb_fill(fb, r, 0);

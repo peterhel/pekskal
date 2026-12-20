@@ -161,7 +161,8 @@ int main(int argc, char **argv)
 	pk_comp_to_phys(&comp, 0, 0, &x, &y);
 	uint32_t got = *pk_fb_at(pk_display_front(disp), x, y) & 0xffffff;
 	double c_ms = sum_c / 1000.0 / n, p_ms = sum_p / 1000.0 / n;
-	printf("bench_scanout: %d bilder %dx%d, %d rader skadade, vridning %d\n", n, W, H, rows, q);
+	printf("bench_scanout: %d bilder %dx%d, %d rader skadade, vridning %d%s\n", n, W, H, rows, q,
+	       comp.surf[PK_SURF_APP].src ? ", appens bild visas direkt" : "");
 	printf("  commit   snitt %.3f ms, längst %.3f ms\n", c_ms, max_c / 1000.0);
 	printf("  målning  snitt %.3f ms, längst %.3f ms (%d målade)\n", p_ms, max_p / 1000.0, painted);
 	printf("  skalet   %.3f ms per bild: högst %.0f bilder/s, %.0f %% av en kärna vid 60 bilder/s\n", c_ms + p_ms,
