@@ -1,6 +1,6 @@
 /*
  * Strömknappen i skalet: skärmen av och på, och menyn Starta om skalet / Starta om / Stäng av /
- * Starta om ljudet / Labbläge: på|av / Rotation: auto|låst / Avbryt.
+ * Starta om ljudet / Labbläge: på|av / Rotation: auto|låst / Notisljud: på|av / Avbryt.
  * - kort tryck: skärmen av (DPMS, när ingen flip är på väg), eller på igen med full omritning;
  *   är menyn öppen stängs den i stället;
  * - långt tryck (medan knappen hålls): menyn i PK_SURF_MENU mitt på skärmen; var skärmen av
@@ -23,6 +23,8 @@
  *   nuvarande, och menyn står kvar med det nya. Utan sleep gör knappen ingenting.
  * - Rotation: auto (skärmen följer accelerometern) eller låst i läget den har nu (orient.h,
  *   sparat); knappen visar det nuvarande, och menyn står kvar. Utan orient gör den ingenting.
+ * - Notisljud: på eller av (chime.h, sparat); knappen visar det nuvarande, och menyn står kvar.
+ *   Utan chime gör den ingenting.
  * - Ryms inte menyn (skärmen ligger, pk_power_set_metrics) blir knapparna lägre.
  * - med sleep (sleep.h) fryses apparna, CPU:n går ned och pekskärmen stängs av medan skärmen är av,
  *   och spelar inget på 2 min blir det suspend. När plattan vaknat tänds skärmen, och det korta
@@ -59,6 +61,7 @@ enum pk_power_choice {
 	PK_POWER_AUDIO,
 	PK_POWER_LAB,
 	PK_POWER_ROT,
+	PK_POWER_CHIME,
 	PK_POWER_CANCEL,
 	PK_POWER_BUTTONS
 };
@@ -83,6 +86,7 @@ struct pk_power {
 	struct pk_audio *audio; /* Starta om ljudet; NULL = går inte (menyn stängs) */
 	struct pk_sleep *sleep; /* skärmen av = allt sover utom ljudet; NULL = bara skärmen släcks */
 	struct pk_orient *orient; /* rotationslåset och accelerometern; NULL = ingen rotation */
+	struct pk_chime *chime;   /* notisljudet; NULL = inget */
 	uint64_t woke;          /* plattan vaknade då (suspend), 0 = inte nyss */
 	struct pk_font *font;
 	struct pk_metrics m;
@@ -139,6 +143,9 @@ bool pk_power_prepare(struct pk_power *p, uint64_t now_us);
  * (pk_app_set_device_rot), och visas menyn ritas växeln om. -1 utan orient, eller om låset inte
  * gick att spara (det gäller ändå). */
 int pk_power_set_rotation(struct pk_power *p, int lock, uint64_t now_us);
+/* Notisljudet på eller av, sparat (chime.h); visas menyn ritas växeln om. -1 utan chime, eller om
+ * det inte gick att spara (det gäller ändå). */
+int pk_power_set_chime(struct pk_power *p, bool on);
 /* Skärmen vriden: menyn mitt på skärmen med de nya måtten; är den öppen ritas den igen. -1 utan
  * minne. */
 int pk_power_set_metrics(struct pk_power *p, const struct pk_metrics *m);

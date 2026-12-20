@@ -234,8 +234,9 @@ inte att ta den skriver skalet en rad på stderr och låter knappen vara. Kort t
 skärmen av (DPMS) eller på igen. Medan den är av målas och flippas inget, appernas
 frame-callbacks stryps som för dolda appar och tryck på pekskärmen kastas; volymknapparna
 fungerar. Långt tryck (700 ms, medan knappen hålls): en meny mitt på skärmen med Starta om skalet,
-Starta om, Stäng av, Starta om ljudet, Labbläge: på/av, Rotation: auto/låst och Avbryt (tänder
-först om skärmen var av). Labbläge och Rotation växlar läget (se ovan och nedan) och menyn står
+Starta om, Stäng av, Starta om ljudet, Labbläge: på/av, Rotation: auto/låst, Notisljud: på/av och
+Avbryt (tänder först om skärmen var av). Labbläge, Rotation och Notisljud växlar läget (se ovan och
+nedan) och menyn står
 kvar med det nya; liggande blir knapparna lägre så att menyn ryms. Ett kort tryck
 eller Avbryt stänger den. De tre första valen skickar close till apparna och väntar tills de gått
 (högst 2 s). Starta om och
@@ -472,6 +473,18 @@ olästa (9+ över nio) som står kvar tills appen visas.
 - Skärmen av: den tänds inte. Notisen väntar och visas när skärmen tänds (`ok väntar NAMN`), som
   batteriets; det som syntes när skärmen släcktes tas bort.
 - Annars `ok visas NAMN`; `fel ingen app APP` om ingen app heter så.
+
+Notisljud: när en notis visas eller väntar (alltså också med skärmen av, som då inte tänds) spelar
+skalet en kort, diskret signal, två toner (880 och 1320 Hz) på 0,3 s, syntetiserad i skalet. Den
+spelas till ALSA `default` (dmix) av `aplay` i ett barn som kör som appanvändaren (samma dmix som
+apparna; aldrig som root), med samplen från en memfd på stdin, så skalets loop väntar aldrig. Den
+går genom Master som allt annat ljud, med en egen lägre nivå (−12 dB). Hänger `aplay` dödas den av
+ett alarm efter 3 s. Ingen signal med `|tyst` eller när appen syns, högst en gång per 2 s, inte
+medan förra spelar och inte under ett samtal: står någon av kortets pcm för inspelning öppen
+(`/proc/asound/cardN/pcm*c/sub*/status` inte `closed`, baresip har mikrofonen) spelas inget.
+Strömmenyns Notisljud: på/av stänger av och på; det sparas i `/var/lib/pekskal/notisljud` (`on`
+eller `off`, saknas filen är det på). Varje försök loggas med utfallet (spelas, av, nyss spelad,
+spelar redan, samtal pågår). Kräver `aplay` (alsa-utils) på plattan.
 
 Bara app och rubrik loggas, aldrig texten. `pknotis` (`apps/pknotis`) är notisservern på
 sessionsbussen (org.freedesktop.Notifications): apparnas notiser (libnotify, NeoChat, Firefox …)

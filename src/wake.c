@@ -4,6 +4,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "chime.h"
 #include "power.h"
 #include "ui_toast.h"
 #include "wl_app.h"
@@ -135,5 +136,7 @@ enum pk_notify_result pk_wake_notify(struct pk_wake *w, const char *name, const 
 	}
 	static const char *const what[] = { "", "visas", "väntar på skärmen", "tyst", "appen syns redan", "slut på minne" };
 	fprintf(stderr, "pekskal: notis till %s: %s (%s)\n", e->name, title, what[r]);
+	if (w->chime && (r == PK_NOTIFY_SHOWN || r == PK_NOTIFY_HELD))
+		pk_chime_play(w->chime, now_us);
 	return r;
 }

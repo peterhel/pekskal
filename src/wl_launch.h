@@ -24,6 +24,9 @@ struct pk_launch_user {
  * som skalets användare. -1 om skalet är root och användaren inte finns eller är root.
  */
 int pk_launch_user(struct pk_launch_user *u, const char *name);
+/* I ett barn: släpp till u (grupper, gid, uid, HOME/USER/LOGNAME) om u->drop. NULL = gick (eller
+ * inget att släppa), annars steget som gick fel (errno satt); då ska barnet avbryta. */
+const char *pk_launch_drop(const struct pk_launch_user *u);
 /* Starta cmd med fd (ena änden av en socketpair) som WAYLAND_SOCKET, i cgroup-katalogen cgroup
  * (NULL = skalets). token: XDG_ACTIVATION_TOKEN och DESKTOP_STARTUP_ID i appens miljö
  * (pk_wl_launch_token), så att den får visa sitt första fönster; NULL = inga. pid, eller -1 vid fel. */

@@ -23,6 +23,7 @@
 
 #include "applist.h"
 #include "audio.h"
+#include "chime.h"
 #include "battery.h"
 #include "cgroup.h"
 #include "appwatch.h"
@@ -87,6 +88,7 @@ struct shell {
 	struct pk_ctl ctl;   /* kontrollsocketen (pkctl) */
 	struct pk_wake wake; /* 'wake' från pkpush, 'open' från pkopen, 'notify' från pknotis */
 	struct pk_toast toast; /* notiserna överst (pknotis) */
+	struct pk_chime chime; /* notisljudet */
 	int exit_status;     /* Starta om skalet: PK_POWER_RESTART_STATUS, annars 0 */
 	struct pk_appwatch aw; /* applistornas filer; fd -1 = läses bara vid start */
 	const char *apps, *app_cmd, *app_user; /* --apps, --app, --app-user: som vid start */
@@ -489,6 +491,7 @@ static void set_audio_card(struct shell *s)
 	struct pk_audio *a = &s->audio;
 	snprintf(dir, sizeof(dir), "/proc/asound/card%d", s->vol.mx.card);
 	pk_audio_set_card(a, dir, pk_now_us());
+	pk_chime_set_card(&s->chime, dir); /* samtal: kortets inspelning är öppen */
 	a->dsp_dev[0] = a->dsp_drv[0] = 0;
 	const char *how = "--audio-module";
 	snprintf(dir, sizeof(dir), "/sys/class/sound/card%d", s->vol.mx.card);
@@ -526,6 +529,7 @@ static bool audio_mixer_open(void *data)
 	open_volume(s, s->verbose);
 	if (!pk_volume_active(&s->vol)) {
 		pk_audio_set_card(&s->audio, NULL, pk_now_us()); /* inget gammalt kortnummer */
+		pk_chime_set_card(&s->chime, NULL);
 		return false;
 	}
 	pk_loop_add(&s->loop, s->vol.mx.fd, on_mixer, s);
@@ -617,7 +621,7 @@ static void on_reap(void *data, pid_t pid, int status)
 	struct shell *s = data;
 	if (pk_wifi_child(&s->wifi, pid, status, pk_now_us()))
 		pk_wifi_refresh(&s->wifi); /* radion eller modulen kan ha gått och kommit */
-	else
+	else if (!pk_chime_child(&s->chime, pid, status))
 		pk_audio_child(&s->audio, pid, status, pk_now_us());
 }
 
@@ -1185,6 +1189,9 @@ int main(int argc, char **argv)
 	open_volume(&s, verbose);
 	pk_audio_init(&s.audio, &audio_ops, &s, stderr);
 	s.audio.verbose = verbose;
+	/* Notisljudet spelas som appanvändaren (samma dmix som apparna), aldrig som root. */
+	pk_chime_init(&s.chime, PK_CHIME_PATH, stderr);
+	s.chime.spawn_data = &s.app.user;
 	s.audio_module = audio_module;
 	if (audio_module)
 		snprintf(s.audio.module, sizeof(s.audio.module), "%s", audio_module);
@@ -1204,6 +1211,7 @@ int main(int argc, char **argv)
 	pk_app_set_device_rot(&s.app, pk_orient_get(&s.orient));
 	s.power.quit_data = &s;
 	s.power.audio = &s.audio;
+	s.power.chime = &s.chime;
 	s.app.reap_cb = on_reap;
 	s.app.reap_data = &s;
 	/* Strömknappen tas ifrån logind; inte pekskärmen eller volymknapparna om de också har KEY_POWER. */
@@ -1254,8 +1262,8 @@ int main(int argc, char **argv)
 	if (pk_audio_watch(&s.audio, PK_AUDIO_SND_DIR) >= 0)
 		pk_loop_add(&s.loop, s.audio.ifd, on_audio_inotify, &s);
 	watch_apps(&s);
-	s.wake = (struct pk_wake){ .app = &s.app, .power = &s.power, .toast = &s.toast, .thaw = wake_thaw,
-				   .thaw_data = &s.app };
+	s.wake = (struct pk_wake){ .app = &s.app, .power = &s.power, .toast = &s.toast, .chime = &s.chime,
+				   .thaw = wake_thaw, .thaw_data = &s.app };
 	pk_wl_set_activate_cb(s.wl, on_activate, &s);
 	/* Utan kontrollsocket går skalet som vanligt. */
 	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {

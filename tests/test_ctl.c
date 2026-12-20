@@ -20,6 +20,7 @@
 #include <linux/input-event-codes.h>
 
 #include "audio.h"
+#include "chime.h"
 #include "ctl.h"
 #include "display.h"
 #include "loop.h"
@@ -997,9 +998,19 @@ static void on_toast_tap(void *data, int app)
 	S.ui.home.on_app(S.ui.home.app_data, app);
 }
 
+static int chimes;
+static pid_t fake_chime(void *data, int fd)
+{
+	(void)data;
+	(void)fd;
+	chimes++;
+	return 0; /* inget barn att vänta på */
+}
+
 /*
  * notify APP|RUBRIK|TEXT (pknotis): en notis överst och en oläst på rutan; inte för appen som syns,
- * bara räknaren med '|tyst', och med skärmen av väntar notisen. Texten loggas inte.
+ * bara räknaren med '|tyst', och med skärmen av väntar notisen. Texten loggas inte. Notisljudet
+ * när notisen visas eller väntar (också med skärmen av), inte med '|tyst' eller när appen syns.
  */
 static void test_notify(void)
 {
@@ -1042,7 +1053,11 @@ static void test_notify(void)
 	struct pk_toast t;
 	pk_toast_init(&t, &S.comp, S.ui.font, &S.ui.home.m);
 	pk_toast_set_on_tap(&t, on_toast_tap, NULL);
-	struct pk_wake w = { .app = &S.app, .power = &S.power, .thaw = fake_thaw, .toast = &t };
+	struct pk_chime ch;
+	pk_chime_init(&ch, NULL, logf);
+	ch.spawn = fake_chime;
+	chimes = 0;
+	struct pk_wake w = { .app = &S.app, .power = &S.power, .thaw = fake_thaw, .toast = &t, .chime = &ch };
 	S.ctl.wake = &w;
 	FILE *ctl_log = S.ctl.log;
 	S.ctl.log = logf;
@@ -1052,12 +1067,16 @@ static void test_notify(void)
 	CHECK_STR(cmd(fd, "notify chatt|Anna|Hej | du", NULL), "ok visas Chatt");
 	CHECK(t.n == 1 && !strcmp(t.item[0].title, "Anna") && !strcmp(t.item[0].text, "Hej | du") && t.item[0].app == 0);
 	CHECK(pk_toast_visible(&t) && S.ui.home.tile[0].unread == 1);
+	CHECK_EQ(chimes, 1);
 	CHECK_STR(cmd(fd, "notify org.ex.chatt||Ny bild", NULL), "ok visas Chatt");
 	CHECK(t.n == 2 && !strcmp(t.item[0].title, "Chatt") && S.ui.home.tile[0].unread == 2);
+	CHECK_EQ(chimes, 1); /* högst en gång per 2 s */
+	ch.last = 0;
 	CHECK(!S.app.e[0].pid && !S.app.e[0].launching);
 	/* |tyst: bara räknaren. */
 	CHECK_STR(cmd(fd, "notify Post|Faktura|hemlig text", NULL), "ok tyst Post");
 	CHECK(t.n == 2 && S.ui.home.tile[1].unread == 1);
+	CHECK_EQ(chimes, 1);
 	/* Kontrollsocketens logg har varken rubrik eller text, och ingen rad om notify. */
 	fflush(logf);
 	CHECK(!strstr(logtext, "hemlig") && !strstr(logtext, "Hej") && !strstr(logtext, "notify"));
@@ -1077,6 +1096,7 @@ static void test_notify(void)
 	/* Appen syns: ingenting. */
 	CHECK_STR(cmd(fd, "notify Chatt|X|y", NULL), "ok syns redan Chatt");
 	CHECK(t.n == 1 && S.ui.home.tile[0].unread == 0);
+	CHECK_EQ(chimes, 1);
 
 	/* Skärmen av: det som syntes tas bort, nya väntar och skärmen tänds inte. Den visade appen
 	 * får ingen oläst, men notisen väntar ändå. */
@@ -1087,6 +1107,7 @@ static void test_notify(void)
 	CHECK(t.n == 0);
 	CHECK_STR(cmd(fd, "notify Chatt|Sov|z", NULL), "ok väntar Chatt");
 	CHECK(!pk_power_screen_on(&S.power) && t.n == 1 && !pk_toast_visible(&t));
+	CHECK_EQ(chimes, 2); /* ljudet spelas, skärmen tänds inte */
 	CHECK_EQ(S.ui.home.tile[0].unread, 0);
 	pk_app_show(&S.app, -1);
 	CHECK_STR(cmd(fd, "notify Chatt|Sov|2", NULL), "ok väntar Chatt");
