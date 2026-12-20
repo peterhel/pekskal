@@ -174,7 +174,7 @@ bool pt_phone_msg(struct pt_phone *p, const struct pt_msg *m, long now)
 	}
 	if (!strcmp(m->token, PT_TOK_DIAL) && !m->ok && p->call == PT_C_OUTGOING && !p->id[0]) {
 		end_call(p);
-		snprintf(p->note, sizeof(p->note), "Kunde inte ringa%s%s", m->data[0] ? ": " : "", m->data);
+		snprintf(p->note, sizeof(p->note), "Kunde inte ringa%s%.200s", m->data[0] ? ": " : "", m->data);
 		return true;
 	}
 	if (!strcmp(m->token, PT_TOK_MUTE) && m->ok && p->call != PT_C_IDLE) {

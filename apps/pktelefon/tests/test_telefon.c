@@ -120,6 +120,26 @@ static void test_ctrl(void)
 	CHECK(!strcmp(num, "112"));
 	pt_ctrl_number("0123456789", num, 5);
 	CHECK(!strcmp(num, "0123"));
+
+	/* listcalls i baresip 1.1.0:s format, som det kommer genom JSON (radbrytningar → mellanslag). */
+	m = parse("{\"response\":true,\"ok\":true,\"data\":\"\\n--- Active calls (1) ---\\n> [line 1, id "
+		  "2371b1e0-5f2a]  0:00:00   INCOMING             sip:1000@192.0.2.7\\n\\n\",\"token\":\"listcalls\"}");
+	CHECK(m.kind == PT_MSG_RESPONSE && !strcmp(m.token, PT_TOK_LISTCALLS));
+	struct pt_call_info ci[PT_CALLS_MAX];
+	CHECK(pt_ctrl_calls(m.data, ci, PT_CALLS_MAX) == 1);
+	CHECK(!strcmp(ci[0].id, "2371b1e0-5f2a") && !strcmp(ci[0].state, "INCOMING") &&
+	      !strcmp(ci[0].peer, "sip:1000@192.0.2.7") && ci[0].secs == 0 && ci[0].current);
+	/* Två: ett pågående (on hold) och det aktuella som ringer; ett tredje får inte plats. */
+	const char *two = "\n--- Active calls (3) ---\n  [line 1, id a1]  1:02:03   ESTABLISHED  (on hold)  "
+			  "sip:0701@x\n> [line 2, id b2]  0:00:05   INCOMING             <sip:0709@y>\n"
+			  "  [line 3, id c3]  0:00:01   OUTGOING             sip:3@z\n\n";
+	CHECK(pt_ctrl_calls(two, ci, 2) == 3);
+	CHECK(!strcmp(ci[0].id, "a1") && !strcmp(ci[0].state, "ESTABLISHED") && ci[0].secs == 3723 &&
+	      !strcmp(ci[0].peer, "sip:0701@x") && !ci[0].current);
+	CHECK(!strcmp(ci[1].id, "b2") && !strcmp(ci[1].state, "INCOMING") && ci[1].secs == 5 &&
+	      !strcmp(ci[1].peer, "<sip:0709@y>") && ci[1].current);
+	CHECK(pt_ctrl_calls("\n--- Active calls (0) ---\n\n", ci, PT_CALLS_MAX) == 0);
+	CHECK(pt_ctrl_calls("", ci, PT_CALLS_MAX) == 0);
 }
 
 static struct pt_msg ev(const char *type, const char *id, const char *peer)
