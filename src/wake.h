@@ -25,7 +25,8 @@
  * oläst till (pk_home_set_tile_unread) och en notis överst (ui_toast.h) med rutans ikon, utom:
  * - appen visas (eller dess laddare) och skärmen är på: ingenting, den syns ju redan;
  * - appen har '|tyst': bara rutans räknare.
- * Skärmen tänds inte: med den av väntar notisen tills den tänds (som batteriets). Den app som
+ * Skärmen tänds inte: med den av väntar notisen tills den tänds (som batteriets). Notisljudet
+ * (chime.h) spelas när notisen visas eller väntar, alltså också med skärmen av. Den app som
  * visas när skärmen släcks får ingen oläst, men notisen väntar. Tryck på notisen gör som ett
  * tryck på rutan (visar eller startar appen); när appen visas nollas räknaren.
  */
@@ -36,6 +37,7 @@
 #include <stdint.h>
 
 struct pk_app;
+struct pk_chime;
 struct pk_power;
 struct pk_toast;
 
@@ -43,6 +45,7 @@ struct pk_wake {
 	struct pk_app *app;
 	struct pk_power *power; /* NULL = ingen skärm att tända */
 	struct pk_toast *toast; /* NULL = inga notiser överst, bara räknaren */
+	struct pk_chime *chime; /* notisljudet (chime.h) när en notis visas eller väntar; NULL = inget */
 	void (*thaw)(void *data, int app); /* appens index; NULL = inget att tina */
 	void *thaw_data;
 };
