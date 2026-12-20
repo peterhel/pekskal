@@ -21,6 +21,9 @@ struct pk_repaint {
 	uint64_t target;      /* vblank den senaste målningen siktade på */
 	FILE *out;            /* statistikrad, NULL = tyst */
 	int frames, missed;
+	uint64_t first_flip;          /* den första räknade bildrutans flip */
+	uint64_t paint_sum, paint_max; /* målningstid, mikrosekunder */
+	int paints;
 };
 
 void pk_repaint_init(struct pk_repaint *r, int window_ms, FILE *out);
@@ -32,7 +35,10 @@ void pk_repaint_init(struct pk_repaint *r, int window_ms, FILE *out);
 int64_t pk_repaint_delay(struct pk_repaint *r, uint64_t now_us);
 /* Målningen sker nu: kom ihåg vilken vblank den siktar på. */
 void pk_repaint_painted(struct pk_repaint *r, uint64_t now_us);
-/* En flip landade vid t_us: uppdatera vblank och period, räkna missar och skriv statistik. */
+/* Målningen tog us mikrosekunder (för statistiken). */
+void pk_repaint_paint_time(struct pk_repaint *r, uint64_t us);
+/* En flip landade vid t_us: uppdatera vblank och period, räkna missar och skriv statistik
+ * (missar, bilder/s över de PK_REPAINT_STATS bildrutorna, pauser inräknade, och målningstiden). */
 void pk_repaint_flip(struct pk_repaint *r, uint64_t t_us);
 
 #endif

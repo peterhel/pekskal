@@ -188,8 +188,13 @@ static void test_blit_rot(void)
 		}
 	}
 	CHECK_EQ(bad, 0);
-	/* Alla fyra kvartsvarv mot referensen: källans (sx, sy) i dst-rektangeln (bredd rw, höjd rh). */
-	for (int q = 0; q < 4; q++) {
+	/* Alla fyra kvartsvarv mot referensen: källans (sx, sy) i dst-rektangeln (bredd rw, höjd rh).
+	 * Storlekar med och utan rest för SSE-blocken (4 x 4) och rutorna (32 x 32). */
+	static const struct pk_rect srs[] = { { 3, 5, 70, 41 }, { 0, 0, 72, 50 }, { 1, 2, 4, 4 }, { 2, 3, 5, 7 },
+					      { 7, 9, 1, 1 }, { 0, 1, 64, 33 }, { 4, 0, 3, 9 } };
+	for (int k = 0; k < (int)(sizeof(srs) / sizeof(srs[0])) * 4; k++) {
+		int q = k & 3;
+		sr = srs[k / 4];
 		static uint32_t tp[SW * SW];
 		struct pk_fb t = { tp, SW, SW, SW };
 		int rw = q & 1 ? sr.h : sr.w, rh = q & 1 ? sr.w : sr.h;
@@ -1031,11 +1036,14 @@ static void test_repaint(void)
 	pk_repaint_flip(&r, t);
 	for (int i = 0; i < 100; i++) {
 		pk_repaint_painted(&r, t + 1000);
+		pk_repaint_paint_time(&r, i == 10 ? 5000 : 2000);
 		t += i == 50 ? 2 * p : p; /* en flip landar en bildruta för sent */
 		pk_repaint_flip(&r, t);
 	}
 	fflush(f);
 	CHECK(buf && strstr(buf, "repaint: 1 av 100 bildrutor missade"));
+	/* 99 bildrutor på 100 perioder (en kom sent), målningen 2 ms utom en på 5 ms. */
+	CHECK(buf && strstr(buf, "59.4 bilder/s, målning snitt 2.03 ms, längst 5.00 ms"));
 	fclose(f);
 	free(buf);
 

@@ -29,6 +29,14 @@ void pk_repaint_painted(struct pk_repaint *r, uint64_t now_us)
 	r->target = r->last_vblank ? next_vblank(r, now_us) : 0;
 }
 
+void pk_repaint_paint_time(struct pk_repaint *r, uint64_t us)
+{
+	r->paint_sum += us;
+	if (us > r->paint_max)
+		r->paint_max = us;
+	r->paints++;
+}
+
 void pk_repaint_flip(struct pk_repaint *r, uint64_t t_us)
 {
 	if (r->last_vblank && t_us > r->last_vblank) {
@@ -38,14 +46,19 @@ void pk_repaint_flip(struct pk_repaint *r, uint64_t t_us)
 			r->period_us += (dt - r->period_us) / 8;
 	}
 	if (r->target) {
-		r->frames++;
+		if (!r->frames++)
+			r->first_flip = t_us;
 		if (t_us > r->target + r->period_us / 2)
 			r->missed++;
 		if (r->frames == PK_REPAINT_STATS) {
+			double fps = t_us > r->first_flip ? (r->frames - 1) * 1e6 / (double)(t_us - r->first_flip) : 0;
 			if (r->out)
-				fprintf(r->out, "repaint: %d av %d bildrutor missade sin vblank (period %.2f ms, fönster %lld ms)\n",
-					r->missed, r->frames, r->period_us / 1000.0, (long long)(r->window_us / 1000));
-			r->frames = r->missed = 0;
+				fprintf(r->out, "repaint: %d av %d bildrutor missade sin vblank (period %.2f ms, fönster %lld ms), "
+						"%.1f bilder/s, målning snitt %.2f ms, längst %.2f ms\n",
+					r->missed, r->frames, r->period_us / 1000.0, (long long)(r->window_us / 1000), fps,
+					r->paints ? r->paint_sum / 1000.0 / r->paints : 0.0, r->paint_max / 1000.0);
+			r->frames = r->missed = r->paints = 0;
+			r->paint_sum = r->paint_max = 0;
 		}
 	}
 	r->last_vblank = t_us;

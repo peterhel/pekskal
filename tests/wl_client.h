@@ -11,6 +11,7 @@
 
 #define TC_MAX_EV 32
 #define TC_WINDOWS 4
+#define TC_RING 3
 
 /* tc_connect_fd_flags */
 #define TC_NO_TOUCH 1 /* be inte om wl_touch */
@@ -156,6 +157,18 @@ void tc_sub_get_xdg_surface(struct tc *c);
 void tc_dmabuf_feedback(struct tc *c, bool surface);
 /* Ny dmabuf-buffert enligt d, attach + damage + frame + commit (när den finns). */
 void tc_dmabuf_draw(struct tc *c, const struct tc_dmabuf *d);
+/* Förstör den senast ritade bufferten, släppt eller inte (inget om den redan släppts). */
+void tc_destroy_buffer(struct tc *c);
+/* En ring om TC_RING dmabuf-buffertar w x h (XRGB8888, create_immed) som återanvänds, som en
+ * EGL-klients swapchain. -1 vid fel. */
+int tc_ring_create(struct tc *c, int w, int h);
+/* Pixlarna i nästa lediga buffert (stride w), NULL om alla väntar på release. */
+uint32_t *tc_ring_next(struct tc *c);
+/* Den buffert tc_ring_next gav: attach, damage_buffer (dx, dy, dw, dh), frame, commit. Den är
+ * upptagen tills release. */
+void tc_ring_commit(struct tc *c, int dx, int dy, int dw, int dh);
+/* Antal buffertar i ringen som servern inte släppt. */
+int tc_ring_busy(struct tc *c);
 /* Protokollfelets kod och gränssnitt (NULL om inget). */
 uint32_t tc_protocol_error(struct tc *c, const char **iface);
 

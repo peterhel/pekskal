@@ -79,6 +79,10 @@ struct surf {
 	struct pk_fb px;  /* ytans bild, XRGB; px.px NULL = ingen (dold klient som committat sedan) */
 	struct wl_resource *held; /* dold klient: senaste bufferten, inte släppt */
 	struct wl_listener held_destroy;
+	/* px är en dmabuf-buffert själv (ingen kopia), som hålls osläppt tills en ny bild kommer.
+	 * Förstör klienten den ändå kopieras bilden först. NULL = px är vår egen. */
+	struct wl_resource *view;
+	struct wl_listener view_destroy;
 };
 
 struct pk_wl {
@@ -141,6 +145,8 @@ struct pk_wl {
 	} tokens[8];
 	int next_token;
 	struct pk_dmabuf_ctx *dmabuf; /* NULL = ingen zwp_linux_dmabuf_v1 */
+	/* Toplevel vars bild appytan visar direkt (pk_surface_set_src), NULL = appytans egen bild. */
+	struct surf *direct;
 };
 
 #define FRAME_MS 16
@@ -276,11 +282,69 @@ static uint32_t *px_alloc(int w, int h)
 	return p == MAP_FAILED ? NULL : p;
 }
 
+static void recompose_all(struct pk_wl *wl);
+
+/* Släpp bilden: vår egen frigörs, en buffert (view) går tillbaka till klienten. */
+static void release_px(struct surf *s)
+{
+	if (s->view) {
+		wl_list_remove(&s->view_destroy.link);
+		if (!dying(s->view))
+			wl_buffer_send_release(s->view);
+		s->view = NULL;
+	} else if (s->px.px) {
+		munmap(s->px.px, px_bytes(s->px.w, s->px.h));
+	}
+	s->px = (struct pk_fb){ 0 };
+}
+
 static void free_px(struct surf *s)
 {
-	if (s->px.px)
-		munmap(s->px.px, px_bytes(s->px.w, s->px.h));
+	release_px(s);
+	/* Appytan visade bilden direkt: rita den ur trädet i stället. */
+	if (s->wl->direct == s)
+		recompose_all(s->wl);
+}
+
+/* Klienten förstör bufferten som är ytans bild: kopiera den till en egen först (den är fortfarande
+ * mappad här). Rivs klienten, eller finns inget minne, försvinner bilden. */
+static void on_view_destroy(struct wl_listener *l, void *data)
+{
+	(void)data;
+	struct surf *s = wl_container_of(l, s, view_destroy);
+	struct pk_dmabuf *b = pk_dmabuf_from(s->view);
+	wl_list_remove(&s->view_destroy.link);
+	bool keep = !dying(s->view);
+	s->view = NULL;
+	uint32_t *px = keep ? px_alloc(s->px.w, s->px.h) : NULL;
+	if (px) {
+		struct pk_fb own = { px, s->px.w, s->px.h, s->px.w };
+		pk_dmabuf_copy(b, &own, &(struct pk_rect){ 0, 0, own.w, own.h }, 1);
+		s->px = own;
+		return;
+	}
 	s->px = (struct pk_fb){ 0 };
+	if (s->wl->direct == s)
+		recompose_all(s->wl);
+}
+
+/* Bufferten b blir ytans bild (view), utan kopia. */
+static void set_view(struct surf *s, struct wl_resource *b, const struct pk_fb *fb)
+{
+	if (s->view != b) {
+		release_px(s);
+		s->view = b;
+		s->view_destroy.notify = on_view_destroy;
+		wl_resource_add_destroy_listener(b, &s->view_destroy);
+	}
+	s->px = *fb;
+}
+
+/* Läs ytans bild: en buffert synkas runt läsningen. */
+static void px_access(struct surf *s, bool start)
+{
+	if (s->view)
+		pk_dmabuf_access(pk_dmabuf_from(s->view), start);
 }
 
 static struct surf *root_of(struct surf *s)
@@ -341,20 +405,47 @@ static void draw_tree(struct pk_fb *dst, struct surf *s, int ox, int oy, struct 
 	wl_list_for_each(c, &s->below, sublink)
 		draw_tree(dst, c, ox + c->x, oy + c->y, clip);
 	struct pk_rect r = pk_rect_intersect((struct pk_rect){ ox, oy, s->px.w, s->px.h }, clip);
-	if (!pk_rect_empty(r))
+	if (!pk_rect_empty(r)) {
+		px_access(s, true);
 		pk_fb_blit(dst, r.x, r.y, &s->px, (struct pk_rect){ r.x - ox, r.y - oy, r.w, r.h });
+		px_access(s, false);
+	}
 	wl_list_for_each(c, &s->above, sublink)
 		draw_tree(dst, c, ox + c->x, oy + c->y, clip);
 }
 
-/* Rita om r (appytans koordinater) ur den aktiva toplevelns träd; där inget finns blir det svart. */
+static void src_access(void *data, bool start)
+{
+	px_access(data, start);
+}
+
+/* Är appytan bara t:s bild (ingen underyta, samma storlek)? Då visas den direkt, utan kopia. */
+static bool can_direct(const struct surf *t, const struct pk_fb *fb)
+{
+	return t && t->has_content && t->px.px && t->px.w == fb->w && t->px.h == fb->h && wl_list_empty(&t->below) &&
+	       wl_list_empty(&t->above);
+}
+
+/*
+ * Rita om r (appytans koordinater) ur den aktiva toplevelns träd; där inget finns blir det svart.
+ * Är trädet bara toplevelns bild visas den direkt i appytan och bara skadan anmäls; appytans egen
+ * bild ritas då inte, och hela ritas om när den behövs igen.
+ */
 static void recompose(struct pk_wl *wl, struct pk_rect r)
 {
 	struct pk_fb *fb = pk_surface_fb(wl->comp, PK_SURF_APP);
+	struct surf *t = shown_top(wl), *d = can_direct(t, fb) ? t : NULL;
+	if (wl->direct && !d)
+		r = (struct pk_rect){ 0, 0, fb->w, fb->h };
+	wl->direct = d;
+	pk_surface_set_src(wl->comp, PK_SURF_APP, d ? &d->px : NULL, src_access, d);
 	r = pk_rect_intersect(r, (struct pk_rect){ 0, 0, fb->w, fb->h });
 	if (pk_rect_empty(r))
 		return;
-	struct surf *t = shown_top(wl);
+	if (d) {
+		pk_surface_damage(wl->comp, PK_SURF_APP, r);
+		return;
+	}
 	/* Täcker roten hela r behövs ingen svart botten. */
 	if (!t || !t->has_content || !pk_rect_contains((struct pk_rect){ 0, 0, t->px.w, t->px.h }, r))
 		pk_fb_fill(fb, r, 0);
@@ -391,8 +482,9 @@ static bool readable(struct surf *s, struct wl_resource *buffer)
 }
 
 /*
- * Kopiera de skadade delarna av klientens buffert till ytans egen bild. d får det ändrade i
- * ytans koordinater (allt om storleken ändrats eller ytan saknade bild). false vid protokollfel.
+ * Kopiera de skadade delarna av klientens buffert till ytans egen bild, eller gör en dmabuf som
+ * kan visas som den är till ytans bild (view, hålls osläppt). d får det ändrade i ytans koordinater
+ * (allt om storleken ändrats eller ytan saknade bild). false vid protokollfel.
  */
 static bool take_buffer(struct surf *s, struct wl_resource *buffer, struct pk_damage *d)
 {
@@ -409,13 +501,20 @@ static bool take_buffer(struct surf *s, struct wl_resource *buffer, struct pk_da
 	}
 	struct pk_rect all = { 0, 0, bw, bh };
 	*d = s->damage;
-	if (!s->px.px || s->px.w != bw || s->px.h != bh) {
+	struct pk_fb view;
+	bool as_view = dma && pk_dmabuf_view(dma, &view);
+	if (as_view) {
+		if (!s->px.px || s->px.w != bw || s->px.h != bh || !s->has_content)
+			d->n = 0;
+		set_view(s, buffer, &view);
+	} else if (s->view || !s->px.px || s->px.w != bw || s->px.h != bh) {
+		/* Ny storlek, eller bilden var en buffert: en egen bild, och allt kopieras. */
 		uint32_t *px = bw > 0 && bh > 0 ? px_alloc(bw, bh) : NULL;
 		if (!px) {
 			wl_client_post_no_memory(wl_resource_get_client(buffer));
 			return false;
 		}
-		free_px(s);
+		release_px(s);
 		s->px = (struct pk_fb){ px, bw, bh, bw };
 		d->n = 0;
 	} else if (!s->has_content) {
@@ -425,6 +524,8 @@ static bool take_buffer(struct surf *s, struct wl_resource *buffer, struct pk_da
 		pk_damage_add(d, all);
 	for (int i = 0; i < d->n; i++)
 		d->r[i] = pk_rect_intersect(d->r[i], all);
+	if (as_view)
+		return true;
 	if (dma) {
 		pk_dmabuf_copy(dma, &s->px, d->r, d->n);
 		return true;
@@ -812,9 +913,13 @@ static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *
 	if (!b) {
 		s->has_content = false;
 		drop_held(s, true);
+		if (s->view)
+			free_px(s); /* ingen bild: bufferten tillbaka */
 	} else if (cl != wl->shown) {
 		/* Dold klient: ingen kopia, bara bufferten sparas tills klienten visas. */
-		if (readable(s, b)) {
+		if (s->view == b) {
+			s->has_content = true; /* samma buffert som visades: den är redan vår */
+		} else if (readable(s, b)) {
 			s->has_content = true;
 			free_px(s);
 			hold(s, b);
@@ -824,8 +929,10 @@ static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *
 	} else {
 		if (take_buffer(s, b, &d))
 			s->has_content = true;
-		/* Pixlarna är kopierade: klienten får bufferten tillbaka direkt. */
-		wl_buffer_send_release(b);
+		/* Pixlarna är kopierade: klienten får bufferten tillbaka direkt. En buffert som är
+		 * ytans bild hålls tills nästa. */
+		if (s->view != b)
+			wl_buffer_send_release(b);
 	}
 
 	if (s->top && !b && s == cl->top && had) {
@@ -2042,7 +2149,7 @@ void pk_wl_show(struct pk_wl *wl, struct wl_client *c)
 			struct pk_damage d;
 			if (b && !take_buffer(s, b, &d))
 				s->has_content = false;
-			drop_held(s, true);
+			drop_held(s, s->view != b);
 		}
 		configure_all(n);
 		focus(wl, true);

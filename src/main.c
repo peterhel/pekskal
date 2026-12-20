@@ -331,7 +331,9 @@ static void prepare(void *data)
 				set_timer(s, 0);
 			s->repaint_due = false;
 			pk_comp_paint(&s->comp, pk_display_back(s->disp));
-			pk_timelog_drawn(&s->log, pk_now_us());
+			uint64_t done = pk_now_us();
+			pk_timelog_drawn(&s->log, done);
+			pk_repaint_paint_time(&s->rp, done - now);
 			pk_repaint_painted(&s->rp, now);
 			if (pk_display_flip(s->disp))
 				s->loop.quit = true;
