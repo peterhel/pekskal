@@ -952,6 +952,19 @@ static void test_home_battery(void)
 	frame(&r);
 	CHECK(color_px(&r, bat, 0x209030) > 10);
 	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri-laddar.ppm"), 0);
+	/* Skyddet håller tillbaka: en grön sköld i stället för blixten, lika stor yta ungefär. */
+	int bolt = color_px(&r, bat, 0x209030);
+	pk_home_set_battery_guard(h, true);
+	CHECK(pk_comp_has_damage(&r.c));
+	frame(&r);
+	int shield = color_px(&r, bat, 0x209030);
+	CHECK(shield > bolt);
+	pk_home_set_battery_guard(h, true); /* samma: inget ritas */
+	CHECK(!pk_comp_has_damage(&r.c));
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri-skold.ppm"), 0);
+	pk_home_set_battery_guard(h, false);
+	frame(&r);
+	CHECK_EQ(color_px(&r, bat, 0x209030), bolt);
 	/* Lågt: rött, inte svart. */
 	CHECK_EQ(color_px(&r, bat, 0xd01010), 0);
 	pk_home_set_battery(h, 7, false, false, true);

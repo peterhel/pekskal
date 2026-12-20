@@ -20,7 +20,8 @@
  * volymfält (högtalare och procent) när det finns en mixer; tryck på det anropar on_volume. Till
  * vänster om det (längst till höger utan mixer) ett batterifält när det finns ett batteri: ikonen
  * fylld efter nivån, en blixt medan laddaren sitter i, och procenten ('~80 %' när den är
- * uppskattad); rött när batteriet är lågt. Trycket på batterifältet går vidare som vanligt.
+ * uppskattad); rött när batteriet är lågt. En grön sköld i stället för blixten när batteriskyddet
+ * håller tillbaka laddningen (battery.h, pk_home_set_battery_guard). Trycket på batterifältet går vidare som vanligt.
  * Till vänster om batteriet en wifisymbol när det finns ett wifi-gränssnitt (wifi.h, pk_home_set_wifi):
  * svart när gatewayen svarar (bågarna efter signalen, grå för det som saknas), gul utan eko, blå
  * med stegets nummer (1 anslut, 2 radio, 3 modul) medan vakten återansluter, röd och överstruken
@@ -141,6 +142,7 @@ struct pk_home {
 	void *vol_data;
 	int bat_pct; /* -1 = inget batterifält */
 	bool bat_est, bat_charging, bat_low;
+	bool bat_guard; /* skölden i stället för blixten */
 	int wifi_look;        /* enum pk_wifi_look (wifi.h), -1 = ingen symbol */
 	int wifi_step;        /* steget som pågår (enum pk_wifi_step) */
 	int wifi_dbm;         /* signalen, 0 = okänd */
@@ -193,6 +195,8 @@ void pk_home_set_volume(struct pk_home *h, int pct, bool muted);
 void pk_home_set_on_volume(struct pk_home *h, void (*cb)(void *data), void *data);
 /* Batterifältet: nivå i procent (pct < 0 tar bort fältet), uppskattad ('~'), laddaren i, lågt (rött). */
 void pk_home_set_battery(struct pk_home *h, int pct, bool est, bool charging, bool low);
+/* Batteriskyddet håller tillbaka laddningen: skölden i stället för blixten. */
+void pk_home_set_battery_guard(struct pk_home *h, bool on);
 /* Wifisymbolen: look (enum pk_wifi_look; < 0 tar bort den), steget och signalen i dBm (0 = okänd).
  * Ritas bara om när något av det ändras. */
 void pk_home_set_wifi(struct pk_home *h, int look, int step, int dbm);
