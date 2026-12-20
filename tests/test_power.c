@@ -20,6 +20,7 @@
 
 #include "audio.h"
 #include "cgroup.h"
+#include "chime.h"
 #include "display_priv.h"
 #include "orient.h"
 #include "power.h"
@@ -1464,6 +1465,166 @@ static void test_menu_rot(void)
 	CHECK_EQ(system(cmd), 0);
 }
 
+/* Falsk aplay: samplen läses ur fd:n (den ska stå i början), pid:en är påhittad. */
+static struct {
+	int calls;
+	pid_t pid; /* nästa svar, -1 = gick inte */
+	size_t bytes;
+	int16_t first[PK_CHIME_SAMPLES];
+} F;
+
+static pid_t fake_chime_spawn(void *data, int fd)
+{
+	(void)data;
+	F.calls++;
+	ssize_t n = read(fd, F.first, sizeof(F.first));
+	char more;
+	F.bytes = n > 0 ? (size_t)n + (read(fd, &more, 1) > 0) : 0;
+	return F.pid;
+}
+
+/* Hur många gånger signalen byter tecken i out[a..b). */
+static int crossings(const int16_t *out, size_t a, size_t b)
+{
+	int n = 0, prev = 0;
+	for (size_t i = a; i < b; i++) {
+		int sgn = out[i] > 0 ? 1 : out[i] < 0 ? -1 : 0;
+		if (sgn && prev && sgn != prev)
+			n++;
+		if (sgn)
+			prev = sgn;
+	}
+	return n;
+}
+
+/*
+ * Notisljudet: två toner på PK_CHIME_MS i en egen lägre nivå, utan klick i ändarna; memfd:n har
+ * samma sampel; inställningen sparas; spärrarna (av, PK_CHIME_GAP_MS, spelar redan, samtal).
+ */
+static void test_chime(void)
+{
+	static int16_t out[PK_CHIME_SAMPLES + 100];
+	size_t n = pk_chime_gen(out, sizeof(out) / sizeof(out[0]));
+	CHECK_EQ(n, PK_CHIME_SAMPLES);
+	CHECK_EQ(n, PK_CHIME_RATE * 3 / 10);
+	int peak = 0;
+	for (size_t i = 0; i < n; i++)
+		peak = abs(out[i]) > peak ? abs(out[i]) : peak;
+	CHECK(peak <= 32767 * PK_CHIME_LEVEL + 1);
+	CHECK(peak > 32767 * PK_CHIME_LEVEL * 0.8);
+	CHECK_EQ(out[0], 0);
+	CHECK_EQ(out[n - 1], 0);
+	/* Första tonen på 120 ms, andra på 180 ms; tystnad i skarven (båda ändarna tonade). */
+	size_t n1 = PK_CHIME_RATE * 120 / 1000;
+	CHECK_EQ(out[n1 - 1], 0);
+	CHECK_EQ(out[n1], 0);
+	int c1 = crossings(out, 0, n1), c2 = crossings(out, n1, n);
+	CHECK(abs(c1 - (int)(2 * PK_CHIME_HZ1 * 0.120)) <= 4);
+	CHECK(abs(c2 - (int)(2 * PK_CHIME_HZ2 * 0.180)) <= 4);
+	/* Kortare buffert: bara det som får plats. */
+	CHECK_EQ(pk_chime_gen(out, 10), 10);
+
+	int fd = pk_chime_memfd();
+	CHECK(fd >= 0);
+	if (fd >= 0) {
+		static int16_t got_s[PK_CHIME_SAMPLES + 1];
+		CHECK_EQ(read(fd, got_s, sizeof(got_s)), PK_CHIME_SAMPLES * 2);
+		pk_chime_gen(out, PK_CHIME_SAMPLES);
+		CHECK(!memcmp(got_s, out, PK_CHIME_SAMPLES * 2));
+		CHECK(fcntl(fd, F_GETFD) & FD_CLOEXEC);
+		close(fd);
+	}
+
+	/* Inställningen: saknas filen är det på; av och på sparas och läses tillbaka. */
+	char root[] = "chime_XXXXXX", path[64], dir[64], st[96];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(path, sizeof(path), "%s/notisljud", root);
+	struct pk_chime c;
+	pk_chime_init(&c, path, logf);
+	CHECK(c.on);
+	CHECK(c.spawn == pk_chime_spawn_default);
+	CHECK_EQ(pk_chime_set(&c, false), 0);
+	CHECK(!c.on && !strcmp(got(path), "off\n"));
+	pk_chime_init(&c, path, logf);
+	CHECK(!c.on);
+	CHECK_EQ(pk_chime_set(&c, true), 0);
+	CHECK(!strcmp(got(path), "on\n"));
+	pk_chime_init(&c, path, logf);
+	CHECK(c.on);
+	/* Går inte att spara: gäller ändå. */
+	struct pk_chime bad;
+	pk_chime_init(&bad, "finns-inte/notisljud", logf);
+	CHECK(bad.on);
+	CHECK_EQ(pk_chime_set(&bad, false), -1);
+	CHECK(!bad.on);
+
+	/* Spärrarna, med falsk aplay och ett falskt kort. */
+	memset(&F, 0, sizeof(F));
+	F.pid = 4242;
+	c.spawn = fake_chime_spawn;
+	snprintf(dir, sizeof(dir), "%s/card0", root);
+	CHECK_EQ(mkdir(dir, 0755), 0);
+	snprintf(st, sizeof(st), "%s/pcm0p", dir);
+	CHECK_EQ(mkdir(st, 0755), 0);
+	snprintf(st, sizeof(st), "%s/pcm0p/sub0", dir);
+	CHECK_EQ(mkdir(st, 0755), 0);
+	snprintf(st, sizeof(st), "%s/pcm0p/sub0/status", dir);
+	put(st, "state: RUNNING\nhw_ptr      : 100\n"); /* uppspelning är inget samtal */
+	snprintf(st, sizeof(st), "%s/pcm0c", dir);
+	CHECK_EQ(mkdir(st, 0755), 0);
+	snprintf(st, sizeof(st), "%s/pcm0c/sub0", dir);
+	CHECK_EQ(mkdir(st, 0755), 0);
+	snprintf(st, sizeof(st), "%s/pcm0c/sub0/status", dir);
+	put(st, "closed\n");
+	pk_chime_set_card(&c, dir);
+	CHECK(!pk_chime_in_call(c.capture));
+
+	uint64_t t = 10000 * MS;
+	CHECK_EQ(pk_chime_play(&c, t), PK_CHIME_PLAYED);
+	CHECK_EQ(F.calls, 1);
+	CHECK_EQ(F.bytes, PK_CHIME_SAMPLES * 2);
+	CHECK(!memcmp(F.first, out, PK_CHIME_SAMPLES * 2));
+	CHECK_EQ(c.child, 4242);
+	/* Inom 2 s: inte igen, och räknas inte som spelad. */
+	CHECK_EQ(pk_chime_play(&c, t + 1999 * MS), PK_CHIME_SOON);
+	CHECK_EQ(c.last, t);
+	/* Förra spelar fortfarande. */
+	CHECK_EQ(pk_chime_play(&c, t + 2000 * MS), PK_CHIME_PLAYING);
+	CHECK(!pk_chime_child(&c, 99, 0));
+	CHECK(pk_chime_child(&c, 4242, 0));
+	CHECK_EQ(c.child, 0);
+	CHECK(!pk_chime_child(&c, 4242, 0));
+	CHECK_EQ(pk_chime_play(&c, t + 2100 * MS), PK_CHIME_PLAYED);
+	CHECK_EQ(F.calls, 2);
+	pk_chime_child(&c, 4242, 1 << 8);
+	/* Samtal: kortets inspelning är öppen (baresip), RUNNING eller bara öppen. */
+	put(st, "state: RUNNING\nhw_ptr      : 4800\n");
+	CHECK_EQ(pk_chime_play(&c, t + 5000 * MS), PK_CHIME_CALL);
+	put(st, "state: PREPARED\n");
+	CHECK_EQ(pk_chime_play(&c, t + 5100 * MS), PK_CHIME_CALL);
+	CHECK_EQ(F.calls, 2);
+	/* Inget kort: ingen koll. */
+	pk_chime_set_card(&c, NULL);
+	CHECK_EQ(pk_chime_play(&c, t + 5200 * MS), PK_CHIME_PLAYED);
+	pk_chime_child(&c, 4242, 0);
+	pk_chime_set_card(&c, dir);
+	put(st, "closed");
+	/* Av i menyn. */
+	pk_chime_set(&c, false);
+	CHECK_EQ(pk_chime_play(&c, t + 9000 * MS), PK_CHIME_OFF);
+	CHECK_EQ(F.calls, 3);
+	pk_chime_set(&c, true);
+	/* aplay gick inte att starta: inget barn att vänta på, men tiden räknas (ingen loggstorm). */
+	F.pid = -1;
+	CHECK_EQ(pk_chime_play(&c, t + 9000 * MS), PK_CHIME_FAILED);
+	CHECK_EQ(c.child, 0);
+	CHECK_EQ(pk_chime_play(&c, t + 9500 * MS), PK_CHIME_SOON);
+
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
 /* Strömknappen med sömnen: kort tryck fryser, suspend via pk_power_tick tänder skärmen, och
  * trycket som väckte plattan släcker den inte igen. */
 static void test_power_sleep(void)
@@ -1940,6 +2101,7 @@ int main(void)
 	test_sleep_lab();
 	test_menu_lab();
 	test_menu_rot();
+	test_chime();
 	test_power_sleep();
 	test_ssh_sessions();
 	test_wifi();
