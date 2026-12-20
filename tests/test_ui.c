@@ -1346,7 +1346,7 @@ static void test_applist(void)
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, utantgb, icon=…, kat=… eller push=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, utantgb, länk, icon=…, kat=… eller push=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
@@ -1376,6 +1376,46 @@ static void test_applist(void)
 	CHECK(l.a[0].no_kbd && !l.a[1].no_kbd);
 	CHECK(strstr(errbuf, "u.conf:3: fälten"));
 	free(errbuf);
+
+	/* länk: appen som öppnar länkar; bara gemener. */
+	l.n = 0;
+	errbuf = NULL;
+	err = open_memstream(&errbuf, &errlen);
+	CHECK_EQ(pk_applist_parse(&l, "Webb|pkwebb.sh %u| länk |#3366cc\nTerm|foot\nFel|f|Länk\n", "l.conf", err), 2);
+	fclose(err);
+	CHECK(l.a[0].link && !l.a[1].link && l.a[0].color == 0x3366cc);
+	CHECK(strstr(errbuf, "l.conf:3: fälten"));
+	free(errbuf);
+
+	/* Kommandot med länken: %u byts (varje), annars sist; citerad för sh; utan länk bort. */
+	char run[PK_APP_RUN_MAX];
+	CHECK_EQ(pk_applist_cmd(run, sizeof(run), "pkwebb.sh %u", "https://a.se/?q=1&b=2"), 0);
+	CHECK(!strcmp(run, "pkwebb.sh 'https://a.se/?q=1&b=2'"));
+	CHECK_EQ(pk_applist_cmd(run, sizeof(run), "pkwebb.sh %u", NULL), 0);
+	CHECK(!strcmp(run, "pkwebb.sh "));
+	CHECK_EQ(pk_applist_cmd(run, sizeof(run), "epiphany --new-window", "https://x/$(id)'`;"), 0);
+	CHECK(!strcmp(run, "epiphany --new-window 'https://x/$(id)'\\''`;'"));
+	CHECK_EQ(pk_applist_cmd(run, sizeof(run), "w %u --och %u", "a"), 0);
+	CHECK(!strcmp(run, "w 'a' --och 'a'"));
+	CHECK_EQ(pk_applist_cmd(run, sizeof(run), "foot", NULL), 0);
+	CHECK(!strcmp(run, "foot"));
+	CHECK_EQ(pk_applist_cmd(run, 8, "pkwebb.sh", NULL), -1);
+	CHECK_EQ(pk_applist_cmd(run, 12, "w", "https://a"), -1);
+	char longurl[PK_APP_URL_MAX];
+	memset(longurl, '\'', sizeof(longurl) - 1);
+	longurl[sizeof(longurl) - 1] = 0;
+	char maxcmd[PK_APP_CMD_MAX];
+	memset(maxcmd, 'x', sizeof(maxcmd) - 1);
+	maxcmd[sizeof(maxcmd) - 1] = 0;
+	CHECK_EQ(pk_applist_cmd(run, sizeof(run), maxcmd, longurl), 0); /* värsta fallet ryms */
+	CHECK(pk_applist_url_ok("https://a.se/x?y=1#z") && pk_applist_url_ok("mailto:a@b.se"));
+	CHECK(!pk_applist_url_ok("") && !pk_applist_url_ok("-x") && !pk_applist_url_ok("a b"));
+	CHECK(!pk_applist_url_ok("a\tb") && !pk_applist_url_ok("a\nb") && !pk_applist_url_ok("a\x7f"));
+	CHECK(pk_applist_url_ok(longurl));
+	char toolong[PK_APP_URL_MAX + 1];
+	memset(toolong, 'a', sizeof(toolong) - 1);
+	toolong[sizeof(toolong) - 1] = 0;
+	CHECK(!pk_applist_url_ok(toolong));
 
 	/* push=APPID: pkpush:s id, bara tecken som inte behöver citeras. */
 	l.n = 0;
