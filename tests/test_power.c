@@ -2101,14 +2101,14 @@ static void test_wifi_ping(void)
 	CHECK(mkdtemp(root) != NULL);
 	snprintf(path, sizeof(path), "%s/route", root);
 	put(path, "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
-		  "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
-		  "wlan0\t0004A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n"
-		  "wlan0\t00000000\t0104A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n");
+		  "eth0\t00000000\t016433C6\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+		  "wlan0\t000200C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n"
+		  "wlan0\t00000000\t010200C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n");
 	struct in_addr gw;
 	CHECK_EQ(pk_wifi_gateway(path, "wlan0", &gw), 0);
-	CHECK(!strcmp(inet_ntoa(gw), "192.168.4.1"));
+	CHECK(!strcmp(inet_ntoa(gw), "192.0.2.1"));
 	CHECK_EQ(pk_wifi_gateway(path, "eth0", &gw), 0);
-	CHECK(!strcmp(inet_ntoa(gw), "192.168.1.1"));
+	CHECK(!strcmp(inet_ntoa(gw), "198.51.100.1"));
 	CHECK_EQ(pk_wifi_gateway(path, "usb0", &gw), -1);
 	CHECK_EQ(pk_wifi_gateway("finns-inte", "wlan0", &gw), -1);
 	snprintf(path, sizeof(path), "rm -rf %s", root);
