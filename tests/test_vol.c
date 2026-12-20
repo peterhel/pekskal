@@ -2802,6 +2802,219 @@ static void test_battery_charging(void)
 	rig_close(&r);
 }
 
+/* Ett tal ur root/name/file, -1 om filen inte går att läsa. */
+static long supply_val(const char *root, const char *name, const char *file)
+{
+	char path[256];
+	snprintf(path, sizeof(path), "%s/%s/%s", root, name, file);
+	FILE *f = fopen(path, "r");
+	long v = -1;
+	if (f) {
+		if (fscanf(f, "%ld", &v) != 1)
+			v = -1;
+		fclose(f);
+	}
+	return v;
+}
+
+/* Hela filen path (högst 255 byte), "" om den inte finns. */
+static const char *file_text(const char *path)
+{
+	static char buf[256];
+	buf[0] = 0;
+	FILE *f = fopen(path, "r");
+	if (f) {
+		size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+		buf[n] = 0;
+		fclose(f);
+	}
+	return buf;
+}
+
+/*
+ * Batteriskyddet mot en falsk axp288_charger: 90 % sänker constant_charge_voltage; 80 % håller
+ * tillbaka laddningen (laddström och inström) från ~80 % och släpper under 75 %, högst en
+ * ändring per minut; laddaren ur släpper; kärnan som sätter ett värde igen; ett skal som dött
+ * med skyddet på; avslut och av skriver tillbaka; en laddare som inte går att skriva.
+ */
+static void test_battery_guard(void)
+{
+	struct rig r;
+	if (rig_open(&r))
+		return;
+	char root[] = "bat_XXXXXX", path[64], state[64];
+	CHECK(mkdtemp(root) != NULL);
+	const char *fg = "axp288_fuel_gauge", *ch = "axp288_charger";
+	supply(root, fg, "type", "Battery\n");
+	supply(root, fg, "capacity", "70\n");
+	supply(root, fg, "status", "Charging\n");
+	supply(root, fg, "voltage_ocv", "3990000\n"); /* ~77 % */
+	supply(root, ch, "type", "USB\n");
+	supply(root, ch, "online", "1\n");
+	supply(root, ch, "constant_charge_voltage", "4350000\n");
+	supply(root, ch, "constant_charge_current", "2000000\n");
+	supply(root, ch, "input_current_limit", "2000000\n");
+	snprintf(path, sizeof(path), "%s/lib/batteriskydd", root); /* katalogen skapas när det sparas */
+	snprintf(state, sizeof(state), "%s/run-batteriskydd", root);
+	FILE *log = fopen("batteri.log", "w+");
+	CHECK(log != NULL);
+	struct pk_home *h = &r.ui.home;
+	struct pk_battery b;
+	uint64_t t = 1000 * MS, step = 30000 * MS;
+	CHECK_EQ(pk_battery_init(&b, &r.ui, root, log, t), 0);
+
+	/* Ingen fil: av, ingenting rörs. */
+	pk_battery_guard_load(&b, path, state, t);
+	CHECK_EQ(b.guard, 0);
+	CHECK(strstr(logged(log), "batteriskydd av, laddaren ") != NULL);
+	CHECK_EQ(supply_val(root, ch, "constant_charge_voltage"), 4350000);
+	CHECK(access(state, F_OK) != 0);
+	CHECK_EQ(pk_battery_set_guard(&b, 85, t), -1);
+
+	/* 90 %: taket sänks och sparas; skölden när laddningen har stannat (status inte Charging). */
+	CHECK_EQ(pk_battery_set_guard(&b, 90, t), 0);
+	CHECK(!strcmp(file_text(path), "90\n"));
+	CHECK_EQ(supply_val(root, ch, "constant_charge_voltage"), PK_BAT_GUARD_CV);
+	CHECK_EQ(supply_val(root, ch, "constant_charge_current"), 2000000);
+	CHECK(!strcmp(file_text(state), "constant_charge_voltage 4350000\n"));
+	CHECK(strstr(logged(log), "batteriskydd: constant_charge_voltage 4350000 → 4100000") != NULL);
+	CHECK(!h->bat_guard);
+	supply(root, fg, "status", "Not charging\n");
+	pk_battery_tick(&b, t += step);
+	CHECK(h->bat_guard && h->bat_charging);
+	frame(&r);
+	CHECK_EQ(pk_fb_write_ppm(pk_display_front(r.d), "home-batteri-skydd.ppm"), 0);
+	supply(root, fg, "status", "Charging\n");
+
+	/* Kärnan sätter taket igen (laddaren i på nytt): det sänks igen, och det nya är det gamla. */
+	supply(root, ch, "constant_charge_voltage", "4200000\n");
+	pk_battery_tick(&b, t += step);
+	CHECK(strstr(logged(log), "constant_charge_voltage är 4200000 igen") != NULL);
+	CHECK_EQ(supply_val(root, ch, "constant_charge_voltage"), PK_BAT_GUARD_CV);
+	CHECK(!strcmp(file_text(state), "constant_charge_voltage 4200000\n"));
+	CHECK(!h->bat_guard);
+
+	/* 80 %: ~77 % håller inte; över 80 % (medel över 1 min) håller. */
+	CHECK_EQ(pk_battery_set_guard(&b, 80, t), 0);
+	CHECK(!strcmp(file_text(path), "80\n"));
+	CHECK(!b.holding);
+	CHECK_EQ(supply_val(root, ch, "constant_charge_voltage"), PK_BAT_GUARD_CV); /* taket gäller */
+	supply(root, fg, "voltage_ocv", "4040000\n"); /* ~81 % */
+	pk_battery_tick(&b, t += step);
+	CHECK(!b.holding); /* medel (3,99 + 3,99 + 4,04) / 3 = ~76 % */
+	pk_battery_tick(&b, t += step);
+	CHECK(b.holding); /* (3,99 + 4,04 + 4,04) / 3 = ~80 % */
+	uint64_t held = t;
+	CHECK_EQ(supply_val(root, ch, "constant_charge_current"), PK_BAT_GUARD_CC);
+	CHECK_EQ(supply_val(root, ch, "input_current_limit"), PK_BAT_GUARD_ILIM);
+	CHECK(strstr(logged(log), "batteriskydd: ~80 %, laddningen hålls tillbaka") != NULL);
+	CHECK(strstr(logged(log), "constant_charge_current 2000000 → 200000") != NULL);
+	CHECK(strstr(file_text(state), "constant_charge_current 2000000\n") != NULL);
+	CHECK(strstr(file_text(state), "input_current_limit 2000000\n") != NULL);
+	CHECK(h->bat_guard);
+
+	/* 76 % släpper inte (hysteres); en brant fall under 75 % släpper först en minut efter. */
+	supply(root, fg, "voltage_ocv", "3300000\n");
+	pk_battery_tick(&b, t += step);
+	CHECK(b.gest < PK_BAT_GUARD_RESUME);
+	CHECK(b.holding); /* 30 s sedan den höll */
+	pk_battery_tick(&b, t += step);
+	CHECK_EQ(t - held, PK_BAT_GUARD_GAP_US);
+	CHECK(!b.holding);
+	CHECK_EQ(supply_val(root, ch, "constant_charge_current"), 2000000);
+	CHECK_EQ(supply_val(root, ch, "input_current_limit"), 2000000);
+	CHECK(strstr(logged(log), "laddningen släpps") != NULL);
+	CHECK(!strcmp(file_text(state), "constant_charge_voltage 4200000\n"));
+	CHECK(!h->bat_guard);
+
+	/* Håller igen; kärnan har satt inströmmen efter laddartypen. Laddaren ur släpper direkt. */
+	supply(root, fg, "voltage_ocv", "4040000\n");
+	for (int i = 0; i < 4; i++)
+		pk_battery_tick(&b, t += step);
+	CHECK(b.holding);
+	CHECK_EQ(supply_val(root, ch, "input_current_limit"), PK_BAT_GUARD_ILIM);
+	supply(root, ch, "online", "0\n");
+	supply(root, fg, "status", "Discharging\n");
+	pk_battery_tick(&b, t += step);
+	CHECK(!b.holding && !h->bat_guard);
+	CHECK_EQ(supply_val(root, ch, "constant_charge_current"), 2000000);
+	CHECK_EQ(supply_val(root, ch, "input_current_limit"), 2000000);
+	CHECK_EQ(supply_val(root, ch, "constant_charge_voltage"), PK_BAT_GUARD_CV);
+	/* I igen i en annan laddare (kärnan: 900 mA): den sänks igen, och det som skrivs tillbaka är
+	 * kärnans värde, inte startens. */
+	supply(root, ch, "online", "1\n");
+	supply(root, fg, "status", "Charging\n");
+	supply(root, ch, "input_current_limit", "900000\n");
+	pk_battery_tick(&b, t += step);
+	CHECK(b.holding);
+	CHECK_EQ(supply_val(root, ch, "input_current_limit"), PK_BAT_GUARD_ILIM);
+	CHECK(strstr(file_text(state), "input_current_limit 900000\n") != NULL);
+
+	/* Skalet dör med skyddet på: nästa skal läser de gamla ur state och skriver tillbaka dem. */
+	struct pk_battery b2;
+	CHECK_EQ(pk_battery_init(&b2, &r.ui, root, log, t), 0);
+	pk_battery_guard_load(&b2, path, state, t);
+	CHECK(strstr(logged(log), "run-batteriskydd finns (skalet dog med batteriskyddet på)") != NULL);
+	CHECK_EQ(b2.guard, 80);
+	CHECK(b2.holding);
+	CHECK_EQ(b2.back[0], 4200000);
+	CHECK_EQ(b2.back[2], 900000);
+	pk_battery_finish(&b2);
+	CHECK_EQ(supply_val(root, ch, "constant_charge_voltage"), 4200000);
+	CHECK_EQ(supply_val(root, ch, "constant_charge_current"), 2000000);
+	CHECK_EQ(supply_val(root, ch, "input_current_limit"), 900000);
+	CHECK(access(state, F_OK) != 0);
+	CHECK(!strcmp(file_text(path), "80\n")); /* avslut sparar inte av */
+
+	/* Skattningen ur voltage_now under laddning: minus strömmen gånger den inre resistansen. */
+	supply_rm(root, fg, "voltage_ocv");
+	supply(root, fg, "voltage_now", "4100000\n");
+	supply(root, fg, "current_now", "1000000\n");
+	CHECK_EQ(pk_battery_init(&b, &r.ui, root, log, t), 0);
+	CHECK_EQ(b.gest, pk_battery_ocv_pct(4100000 - 1000000L * PK_BAT_GUARD_MOHM / 1000));
+	CHECK(b.gest < PK_BAT_GUARD_RESUME);
+
+	/* Av: de gamla tillbaka, state bort. */
+	supply(root, fg, "voltage_now", "4040000\n");
+	supply(root, fg, "current_now", "0\n");
+	CHECK_EQ(pk_battery_init(&b, &r.ui, root, log, t), 0);
+	pk_battery_guard_load(&b, path, state, t);
+	CHECK(b.holding);
+	CHECK_EQ(supply_val(root, ch, "constant_charge_current"), PK_BAT_GUARD_CC);
+	CHECK_EQ(pk_battery_set_guard(&b, 0, t), 0);
+	CHECK(!strcmp(file_text(path), "av\n"));
+	CHECK_EQ(supply_val(root, ch, "constant_charge_voltage"), 4200000);
+	CHECK_EQ(supply_val(root, ch, "constant_charge_current"), 2000000);
+	CHECK_EQ(supply_val(root, ch, "input_current_limit"), 900000);
+	CHECK(access(state, F_OK) != 0);
+	CHECK(!h->bat_guard);
+
+	/* En laddare som inte går att skriva: skyddet blir av (inte sparat) och det loggas. */
+	char cv[128];
+	snprintf(cv, sizeof(cv), "%s/%s/constant_charge_voltage", root, ch);
+	chmod(cv, 0444);
+	if (access(cv, W_OK)) { /* som root går det ändå */
+		CHECK_EQ(pk_battery_set_guard(&b, 90, t), 0);
+		CHECK_EQ(b.guard, 0);
+		CHECK(strstr(logged(log), "constant_charge_voltage går inte att sänka") != NULL);
+		CHECK(strstr(logged(log), "batteriskydd av: laddaren går inte att styra") != NULL);
+		CHECK(!strcmp(file_text(path), "90\n"));
+		CHECK(access(state, F_OK) != 0);
+	}
+
+	/* Utan laddare att styra (inget constant_charge_voltage): inställningen läses, inget rörs. */
+	supply_rm(root, ch, "constant_charge_voltage");
+	CHECK_EQ(pk_battery_init(&b, &r.ui, root, log, t), 0);
+	pk_battery_guard_load(&b, path, state, t);
+	CHECK(!b.ctl[0]);
+	CHECK(strstr(logged(log), "batteriskydd 90 %, ingen laddare att styra") != NULL);
+	fclose(log);
+	rig_close(&r);
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
 /* Inget batteri (en stationär dator, eller ingen katalog alls): inget fält, ingen läsning. */
 static void test_battery_none(void)
 {
@@ -2846,6 +3059,7 @@ int main(void)
 	test_battery_stuck();
 	test_battery_far();
 	test_battery_charging();
+	test_battery_guard();
 	test_battery_none();
 	test_volume();
 	test_audio_parse();
