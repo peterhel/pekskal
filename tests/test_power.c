@@ -1504,6 +1504,7 @@ static int crossings(const int16_t *out, size_t a, size_t b)
  */
 static void test_chime(void)
 {
+	logf = fopen("/dev/null", "w");
 	static int16_t out[PK_CHIME_SAMPLES + 100];
 	size_t n = pk_chime_gen(out, sizeof(out) / sizeof(out[0]));
 	CHECK_EQ(n, PK_CHIME_SAMPLES);
@@ -1624,6 +1625,8 @@ static void test_chime(void)
 	char cmd[64];
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
 	CHECK_EQ(system(cmd), 0);
+	fclose(logf); /* ingen rigg här: en egen logg, inte den rig_close redan stängt */
+	logf = NULL;
 }
 
 /* Notisljud i menyn: växlar och sparar, menyn står kvar och knappen ritas om. */
