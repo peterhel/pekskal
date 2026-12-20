@@ -508,10 +508,16 @@ static void on_title(void *data, struct wl_client *c, const char *title, const c
 
 static bool running(const struct pk_app_entry *e);
 
-/* Starta appen. show: visas när den mappar (som ett tryck på rutan); annars i bakgrunden. */
-static void launch(struct pk_app_entry *e, bool show)
+/* Starta appen. show: visas när den mappar (som ett tryck på rutan); annars i bakgrunden. url:
+ * länken i kommandot (pk_applist_cmd), NULL = ingen. */
+static void launch(struct pk_app_entry *e, bool show, const char *url)
 {
 	struct pk_app *a = e->a;
+	char run[PK_APP_RUN_MAX];
+	if (pk_applist_cmd(run, sizeof(run), e->cmd, url)) {
+		fprintf(stderr, "pekskal: %s: kommandot med länken är för långt, startas inte\n", e->name);
+		return;
+	}
 	int sv[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv)) {
 		perror("pekskal: socketpair");
@@ -535,13 +541,13 @@ static void launch(struct pk_app_entry *e, bool show)
 	e->frozen = false;
 	char token[PK_WL_TOKEN_LEN + 1];
 	bool tok = !pk_wl_launch_token(a->wl, c, token);
-	pid_t pid = pk_launch(e->cmd, &a->user, sv[1], e->in_cg ? cg : NULL, tok ? token : NULL);
+	pid_t pid = pk_launch(run, &a->user, sv[1], e->in_cg ? cg : NULL, tok ? token : NULL);
 	close(sv[1]); /* barnet har sin kopia; dör det får servern HUP och släpper klienten */
 	if (pid < 0)
 		return;
 	e->pid = pid;
 	e->reaped = false;
-	fprintf(stderr, "pekskal: startade %s: '%s' (pid %d)\n", e->name, e->cmd, (int)pid);
+	fprintf(stderr, "pekskal: startade %s: '%s' (pid %d)\n", e->name, run, (int)pid);
 	if (!e->launch_timer)
 		e->launch_timer = pk_wl_add_timer(a->wl, on_launch_timeout, e);
 	set_launching(e, true);
@@ -573,7 +579,7 @@ static void on_app(void *data, int app)
 	else if (e->pid)
 		pk_app_close(a, app); /* processen utan klient går inte att visa: stäng, sedan kan den startas igen */
 	else if (e->cmd[0] && a->can_launch)
-		launch(e, true);
+		launch(e, true, NULL);
 }
 
 int pk_app_start(struct pk_app *a, int i, bool show)
@@ -585,8 +591,36 @@ int pk_app_start(struct pk_app *a, int i, bool show)
 		return 0;
 	if (!e->cmd[0] || !a->can_launch)
 		return -1;
-	launch(e, show);
+	launch(e, show, NULL);
 	return e->pid ? 0 : -1;
+}
+
+int pk_app_open(struct pk_app *a, int i, const char *url)
+{
+	if (i < 0 || i >= PK_APP_MAX || !a->e[i].used || !a->e[i].cmd[0] || !a->can_launch)
+		return -1;
+	struct pk_app_entry *e = &a->e[i];
+	if (running(e)) {
+		snprintf(e->open_url, sizeof(e->open_url), "%s", url);
+		fprintf(stderr, "pekskal: %s kör: stängs och startas med länken\n", e->name);
+		pk_app_close(a, i);
+		return 1;
+	}
+	e->open_url[0] = 0;
+	launch(e, true, url);
+	return e->pid ? 0 : -1;
+}
+
+/* En länk väntar (pk_app_open) och appen har gått: starta den med länken. */
+static void open_waiting(struct pk_app_entry *e)
+{
+	if (!e->used || !e->open_url[0] || e->client || e->pid)
+		return;
+	char url[PK_APP_URL_MAX];
+	snprintf(url, sizeof(url), "%s", e->open_url);
+	e->open_url[0] = 0;
+	if (e->cmd[0] && e->a->can_launch)
+		launch(e, true, url);
 }
 
 static void on_map(void *data, struct wl_client *c, bool mapped)
@@ -697,6 +731,7 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 	if (clear_if_gone(e))
 		return;
 	update_tile(e);
+	open_waiting(e);
 }
 
 static bool running(const struct pk_app_entry *e)
@@ -729,6 +764,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->awake = d->awake;
 	e->wake = d->wake;
 	e->no_kbd = d->no_kbd;
+	e->link = d->link;
 	if (e->client)
 		pk_wl_set_mouse(a->wl, e->client, e->mouse);
 	if (same)
@@ -870,8 +906,10 @@ static void processes_gone(struct pk_app_entry *e)
 		launch_failed(e);
 	if (e->closing && !e->client)
 		stop_closing(e);
-	if (!clear_if_gone(e))
+	if (!clear_if_gone(e)) {
 		update_tile(e);
+		open_waiting(e);
+	}
 }
 
 static int on_group_timeout(void *data)

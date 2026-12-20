@@ -56,7 +56,7 @@ static bool add(struct pk_applist *l, const struct pk_app_def *d)
 	return true;
 }
 
-#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, utantgb, icon=…, kat=… eller push=…"
+#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, utantgb, länk, icon=…, kat=… eller push=…"
 
 /* En rad (utan radslut). NULL = godtagen eller tyst överhoppad, annars orsaken. */
 static const char *parse_line(struct pk_applist *l, const char *s, const char *e, int *added)
@@ -79,7 +79,7 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 		return "för långt kommando";
 	if (!d.cmd[0])
 		return "tomt kommando";
-	/* Resten: fält med '|' emellan, en färg, 'landscape', 'stående', 'ljud', 'mus', 'bakgrund', 'vaken', 'väck', 'utantgb', 'icon=VÄRDE',
+	/* Resten: fält med '|' emellan, en färg, 'landscape', 'stående', 'ljud', 'mus', 'bakgrund', 'vaken', 'väck', 'utantgb', 'länk', 'icon=VÄRDE',
 	 * 'kat=TEXT' och 'push=APPID' i valfri ordning. */
 	for (const char *f = bar2; f;) {
 		const char *next = memchr(f + 1, '|', e - f - 1);
@@ -102,6 +102,8 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 			d.wake = true;
 		} else if (!strcmp(opt, "utantgb")) {
 			d.no_kbd = true;
+		} else if (!strcmp(opt, "länk")) {
+			d.link = true;
 		} else if (!strncmp(opt, "icon=", 5)) {
 			if (!copy_trimmed(d.icon, sizeof(d.icon), opt + 5, opt + strlen(opt)))
 				return "för lång ikon";
@@ -199,6 +201,63 @@ int pk_applist_single(struct pk_applist *l, const char *cmd, FILE *err)
 		snprintf(d.name, sizeof(d.name), "App");
 	snprintf(d.cmd, sizeof(d.cmd), "%s", cmd);
 	add(l, &d);
+	return 0;
+}
+
+bool pk_applist_url_ok(const char *url)
+{
+	size_t n = strlen(url);
+	if (!n || n >= PK_APP_URL_MAX || url[0] == '-')
+		return false;
+	for (; *url; url++)
+		if ((unsigned char)*url <= ' ' || *url == 0x7f)
+			return false;
+	return true;
+}
+
+/* Lägg till [s, s+n) på out[*k]; false om det inte ryms (med nollan). */
+static bool put(char *out, size_t size, size_t *k, const char *s, size_t n)
+{
+	if (*k + n >= size)
+		return false;
+	memcpy(out + *k, s, n);
+	*k += n;
+	out[*k] = 0;
+	return true;
+}
+
+/* url inom '…' för sh; ett ' blir '\''. */
+static bool put_quoted(char *out, size_t size, size_t *k, const char *url)
+{
+	if (!put(out, size, k, "'", 1))
+		return false;
+	for (; *url; url++)
+		if (!(*url == '\'' ? put(out, size, k, "'\\''", 4) : put(out, size, k, url, 1)))
+			return false;
+	return put(out, size, k, "'", 1);
+}
+
+int pk_applist_cmd(char *out, size_t size, const char *cmd, const char *url)
+{
+	size_t k = 0;
+	bool used = false;
+	if (!size)
+		return -1;
+	out[0] = 0;
+	for (const char *p = cmd; *p;) {
+		const char *u = strstr(p, "%u");
+		size_t n = u ? (size_t)(u - p) : strlen(p);
+		if (!put(out, size, &k, p, n))
+			return -1;
+		if (!u)
+			break;
+		if (url && !put_quoted(out, size, &k, url))
+			return -1;
+		used = true;
+		p = u + 2;
+	}
+	if (url && !used && !(put(out, size, &k, " ", 1) && put_quoted(out, size, &k, url)))
+		return -1;
 	return 0;
 }
 

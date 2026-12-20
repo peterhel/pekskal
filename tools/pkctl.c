@@ -4,10 +4,16 @@
  *                                          pkctl key '\{ctrl+f5}', pkctl key-meta
  * Argumenten skickas ihop med mellanslag. shot med en relativ FIL får den här katalogen framför.
  * Slutstatus: 0 'ok …', 1 'fel …', 2 om skalet inte gick att nå eller inte svarade.
+ *
+ * Som pkopen eller xdg-open (en länk till pkctl): 'open URL' till väckningssocketen, som
+ * appanvändaren når utan root. Skalet öppnar länken i appen med '|länk' (Webb).
+ *   pkopen [-s SOCKET] URL|FIL         en fil som finns blir file:// med hela sökvägen
  */
 #include <errno.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -23,8 +29,14 @@ static int usage(void)
 			"  shot [-ppm] [FIL]  tap [-app] X Y  drag X1 Y1 X2 Y2 MS  key TEXT  key-meta  vol N\n"
 			"  back  show NAMN  close NAMN  apps  state  power short|long  screen\n"
 			"  restart-shell  restart-audio  sleep-state  wifi-state  lab on|off|state  wake APPID [hög]\n"
-			"  rotate auto|0|90|180|270|state\n"
+			"  rotate auto|0|90|180|270|state  open URL\n"
 			"key: \\n enter, \\b radera, \\{esc} \\{f5} \\{ctrl+f5} … till appen\n", PK_CTL_DEFAULT);
+	return 2;
+}
+
+static int usage_open(const char *me)
+{
+	fprintf(stderr, "användning: %s [-s SOCKET (%s)] URL|FIL\n", me, PK_CTL_WAKE_DEFAULT);
 	return 2;
 }
 
@@ -40,17 +52,35 @@ static int append(char *line, size_t *n, const char *s)
 
 int main(int argc, char **argv)
 {
-	const char *path = PK_CTL_DEFAULT;
+	const char *me = strrchr(argv[0], '/') ? strrchr(argv[0], '/') + 1 : argv[0];
+	bool open = !strcmp(me, "pkopen") || !strcmp(me, "xdg-open");
+	const char *path = open ? PK_CTL_WAKE_DEFAULT : PK_CTL_DEFAULT;
 	int i = 1;
 	if (i + 1 < argc && !strcmp(argv[i], "-s")) {
 		path = argv[i + 1];
 		i += 2;
 	}
 	if (i >= argc || !strcmp(argv[i], "-h") || !strcmp(argv[i], "--help"))
-		return usage();
+		return open ? usage_open(me) : usage();
 
 	char line[PK_CTL_LINE_MAX];
 	size_t n = 0;
+	char file[PATH_MAX + 8];
+	if (open) {
+		if (i + 1 != argc)
+			return usage_open(me);
+		char real[PATH_MAX];
+		const char *url = argv[i];
+		if (!strstr(url, "://") && realpath(url, real)) {
+			snprintf(file, sizeof(file), "file://%s", real);
+			url = file;
+		}
+		if (append(line, &n, "open") || append(line, &n, url)) {
+			fprintf(stderr, "%s: för lång länk\n", me);
+			return 2;
+		}
+		i = argc;
+	}
 	bool shot = !strcmp(argv[i], "shot");
 	for (; i < argc; i++) {
 		char abs[PK_CTL_LINE_MAX], cwd[PK_CTL_LINE_MAX];

@@ -1066,6 +1066,103 @@ static void test_close(void)
 	unlink(rep[1]);
 }
 
+/* Rapporten från launch_client innehåller needle. */
+static bool rep_has(const char *path, const char *needle)
+{
+	size_t len;
+	unsigned char *b = slurp(path, &len);
+	return b && memmem(b, len, needle, strlen(needle));
+}
+
+/* open URL (pkopen): länken till appen med '|länk', från appanvändaren på väckningssocketen. */
+static void test_open(void)
+{
+	if (rig_open())
+		return;
+	char why[600], cwd[256], conf[1024], rep[192];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/webb.txt", tmpdir);
+	snprintf(conf, sizeof(conf), "Annan|annan\nWebb|exec %s/launch_client -c 00ff00 %s %%u|länk\n", cwd, rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, "Annan|annan\n", "test", stderr), 1);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+
+	/* Parsning: hela resten av raden, en länk enligt pk_applist_url_ok. */
+	struct pk_ctl_cmd c;
+	const char *err;
+	CHECK_EQ(pk_ctl_parse("open https://a.se/?q=1&r='x'", &c, &err), 0);
+	CHECK(c.op == PK_CTL_OPEN && !strcmp(c.arg, "https://a.se/?q=1&r='x'"));
+	CHECK_EQ(pk_ctl_parse("open", &c, &err), -1);
+	CHECK_STR(err, "open URL");
+	CHECK_EQ(pk_ctl_parse("open a b", &c, &err), -1);
+	CHECK_EQ(pk_ctl_parse("open --kiosk", &c, &err), -1);
+
+	/* Appanvändaren får skicka open på väckningssocketen, men inget annat än wake och open. */
+	S.ctl.wake_uid = 1000;
+	fake_uid = 1000;
+	int fd = wake_connect(why, sizeof(why));
+	CHECK(fd >= 0);
+	if (fd < 0) {
+		rig_close();
+		return;
+	}
+	CHECK_STR(cmd(fd, "state", NULL), "fel bara wake och open");
+	CHECK_STR(cmd(fd, "open https://a.se", NULL), "fel ingen väckning");
+	memset(thawed, 0, sizeof(thawed));
+	struct pk_wake w = { .app = &S.app, .power = &S.power, .thaw = fake_thaw };
+	S.ctl.wake = &w;
+	CHECK_STR(cmd(fd, "open https://a.se", NULL), "fel ingen app med |länk");
+
+	/* Inte igång, skärmen av: skärmen tänds, appen startas med länken och laddaren visas. */
+	l.n = 0;
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
+	pk_app_update_apps(&S.app, &l);
+	CHECK(S.app.e[1].link && !S.app.e[0].link);
+	pk_power_action(&S.power, PK_POWER_SHORT, pk_now_us());
+	pk_loop_once(&S.loop, 0);
+	CHECK(!pk_power_screen_on(&S.power));
+	CHECK_STR(cmd(fd, "open https://a.se/?q=1&r='x'", NULL), "ok startar Webb");
+	CHECK(pk_power_screen_on(&S.power));
+	CHECK(S.app.e[1].pid > 0 && S.app.e[1].launching);
+	CHECK_EQ(S.app.loading, 1);
+	CHECK_EQ(thawed[1], 1);
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(rep_has(rep, "arg https://a.se/?q=1&r='x'\n"));
+
+	/* Kör: stängs (close), och startas med den nya länken när den gått; visas igen. */
+	pid_t first = S.app.e[1].pid;
+	CHECK_STR(cmd(fd, "open http://b.se/sida", NULL), "ok startar om Webb");
+	CHECK(S.app.e[1].closing);
+	RUN_UNTIL(S.app.e[1].pid && S.app.e[1].pid != first, 3000);
+	CHECK(S.app.e[1].pid && S.app.e[1].pid != first);
+	CHECK(!S.app.e[1].open_url[0]);
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	CHECK(rep_has(rep, "arg http://b.se/sida\n"));
+	close(fd);
+
+	/* Root på kontrollsocketen får också öppna. Ett tryck på rutan efteråt startar utan länk. */
+	fake_uid = 0;
+	fd = ctl_connect(why, sizeof(why));
+	CHECK_STR(cmd(fd, "open http://c.se", NULL), "ok startar om Webb");
+	RUN_UNTIL(S.app.cur == 1 && rep_has(rep, "arg http://c.se\n"), 3000);
+	CHECK(rep_has(rep, "arg http://c.se\n"));
+	close(fd);
+	S.app.close_ms = S.app.term_ms = 200;
+	pk_app_close(&S.app, 1);
+	RUN_UNTIL(!S.app.e[1].pid && !S.app.e[1].client, 3000);
+	S.ui.home.on_app(S.ui.home.app_data, 1);
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK(!rep_has(rep, "arg "));
+	pk_app_close(&S.app, 1);
+	RUN_UNTIL(!S.app.e[1].pid && !S.app.e[1].client, 3000);
+	CHECK(!S.app.e[1].pid);
+	rig_close();
+	unlink(rep);
+}
+
 /* Den riktiga socketen: katalog 0700, socket 0600, SO_PEERCRED. Hoppas över om sandlådan inte
  * låter oss binda en socket i filsystemet. */
 static void test_listen(void)
@@ -1156,6 +1253,7 @@ int main(void)
 	test_power();
 	test_wake();
 	test_close();
+	test_open();
 	test_listen();
 	char p[256];
 	snprintf(p, sizeof(p), "%s/skärm.png", tmpdir);

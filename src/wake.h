@@ -15,6 +15,10 @@
  * loggas på stderr. Med startnyckeln (XDG_ACTIVATION_TOKEN, wl_launch.h) visas en app som startar
  * bara om den fortfarande är vald (laddaren visas): Hem under starten, eller en start i bakgrunden,
  * gäller, utom för en app med '|väck'.
+ *
+ * Länkar (pkopen, 'open URL' i ctl.h): en app ber skalet öppna en länk. Den går till appen med
+ * '|länk' i applistan (den första), som startas med länken och visas (pk_app_open); kör den
+ * stängs den först och startas sedan med länken. Är skärmen av tänds den (som ett kort tryck).
  */
 #ifndef PK_WAKE_H
 #define PK_WAKE_H
@@ -38,6 +42,16 @@ enum pk_wake_result {
 	PK_WAKE_STARTED, /* startad i bakgrunden */
 	PK_WAKE_FAILED,  /* kör inte och gick inte att starta */
 };
+
+enum pk_open_result {
+	PK_OPEN_NO_APP,  /* ingen app har '|länk' */
+	PK_OPEN_STARTED, /* startad med länken, visas när den mappar */
+	PK_OPEN_RESTART, /* kör: stängs och startas med länken */
+	PK_OPEN_FAILED,  /* gick inte att starta */
+};
+
+/* Öppna url (pk_applist_url_ok) i appen med '|länk'. *app: dess index (-1 om ingen). */
+enum pk_open_result pk_wake_open(struct pk_wake *w, const char *url, uint64_t now_us, int *app);
 
 /* Väck appen med push-id push. *app: dess index (-1 om ingen). */
 enum pk_wake_result pk_wake(struct pk_wake *w, const char *push, bool high, uint64_t now_us, int *app);

@@ -14,7 +14,7 @@ WL_O := $(WL:%=$(B)/%.o)
 PROTOS := xdg-shell xdg-decoration-unstable-v1 xdg-activation-v1 linux-dmabuf-v1 text-input-unstable-v3
 GEN_H := $(PROTOS:%=$(B)/%-server-protocol.h) $(PROTOS:%=$(B)/%-client-protocol.h)
 
-all: pekskal pkctl
+all: pekskal pkctl pkopen
 
 pekskal: $(CORE_O) $(UI_O) $(WL_O) $(B)/main.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
@@ -22,6 +22,10 @@ pekskal: $(CORE_O) $(UI_O) $(WL_O) $(B)/main.o
 # Kontrollsocketens klient: bara ctl.h (konstanterna), ingen länkning mot skalet.
 pkctl: tools/pkctl.c src/ctl.h src/loop.h src/touch.h
 	$(CC) $(CFLAGS) -Isrc -o $@ $<
+
+# pkopen (och xdg-open) är pkctl under ett annat namn: 'open URL' till väckningssocketen.
+pkopen: pkctl
+	ln -sf pkctl $@
 
 $(B)/test_core: $(CORE_O) $(B)/test_core.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
@@ -65,14 +69,19 @@ $(B)/test_%.o: tests/test_%.c src/*.h tests/*.h $(GEN_H) | $(B)
 $(B):
 	mkdir -p $@
 
-test: $(B)/test_core $(B)/test_ui $(B)/test_vol $(B)/test_power $(B)/test_wl $(B)/test_ctl $(B)/launch_client pkctl
+test: $(B)/test_core $(B)/test_ui $(B)/test_vol $(B)/test_power $(B)/test_wl $(B)/test_ctl $(B)/launch_client pkctl pkopen
 	cd $(B) && ./test_core && ./test_ui && ./test_vol && ./test_power && ./test_wl && ./test_ctl
 	@# pkctl utan skal: status 2 och en förklaring; fel användning: status 2.
 	./pkctl -s $(B)/finns-inte state 2>/dev/null; test $$? = 2
 	./pkctl 2>/dev/null; test $$? = 2
-	@echo "ok: pkctl" 
+	@# pkopen: en länk, till väckningssocketen; utan skal status 2, utan länk eller med två status 2.
+	./pkopen -s $(B)/finns-inte https://a.se 2>&1 | grep -q "$(B)/finns-inte"
+	./pkopen -s $(B)/finns-inte https://a.se 2>/dev/null; test $$? = 2
+	./pkopen 2>/dev/null; test $$? = 2
+	./pkopen a b 2>/dev/null; test $$? = 2
+	@echo "ok: pkctl, pkopen" 
 
 clean:
-	rm -rf $(B) pekskal pkctl
+	rm -rf $(B) pekskal pkctl pkopen
 
 .PHONY: all test clean

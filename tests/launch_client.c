@@ -4,9 +4,10 @@
  * DESKTOP_STARTUP_ID), ansluter via WAYLAND_SOCKET och visar ett
  * enfärgat fönster i den storlek configure säger; ritar om vid varje configure. Lägger sedan
  * till en rad i RAPPORT per händelse: enter, leave, key (och 'keycode K mods M'), close,
- * 'touch X Y' (wl_touch down), 'configure B H', 'caps C' (wl_seat.capabilities).
+ * 'touch X Y' (wl_touch down), 'configure B H', 'caps C' (wl_seat.capabilities). Argument efter
+ * RAPPORT hamnar i den som 'arg ARG', ett per rad (länken från pk_app_open).
  *
- *   launch_client [-c RRGGBB] [-m] [-i] [-t] [-e] [-r] [-a] [RAPPORT]
+ *   launch_client [-c RRGGBB] [-m] [-i] [-t] [-e] [-r] [-a] [RAPPORT [ARG …]]
  *   -c  färgen (2468ac)
  *   -m  ett vitt hörn, 8x8, uppe till vänster i bilden (syns om bilden visas vriden)
  *   -i  strunta i close och tangenter (annars avslutar båda)
@@ -280,6 +281,9 @@ int main(int argc, char **argv)
 		if (!rep)
 			return 2;
 		report();
+		for (int i = optind + 1; i < argc; i++)
+			fprintf(rep, "arg %s\n", argv[i]);
+		fflush(rep);
 	}
 	dpy = wl_display_connect(NULL); /* WAYLAND_SOCKET */
 	if (!dpy)
