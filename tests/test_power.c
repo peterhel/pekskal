@@ -19,6 +19,7 @@
 #include <linux/input.h>
 
 #include "audio.h"
+#include "battery.h"
 #include "cgroup.h"
 #include "chime.h"
 #include "display_priv.h"
@@ -333,14 +334,15 @@ static void test_menu_layout(void)
 			CHECK(pk_rect_empty(pk_rect_intersect(b, p->btn[j])));
 	}
 	/* Ordningen uppifrån: Starta om skalet, Starta om, Stäng av, Starta om ljudet, Labbläge, Rotation,
-	 * Notisljud, Avbryt. */
+	 * Notisljud, Batteriskydd, Avbryt. */
 	CHECK(p->btn[PK_POWER_SHELL].y < p->btn[PK_POWER_REBOOT].y);
 	CHECK(p->btn[PK_POWER_REBOOT].y < p->btn[PK_POWER_POWEROFF].y);
 	CHECK(p->btn[PK_POWER_POWEROFF].y < p->btn[PK_POWER_AUDIO].y);
 	CHECK(p->btn[PK_POWER_AUDIO].y < p->btn[PK_POWER_LAB].y);
 	CHECK(p->btn[PK_POWER_LAB].y < p->btn[PK_POWER_ROT].y);
 	CHECK(p->btn[PK_POWER_ROT].y < p->btn[PK_POWER_CHIME].y);
-	CHECK(p->btn[PK_POWER_CHIME].y < p->btn[PK_POWER_CANCEL].y);
+	CHECK(p->btn[PK_POWER_CHIME].y < p->btn[PK_POWER_GUARD].y);
+	CHECK(p->btn[PK_POWER_GUARD].y < p->btn[PK_POWER_CANCEL].y);
 
 	/* Synlig och överst: menyns färg på skärmen, inte hemmets. */
 	pk_power_action(&S.power, PK_POWER_LONG, 1000 * MS);
@@ -1504,6 +1506,7 @@ static int crossings(const int16_t *out, size_t a, size_t b)
  */
 static void test_chime(void)
 {
+	logf = fopen("/dev/null", "w");
 	static int16_t out[PK_CHIME_SAMPLES + 100];
 	size_t n = pk_chime_gen(out, sizeof(out) / sizeof(out[0]));
 	CHECK_EQ(n, PK_CHIME_SAMPLES);
@@ -1624,6 +1627,8 @@ static void test_chime(void)
 	char cmd[64];
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
 	CHECK_EQ(system(cmd), 0);
+	fclose(logf); /* ingen rigg här: en egen logg, inte den rig_close redan stängt */
+	logf = NULL;
 }
 
 /* Notisljud i menyn: växlar och sparar, menyn står kvar och knappen ritas om. */
@@ -1670,6 +1675,60 @@ static void test_menu_chime(void)
 	CHECK(c.on);
 	CHECK(!strcmp(got(path), "on\n"));
 	S.power.chime = NULL;
+	rig_close();
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	CHECK_EQ(system(cmd), 0);
+}
+
+/* Batteriskydd i menyn: av → 80 % → 90 % → av, sparat, laddarens tak sätts; menyn står kvar. */
+static void test_menu_guard(void)
+{
+	if (rig_open())
+		return;
+	uint64_t t = 1000 * MS;
+	int x, y;
+	char root[] = "mguard_XXXXXX", path[64], cv[64];
+	CHECK(mkdtemp(root) != NULL);
+	snprintf(path, sizeof(path), "%s/batteriskydd", root);
+	snprintf(cv, sizeof(cv), "%s/constant_charge_voltage", root);
+	FILE *f = fopen(cv, "w");
+	if (f) {
+		fputs("4350000\n", f);
+		fclose(f);
+	}
+
+	/* Utan batteri: knappen gör ingenting, menyn står kvar. */
+	pk_power_action(&S.power, PK_POWER_LONG, t);
+	btn_center(PK_POWER_GUARD, &x, &y);
+	tap(x, y, t + 100 * MS);
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+	CHECK_EQ(pk_power_set_guard(&S.power, 80, t), -1);
+
+	/* En laddare utan batteriets läsningar (gest -1): bara taket. */
+	struct pk_battery b;
+	memset(&b, 0, sizeof(b));
+	b.home = &S.ui.home;
+	b.log = logf;
+	b.gest = b.online = -1;
+	snprintf(b.ctl, sizeof(b.ctl), "%s", root);
+	snprintf(b.guard_path, sizeof(b.guard_path), "%s", path);
+	S.power.bat = &b;
+	tap(x, y, t + 200 * MS);
+	CHECK_EQ(b.guard, 80);
+	CHECK(!strcmp(got(path), "80\n"));
+	CHECK(!strcmp(got(cv), "4100000\n"));
+	CHECK(S.power.menu);
+	CHECK_EQ(S.power.chosen, -1);
+	tap(x, y, t + 300 * MS);
+	CHECK_EQ(b.guard, 90);
+	CHECK(!strcmp(got(path), "90\n"));
+	tap(x, y, t + 400 * MS);
+	CHECK_EQ(b.guard, 0);
+	CHECK(!strcmp(got(path), "av\n"));
+	CHECK(!strcmp(got(cv), "4350000\n"));
+	S.power.bat = NULL;
 	rig_close();
 	char cmd[64];
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
@@ -2154,6 +2213,7 @@ int main(void)
 	test_menu_rot();
 	test_chime();
 	test_menu_chime();
+	test_menu_guard();
 	test_power_sleep();
 	test_ssh_sessions();
 	test_wifi();

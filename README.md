@@ -240,6 +240,30 @@ mätare kan fastna (7 % i timmar medan `voltage_now` sa ~4,07 V): har `capacity`
 över 1 min, steg om 5), som `~80 %`, och det loggas. Under 15 % utan laddare blir fältet rött och
 en notis syns under textraden i 6 s (tryck gömmer den), en gång; under 5 % en gång till.
 
+Batteriskydd: ett tak för laddningen, `Batteriskydd: av/80 %/90 %` i strömmenyn (av → 80 % → 90 %),
+sparat i `/var/lib/pekskal/batteriskydd` (`av`, `80` eller `90`; saknas filen är det av). Skalet
+styr den första laddaren som har `constant_charge_voltage` (plattans `axp288_charger`, AXP288) och
+sätter inställningen vid start, när den ändras och var 30:e s (kärnan kan sätta värdena på nytt när
+laddaren ansluts: då sänks de igen):
+- 90 %: `constant_charge_voltage` = 4100000 (4,1 V, hårdvarans lägsta steg, ~90 %).
+- 80 %: samma tak, och en regulator: med laddaren i och skattningen på 80 % eller mer sätts
+  `constant_charge_current` till 200000 (lägsta) och `input_current_limit` till 500000, så att
+  plattan drivs från laddaren men batteriet knappt laddas; under 75 % släpps det. Högst en ändring
+  per minut; laddaren ur släpper direkt.
+- av: värdena tillbaka. Ett värde läses precis innan det sänks, och det är det som skrivs tillbaka
+  (kärnan sätter `input_current_limit` efter laddartypen när laddaren ansluts). De gamla står i
+  `/run/pekskal-batteriskydd` medan något är sänkt, så att nästa skal skriver tillbaka dem om
+  skalet dött; vid avslut skrivs de tillbaka.
+
+Skattningen är `voltage_ocv` (AXP288 räknar själv bort strömmen genom cellens inre resistans),
+annars `voltage_now` minus `current_now` gånger 150 mΩ medan det laddar, medelvärde över 1 min,
+genom samma Li-ion-kurva som fältets uppskattning. Kurvan är allmän, inte plattans cell: runt 80 %
+är den ungefär 12 mV per procent, så skattningen är på ungefär ±5 procentenheter när, och 80 %
+håller i praktiken batteriet någonstans mellan 75 och 85 %. Med skärmen av drar plattan mindre än
+500 mA, så den lägsta laddströmmen kan ändå ladda långsamt; då är taket på 4,1 V (~90 %) gränsen.
+Batterifältet visar en grön sköld i stället för blixten när skyddet håller tillbaka (80 %:
+regulatorn håller; 90 %: laddaren i och `status` inte Charging). Ändringarna loggas.
+
 Strömknappen (första `/dev/input/event*` med `KEY_POWER` som inte är pekskärmen eller
 volymknapparna, eller `--power DEV`; `--power ""` = rör den inte) tas ifrån logind med
 `EVIOCGRAB`, annars stänger logind av plattan vid ett tryck (`HandlePowerKey=poweroff`). Går det
@@ -247,10 +271,10 @@ inte att ta den skriver skalet en rad på stderr och låter knappen vara. Kort t
 skärmen av (DPMS) eller på igen. Medan den är av målas och flippas inget, appernas
 frame-callbacks stryps som för dolda appar och tryck på pekskärmen kastas; volymknapparna
 fungerar. Långt tryck (700 ms, medan knappen hålls): en meny mitt på skärmen med Starta om skalet,
-Starta om, Stäng av, Starta om ljudet, Labbläge: på/av, Rotation: auto/låst, Notisljud: på/av och
-Avbryt (tänder först om skärmen var av). Labbläge, Rotation och Notisljud växlar läget (se ovan och
-nedan) och menyn står
-kvar med det nya; liggande blir knapparna lägre så att menyn ryms. Ett kort tryck
+Starta om, Stäng av, Starta om ljudet, Labbläge: på/av, Rotation: auto/låst, Notisljud: på/av,
+Batteriskydd: av/80 %/90 % och Avbryt (tänder först om skärmen var av). Labbläge, Rotation,
+Notisljud och Batteriskydd växlar läget (se ovan och nedan) och menyn står
+kvar med det nya; liggande blir knapparna lägre (och mellanrummen halva) så att menyn ryms. Ett kort tryck
 eller Avbryt stänger den. De tre första valen skickar close till apparna och väntar tills de gått
 (högst 2 s). Starta om och
 Stäng av kör sedan `systemctl reboot` respektive `systemctl poweroff` (fork + exec, utdata till

@@ -1,8 +1,11 @@
 #include "battery.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "ui_shell.h"
 
@@ -27,12 +30,10 @@ int pk_battery_ocv_pct(long uv)
 	return 0;
 }
 
-/* Filen dir/name utan radslut i buf; -1 om den inte går att läsa. */
-static int read_str(const char *dir, const char *name, char *buf, size_t size)
+/* Första raden i path utan radslut i buf; -1 om den inte går att läsa. */
+static int read_line(const char *path, char *buf, size_t size)
 {
-	char path[PK_BAT_PATH_MAX + 32];
-	snprintf(path, sizeof(path), "%s/%s", dir, name);
-	FILE *f = fopen(path, "r");
+	FILE *f = fopen(path, "re");
 	if (!f)
 		return -1;
 	bool ok = fgets(buf, (int)size, f) != NULL;
@@ -41,6 +42,14 @@ static int read_str(const char *dir, const char *name, char *buf, size_t size)
 		return -1;
 	buf[strcspn(buf, "\n")] = 0;
 	return 0;
+}
+
+/* Filen dir/name utan radslut i buf; -1 om den inte går att läsa. */
+static int read_str(const char *dir, const char *name, char *buf, size_t size)
+{
+	char path[PK_BAT_PATH_MAX + 32];
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	return read_line(path, buf, size);
 }
 
 static long read_long(const char *dir, const char *name)
@@ -118,6 +127,132 @@ static void warn(struct pk_battery *b, int level, uint64_t now_us)
 		fprintf(b->log, "pekskal: %s\n", t);
 }
 
+/* ---- Batteriskyddet ---- */
+
+static const char *const knob[PK_BAT_GUARD_KNOBS] = { "constant_charge_voltage", "constant_charge_current",
+						      "input_current_limit" };
+static const long knob_low[PK_BAT_GUARD_KNOBS] = { PK_BAT_GUARD_CV, PK_BAT_GUARD_CC, PK_BAT_GUARD_ILIM };
+
+static int write_long(const char *dir, const char *name, long v)
+{
+	char path[PK_BAT_PATH_MAX + 32];
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	FILE *f = fopen(path, "we");
+	int ret = !f || fprintf(f, "%ld\n", v) < 0 ? -1 : 0;
+	if (f && fclose(f))
+		ret = -1;
+	return ret;
+}
+
+/* De sänkta värdenas gamla till guard_state, en rad 'namn värde' per värde; inget sänkt: bort. */
+static void guard_save(struct pk_battery *b)
+{
+	if (!b->guard_state[0])
+		return;
+	bool any = false;
+	for (int i = 0; i < PK_BAT_GUARD_KNOBS; i++)
+		any |= b->low[i];
+	if (!any) {
+		unlink(b->guard_state);
+		return;
+	}
+	FILE *f = fopen(b->guard_state, "we");
+	if (!f) {
+		if (b->log)
+			fprintf(b->log, "pekskal: %s: %s (laddarens värden återställs inte om skalet dör)\n",
+				b->guard_state, strerror(errno));
+		return;
+	}
+	for (int i = 0; i < PK_BAT_GUARD_KNOBS; i++)
+		if (b->low[i])
+			fprintf(f, "%s %ld\n", knob[i], b->back[i]);
+	fclose(f);
+}
+
+/* Sänk värde i (det gamla läses först) eller skriv tillbaka det gamla. 1 = redan så lågt, inget
+ * gjort; -1 om en sänkning inte gick. */
+static int knob_set(struct pk_battery *b, int i, bool lower)
+{
+	long from = lower ? read_long(b->ctl, knob[i]) : knob_low[i], to = lower ? knob_low[i] : b->back[i];
+	if (lower && from >= 0 && from <= to) /* inget att sänka eller skriva tillbaka */
+		return 1;
+	if (from < 0 || write_long(b->ctl, knob[i], to)) {
+		if (b->log)
+			fprintf(b->log, "pekskal: batteriskydd: %s/%s går inte att %s: %s\n", b->ctl, knob[i],
+				lower ? "sänka" : "sätta tillbaka", strerror(errno));
+		if (!lower)
+			b->low[i] = false; /* ger upp: försöker inte igen varje läsning */
+		return lower ? -1 : 0;
+	}
+	if (b->log)
+		fprintf(b->log, "pekskal: batteriskydd: %s %ld → %ld\n", knob[i], from, to);
+	if (lower)
+		b->back[i] = from;
+	b->low[i] = lower;
+	return 0;
+}
+
+/* Laddarens värden efter guard och held. Går en sänkning inte blir skyddet av (inte sparat). */
+static void guard_apply(struct pk_battery *b)
+{
+	bool changed = false;
+	for (int i = 0; i < PK_BAT_GUARD_KNOBS; i++) {
+		bool want = b->guard && (i == 0 || b->holding);
+		if (want == b->low[i])
+			continue;
+		int r = knob_set(b, i, want);
+		changed |= r <= 0;
+		if (r < 0) {
+			if (b->log)
+				fprintf(b->log, "pekskal: batteriskydd av: laddaren går inte att styra\n");
+			b->guard = 0;
+			b->holding = false;
+			i = -1; /* allt som hann sänkas tillbaka */
+		}
+	}
+	if (changed)
+		guard_save(b);
+}
+
+/* Regulatorn och laddarens värden efter senaste läsningen (gest, online, status). */
+static void guard_step(struct pk_battery *b, uint64_t now_us)
+{
+	/* Har kärnan satt ett sänkt värde på nytt är det nya det gamla. */
+	bool reset = false;
+	for (int i = 0; i < PK_BAT_GUARD_KNOBS; i++) {
+		long v = b->low[i] ? read_long(b->ctl, knob[i]) : -1;
+		if (v >= 0 && v != knob_low[i]) {
+			if (b->log)
+				fprintf(b->log, "pekskal: batteriskydd: %s är %ld igen\n", knob[i], v);
+			b->back[i] = v;
+			b->low[i] = false;
+			reset = true;
+		}
+	}
+	if (reset)
+		guard_save(b);
+	bool hold = b->holding;
+	bool off = b->guard != PK_BAT_GUARD_HOLD || b->online != 1;
+	if (off)
+		hold = false;
+	else if (b->gest >= PK_BAT_GUARD_HOLD)
+		hold = true;
+	else if (b->gest >= 0 && b->gest < PK_BAT_GUARD_RESUME)
+		hold = false;
+	/* Högst en ändring per minut, utom när skyddet eller laddaren släpper. */
+	if (hold != b->holding && (off || !b->held_at || now_us - b->held_at >= PK_BAT_GUARD_GAP_US)) {
+		if (b->log && !off)
+			fprintf(b->log, "pekskal: batteriskydd: ~%d %%, laddningen %s\n", b->gest,
+				hold ? "hålls tillbaka" : "släpps");
+		if (!off)
+			b->held_at = now_us;
+		b->holding = hold;
+	}
+	guard_apply(b);
+	pk_home_set_battery_guard(b->home, b->online == 1 && b->guard &&
+					   (b->holding || (b->guard == 90 && strcmp(b->status, "Charging"))));
+}
+
 static void update(struct pk_battery *b, uint64_t now_us)
 {
 	int cap = (int)read_long(b->dir, "capacity");
@@ -190,6 +325,14 @@ static void update(struct pk_battery *b, uint64_t now_us)
 	else if (b->pct < PK_BAT_LOW && !b->warned)
 		warn(b, PK_BAT_LOW, now_us);
 	pk_home_set_battery(b->home, b->pct, b->est >= 0, b->charging, !b->charging && b->pct < PK_BAT_LOW);
+
+	/* Skyddets skattning: under laddning är voltage_now förhöjd av strömmen genom cellen. */
+	long g = uv;
+	if (uv > 0 && !strcmp(src, "voltage_now") && b->charging)
+		g -= labs(read_long(b->dir, "current_now")) * PK_BAT_GUARD_MOHM / 1000;
+	b->gest = g > 0 ? pk_battery_ocv_pct(g) : -1;
+	if (b->ctl[0])
+		guard_step(b, now_us);
 }
 
 int pk_battery_init(struct pk_battery *b, struct pk_ui *ui, const char *root, FILE *log, uint64_t now_us)
@@ -197,13 +340,83 @@ int pk_battery_init(struct pk_battery *b, struct pk_ui *ui, const char *root, FI
 	memset(b, 0, sizeof(*b));
 	b->home = &ui->home;
 	b->log = log;
-	b->capacity = b->online = b->est = b->pct = -1;
+	b->capacity = b->online = b->est = b->pct = b->gest = -1;
 	if (pk_note_init(&b->note, ui->comp, ui->font, &ui->home.m, ui->home.line.y + ui->home.line.h))
 		return -1;
 	find(b, root);
 	if (b->dir[0])
 		pk_battery_tick(b, now_us);
 	return 0;
+}
+
+void pk_battery_guard_load(struct pk_battery *b, const char *path, const char *state, uint64_t now_us)
+{
+	if (path)
+		snprintf(b->guard_path, sizeof(b->guard_path), "%s", path);
+	if (state)
+		snprintf(b->guard_state, sizeof(b->guard_state), "%s", state);
+	char v[16];
+	b->guard = 0;
+	if (b->guard_path[0] && !read_line(b->guard_path, v, sizeof(v)))
+		b->guard = !strcmp(v, "80") ? 80 : !strcmp(v, "90") ? 90 : 0;
+	for (int i = 0; i < b->ncharger && !b->ctl[0]; i++)
+		if (read_long(b->charger[i], knob[0]) > 0)
+			snprintf(b->ctl, sizeof(b->ctl), "%s", b->charger[i]);
+	if (b->log)
+		fprintf(b->log, "pekskal: batteriskydd %s%s%s\n", b->guard ? (b->guard == 80 ? "80 %" : "90 %") : "av",
+			b->ctl[0] ? ", laddaren " : ", ingen laddare att styra", b->ctl);
+	FILE *f = b->guard_state[0] && b->ctl[0] ? fopen(b->guard_state, "re") : NULL;
+	if (f) {
+		char line[128], name[64];
+		long val;
+		while (fgets(line, sizeof(line), f))
+			for (int i = 0; i < PK_BAT_GUARD_KNOBS; i++)
+				if (sscanf(line, "%63s %ld", name, &val) == 2 && !strcmp(name, knob[i])) {
+					b->low[i] = true;
+					b->back[i] = val;
+				}
+		fclose(f);
+		if (b->log)
+			fprintf(b->log, "pekskal: %s finns (skalet dog med batteriskyddet på)\n", b->guard_state);
+	}
+	if (b->ctl[0])
+		guard_step(b, now_us);
+}
+
+int pk_battery_set_guard(struct pk_battery *b, int pct, uint64_t now_us)
+{
+	if (pct != 0 && pct != 80 && pct != 90)
+		return -1;
+	if (b->log)
+		fprintf(b->log, "pekskal: batteriskydd %s\n", pct ? (pct == 80 ? "80 %" : "90 %") : "av");
+	b->guard = pct;
+	b->held_at = 0; /* regulatorn får ändra direkt */
+	if (b->ctl[0])
+		guard_step(b, now_us);
+	if (!b->guard_path[0])
+		return 0;
+	char dir[PK_BAT_PATH_MAX];
+	snprintf(dir, sizeof(dir), "%s", b->guard_path);
+	char *slash = strrchr(dir, '/');
+	if (slash && slash != dir) {
+		*slash = 0;
+		mkdir(dir, 0755);
+	}
+	FILE *f = fopen(b->guard_path, "we");
+	int ret = !f || fprintf(f, "%s\n", pct ? (pct == 80 ? "80" : "90") : "av") < 0 ? -1 : 0;
+	if (f && fclose(f))
+		ret = -1;
+	if (ret && b->log)
+		fprintf(b->log, "pekskal: %s: %s, batteriskyddet sparas inte\n", b->guard_path, strerror(errno));
+	return ret;
+}
+
+void pk_battery_finish(struct pk_battery *b)
+{
+	b->guard = 0;
+	b->holding = false;
+	if (b->ctl[0])
+		guard_apply(b);
 }
 
 void pk_battery_set_asleep(struct pk_battery *b, bool asleep, uint64_t now_us)
