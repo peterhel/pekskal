@@ -24,6 +24,7 @@
 #include "ui_toast.h"
 #include "ui_vol.h"
 #include "ui_shell.h"
+#include "wl_server.h"
 #include "zones.h"
 
 #define FONT "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -1316,6 +1317,7 @@ static void test_applist(void)
 			   "Alla|alla|icon=alla|ljud|#010203|landscape\n"
 			   "Mus|mus| mus |landscape\n"
 			   "Mus2|mus2|Mus\n"
+
 			   "Kat|kat| kat=spel |#123456|landscape\n"
 			   "Kat2|kat2|icon=x|kat= Verktyg för text |ljud\n"
 			   "Kat3|kat3|kat=\n"
@@ -1334,7 +1336,8 @@ static void test_applist(void)
 	CHECK(!strcmp(l.a[12].cat, "Verktyg för text") && l.a[12].audio && !strcmp(l.a[12].icon, "x"));
 	for (int i = 0; i < 11; i++)
 		CHECK(!l.a[i].cat[0]);
-	CHECK(l.a[10].mouse && l.a[10].landscape && !l.a[10].audio && !strcmp(l.a[10].cmd, "mus"));
+	CHECK(l.a[10].mouse == PK_MOUSE_HOVER && !l.a[10].mouse_mm && l.a[10].landscape && !l.a[10].audio &&
+	      !strcmp(l.a[10].cmd, "mus"));
 	for (int i = 0; i < 10; i++)
 		CHECK(!l.a[i].mouse);
 	CHECK(l.a[5].audio && !l.a[5].landscape && !l.a[5].has_color && !strcmp(l.a[5].cmd, "film"));

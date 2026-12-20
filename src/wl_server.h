@@ -4,7 +4,7 @@
  * (MAXIMIZED, eller FULLSCREEN efter set_fullscreen), zwp_text_input_v3 (pk_wl_set_text_cb),
  * wl_seat med wl_touch, wl_keyboard och wl_pointer (bara för klienter utan wl_touch: ett finger
  * blir vänster musknapp, med enter före och leave efter varje tryck; i musläge, pk_wl_set_mouse,
- * klick, högerklick och drag), xdg_activation_v1 (pk_wl_set_activate_cb) och zwp_linux_dmabuf_v1
+ * en pekare som svävar, klick, högerklick och drag), xdg_activation_v1 (pk_wl_set_activate_cb) och zwp_linux_dmabuf_v1
  * om pk_wl_enable_dmabuf (wl_dmabuf.h).
  *
  * Servern vet inget om vridning: skärmen vrids i kompositorn (surface.h), och den visade klienten
@@ -31,9 +31,20 @@
 #include "touch.h"
 
 /* Musläge: ett tryck som ligger still så här länge blir ett högerklick; ett som rör sig så här
- * långt blir ett drag. */
+ * långt har rört sig (ett drag, eller i PK_MOUSE_HOVER ingen klick); i PK_MOUSE_HOVER är ett
+ * tryck som släpps innan PK_WL_TAP_MS ett klick. PK_WL_LIFT_MM: '|mus=höjd'. */
 #define PK_WL_LONG_PRESS_MS 500
 #define PK_WL_SLOP_MM 3
+#define PK_WL_TAP_MS 300
+#define PK_WL_LIFT_MM 10
+#define PK_WL_LIFT_MAX_MM 40
+
+/* Musläge för en klient (pk_wl_set_mouse). */
+enum pk_mouse {
+	PK_MOUSE_OFF,
+	PK_MOUSE_HOVER, /* '|mus': svep flyttar pekaren, tryck klickar */
+	PK_MOUSE_DRAG,  /* '|mus=drag': svep drar med vänster knapp nere */
+};
 
 struct pk_wl;
 struct wl_client;
@@ -149,13 +160,23 @@ void pk_wl_set_asleep(struct pk_wl *wl, bool asleep);
 void pk_wl_configure(struct pk_wl *wl);
 
 /*
- * Klienten c i musläge (on, '|mus' i applistan) eller inte: i musläge annonseras ingen wl_touch
- * (sätet skickar nya capabilities) och pek går till wl_pointer: ett kort tryck är ett
- * vänsterklick där fingret gick ned, ett som ligger still PK_WL_LONG_PRESS_MS ett högerklick
- * (direkt, fingret är fortfarande nere), och ett som rör sig PK_WL_SLOP_MM ett drag med vänster
- * knapp nere. Enter och leave runt varje tryck som annars.
+ * Klienten c i musläge (mode, '|mus' i applistan) eller inte (PK_MOUSE_OFF): i musläge annonseras
+ * ingen wl_touch (sätet skickar nya capabilities) och pek går till wl_pointer.
+ *
+ * PK_MOUSE_HOVER: pekaren följer fingret utan knapp och stannar där när fingret lyfts (ingen
+ * leave förrän klienten döljs, avbryts eller får en ny toplevel). Ett tryck flyttar först
+ * pekaren dit (motion); släpps det inom PK_WL_TAP_MS utan att ha rört sig PK_WL_SLOP_MM är det
+ * ett vänsterklick där pekaren är, ligger det still PK_WL_LONG_PRESS_MS ett högerklick (direkt).
+ * Ett svep klickar inte. Två fingrar: släpps det första utan att något rört sig är det ett
+ * högerklick; rör sig något av dem är det ett drag med vänster knapp nere, pekaren efter det
+ * första fingret, tills ett av dem lyfts. lift_mm > 0: pekaren hamnar så många mm ovanför
+ * fingret (i appens upp), så att fingret inte skymmer det som pekas på.
+ *
+ * PK_MOUSE_DRAG: ett kort tryck är ett vänsterklick där fingret gick ned, ett som ligger still
+ * PK_WL_LONG_PRESS_MS ett högerklick (direkt, fingret är fortfarande nere), och ett som rör sig
+ * PK_WL_SLOP_MM ett drag med vänster knapp nere. Enter och leave runt varje tryck som annars.
  */
-void pk_wl_set_mouse(struct pk_wl *wl, struct wl_client *c, bool on);
+void pk_wl_set_mouse(struct pk_wl *wl, struct wl_client *c, enum pk_mouse mode, int lift_mm);
 
 /*
  * Pek i skärmkoordinater. true = händelsen gick till klienten och skalet ska låta bli den.

@@ -1,4 +1,5 @@
 #include "applist.h"
+#include "wl_server.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -93,7 +94,7 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 		} else if (!strcmp(opt, "ljud")) {
 			d.audio = true;
 		} else if (!strcmp(opt, "mus")) {
-			d.mouse = true;
+			d.mouse = PK_MOUSE_HOVER;
 		} else if (!strcmp(opt, "bakgrund")) {
 			d.background = true;
 		} else if (!strcmp(opt, "vaken")) {
