@@ -48,14 +48,16 @@ static void update_tile(struct pk_app_entry *e)
 static void clear_entry(struct pk_app_entry *e)
 {
 	struct pk_app *a = e->a;
-	struct wl_event_source *lt = e->launch_timer, *ct = e->close_timer, *gt = e->group_timer;
+	struct wl_event_source *lt = e->launch_timer, *ct = e->close_timer, *gt = e->group_timer, *st = e->start_timer;
 	if (lt)
 		wl_event_source_timer_update(lt, 0);
 	if (ct)
 		wl_event_source_timer_update(ct, 0);
 	if (gt)
 		wl_event_source_timer_update(gt, 0);
-	*e = (struct pk_app_entry){ .a = a, .launch_timer = lt, .close_timer = ct, .group_timer = gt };
+	if (st)
+		wl_event_source_timer_update(st, 0);
+	*e = (struct pk_app_entry){ .a = a, .launch_timer = lt, .close_timer = ct, .group_timer = gt, .start_timer = st };
 	pk_home_set_tile(&a->ui->home, index_of(a, e), NULL, 0);
 }
 
@@ -391,6 +393,16 @@ static void thaw(struct pk_app_entry *e)
 	e->frozen = false;
 }
 
+/* Frys e om den får frysas (startad i en cgroup, inte '|bakgrund', stängs inte). */
+static void freeze(struct pk_app_entry *e)
+{
+	if (!e->pid || e->frozen || e->background || !e->in_cg || e->closing)
+		return;
+	e->frozen = !pk_cg_freeze(e->a->cg, index_of(e->a, e), true);
+	if (e->frozen)
+		fprintf(stderr, "pekskal: fryser %s\n", e->name);
+}
+
 int pk_app_freeze(struct pk_app *a, bool frozen)
 {
 	int n = 0;
@@ -403,10 +415,8 @@ int pk_app_freeze(struct pk_app *a, bool frozen)
 			thaw(e);
 		} else if (e->unknown && e->client) {
 			fprintf(stderr, "pekskal: %s (en klient som skalet inte startat) fryses inte\n", e->name);
-		} else if (e->pid && !e->frozen && !e->background && e->in_cg && !e->closing) {
-			e->frozen = !pk_cg_freeze(a->cg, i, true);
-			if (e->frozen)
-				fprintf(stderr, "pekskal: fryser %s\n", e->name);
+		} else {
+			freeze(e);
 		}
 		n += e->frozen;
 	}
@@ -556,6 +566,7 @@ static void launch(struct pk_app_entry *e, bool show, const char *url)
 		fprintf(stderr, "pekskal: %s: kommandot med länken är för långt, startas inte\n", e->name);
 		return;
 	}
+	e->started_us = pk_now_us();
 	int sv[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv)) {
 		perror("pekskal: socketpair");
@@ -661,6 +672,42 @@ static void open_waiting(struct pk_app_entry *e)
 	e->open_url[0] = 0;
 	if (e->cmd[0] && e->a->can_launch)
 		launch(e, true, url);
+}
+
+static void autostart(struct pk_app_entry *e);
+
+static int on_start_timeout(void *data)
+{
+	autostart(data);
+	return 0;
+}
+
+/* Om autostart_ms (från förra starten). */
+static void autostart_later(struct pk_app_entry *e, int ms)
+{
+	if (!e->start_timer)
+		e->start_timer = pk_wl_add_timer(e->a->wl, on_start_timeout, e);
+	if (e->start_timer)
+		wl_event_source_timer_update(e->start_timer, ms > 0 ? ms : 1);
+}
+
+/* '|autostart' och kör inte: starta dold nu, eller när autostart_ms gått sedan förra starten. */
+static void autostart(struct pk_app_entry *e)
+{
+	struct pk_app *a = e->a;
+	if (!e->used || !e->autostart || e->unknown || !e->cmd[0] || !a->can_launch || running(e))
+		return;
+	uint64_t now = pk_now_us(), next = e->started_us + (uint64_t)a->autostart_ms * 1000;
+	if (e->started_us && now < next) {
+		autostart_later(e, (int)((next - now + 999) / 1000));
+		return;
+	}
+	fprintf(stderr, "pekskal: startar %s (autostart)\n", e->name);
+	launch(e, false, NULL);
+	if (!running(e))
+		autostart_later(e, a->autostart_ms);
+	else if (a->asleep)
+		freeze(e); /* som om den kört när skärmen släcktes */
 }
 
 static void on_map(void *data, struct wl_client *c, bool mapped)
@@ -774,6 +821,7 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 		return;
 	update_tile(e);
 	open_waiting(e);
+	autostart(e);
 }
 
 static bool running(const struct pk_app_entry *e)
@@ -806,6 +854,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->awake = d->awake;
 	e->wake = d->wake;
 	e->no_kbd = d->no_kbd;
+	e->autostart = d->autostart;
 	e->link = d->link;
 	if (e->client)
 		pk_wl_set_mouse(a->wl, e->client, e->mouse);
@@ -872,6 +921,8 @@ void pk_app_update_apps(struct pk_app *a, const struct pk_applist *l)
 	/* Var listan tom vid start är användaren inte prövad än. */
 	if (!a->can_launch && l->n > out && a->user_name)
 		a->can_launch = pk_launch_user(&a->user, a->user_name) == 0;
+	for (int i = 0; i < PK_APP_MAX; i++)
+		autostart(&a->e[i]);
 }
 
 int pk_app_set_apps(struct pk_app *a, const struct pk_applist *l, const char *user)
@@ -910,7 +961,9 @@ void pk_app_finish(struct pk_app *a)
 			wl_event_source_remove(e->close_timer);
 		if (e->group_timer)
 			wl_event_source_remove(e->group_timer);
-		e->launch_timer = e->close_timer = e->group_timer = NULL;
+		if (e->start_timer)
+			wl_event_source_remove(e->start_timer);
+		e->launch_timer = e->close_timer = e->group_timer = e->start_timer = NULL;
 	}
 	if (!a->wl) /* main kom aldrig så långt som till pk_app_init */
 		return;
@@ -952,6 +1005,7 @@ static void processes_gone(struct pk_app_entry *e)
 	if (!clear_if_gone(e)) {
 		update_tile(e);
 		open_waiting(e);
+		autostart(e);
 	}
 }
 
@@ -1058,7 +1112,7 @@ static void on_text(void *data, struct wl_client *c, enum pk_wl_text ev, uint32_
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log)
 {
 	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .pending = -1, .loading = -1, .launch_ms = PK_APP_LAUNCH_MS,
-			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .remap_ms = PK_APP_REMAP_MS, .fail_ms = PK_APP_FAIL_MS, .group_ms = PK_APP_GROUP_MS, .ping_ms = PK_APP_PING_MS,
+			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .remap_ms = PK_APP_REMAP_MS, .fail_ms = PK_APP_FAIL_MS, .group_ms = PK_APP_GROUP_MS, .ping_ms = PK_APP_PING_MS, .autostart_ms = PK_APP_AUTOSTART_MS,
 			      .audio_sock = PK_APP_AUDIO_SOCK, .recent_ms = PK_RECENT_SAVE_MS };
 	for (int i = 0; i < PK_APP_MAX; i++)
 		a->e[i].a = a;

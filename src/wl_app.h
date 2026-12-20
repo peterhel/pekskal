@@ -75,7 +75,13 @@
  *   recent_ms och i pk_app_finish; utan sökväg sparas inget;
  * - med cgroups (pk_app.cg) startas varje app i en egen cgroup (cgroup.h), och pk_app_freeze
  *   fryser dem när skärmen släcks, utom appar med '|bakgrund'. En klient som skalet inte startat
- *   fryses inte (en rad på stderr). En app som stängs tinas först.
+ *   fryses inte (en rad på stderr). En app som stängs tinas först;
+ * - en app med '|autostart' startas dold när listan sätts (skalets start) eller får flaggan medan
+ *   skalet kör: ingen laddare, och den visas inte när den mappar (utom om den ber om det, '|väck').
+ *   Ett tryck på rutan visar den. Går den (dör, eller stängs med ×) startas den dold igen, högst en
+ *   gång per autostart_ms räknat från förra starten (också en start från rutan). Den fryses som
+ *   andra appar utan '|bakgrund', också när den startas om med skärmen av, och räknas som körande
+ *   för '|vaken' (pk_app_awake).
  */
 #ifndef PK_WL_APP_H
 #define PK_WL_APP_H
@@ -99,6 +105,7 @@
 #define PK_APP_FAIL_MS 3000
 #define PK_APP_GROUP_MS 500 /* hur ofta en grupp vars första process gått prövas */
 #define PK_APP_PING_MS 2000 /* första processen död: så länge klienten får vänta med sin pong */
+#define PK_APP_AUTOSTART_MS 30000 /* '|autostart': högst en start per så lång tid */
 #define PK_APP_MAX PK_HOME_TILES_MAX
 #define PK_APP_UNKNOWN_NAME "okänd"
 #define PK_APP_AUDIO_SOCK "/run/pkspelare.sock" /* pkspelare.socket (apps/musik) */
@@ -123,6 +130,8 @@ struct pk_app_entry {
 	bool awake;               /* '|vaken' i applistan: ingen suspend medan den kör */
 	bool wake;                /* '|väck' i applistan: får visa sig utan giltig token (wake.h) */
 	bool no_kbd;              /* '|utantgb' i applistan: startar med tangentbordet dolt */
+	bool autostart;           /* '|autostart' i applistan: startas dold, och igen när den gått */
+	uint64_t started_us;      /* senaste starten (pk_now_us), 0 = ingen */
 	bool link;                /* '|länk' i applistan: öppnar länkar (pk_app_open) */
 	char open_url[PK_APP_URL_MAX]; /* startas med den här länken när den gått (pk_app_open), "" = ingen */
 	bool kbd_hidden;          /* stående: tangentbordet dolt med Tgb, appytan går till nederkanten */
@@ -138,7 +147,7 @@ struct pk_app_entry {
 				   * än (klienten kan vara död); 0 = ingen */
 	bool in_cg;               /* startad i en egen cgroup (pk_app.cg) */
 	bool frozen;              /* dess cgroup är fryst */
-	struct wl_event_source *launch_timer, *close_timer, *group_timer;
+	struct wl_event_source *launch_timer, *close_timer, *group_timer, *start_timer;
 };
 
 struct pk_app {
@@ -163,7 +172,7 @@ struct pk_app {
 	struct pk_app_entry *adding; /* under launch: klienten som ansluter är den här appens */
 	struct pk_launch_user user;
 	const char *user_name; /* från pk_app_set_apps; ska leva lika länge som appen */
-	int launch_ms, close_ms, term_ms, remap_ms, fail_ms, group_ms, ping_ms; /* PK_APP_*_MS; tester kortar dem */
+	int launch_ms, close_ms, term_ms, remap_ms, fail_ms, group_ms, ping_ms, autostart_ms; /* PK_APP_*_MS; tester kortar dem */
 	struct wl_event_source *remap_timer; /* den visade har avkartats: Hem när den löper ut */
 	const char *audio_sock; /* PK_APP_AUDIO_SOCK; NULL = skicka inget */
 	struct pk_cgroup *cg;   /* apparnas cgroups, NULL = inga (fryses inte) */

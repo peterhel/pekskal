@@ -4603,6 +4603,99 @@ static void test_loader(void)
 		unlink(rep[i]);
 }
 
+/*
+ * '|autostart': appen startas dold när listan sätts (ingen laddare, inte visad när den mappar) och
+ * räknas för '|vaken'; ett tryck på rutan visar den. Stängd med × eller dödad startas den dold igen,
+ * tidigast autostart_ms efter förra starten. Utan flaggan (listan läst om) startas den inte igen.
+ */
+static void test_app_autostart(void)
+{
+	if (app_rig_open())
+		return;
+	S.app.autostart_ms = 300;
+	S.app.close_ms = 200;
+	char cwd[256], conf[1024], rep[128];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/auto.txt", rundir);
+	snprintf(conf, sizeof(conf), "Tel|exec %s/launch_client -c 808080 %s|autostart|vaken\n"
+		 "Annan|exec %s/launch_client %s\n", cwd, rep, cwd, rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	struct pk_app_entry *e = &S.app.e[0];
+	pid_t pid = e->pid;
+	CHECK(pid > 0);
+	CHECK_EQ(S.app.e[1].pid, 0);
+	CHECK(S.app.loading < 0 && S.app.cur < 0 && S.app.pending < 0);
+	CHECK(pk_app_awake(&S.app) && !strcmp(pk_app_awake(&S.app), "Tel"));
+	RUN_UNTIL(e->client && pk_wl_client_mapped(S.wl, e->client), 3000);
+	CHECK(e->client && pk_wl_client_mapped(S.wl, e->client));
+	CHECK(!e->launching);
+	CHECK(S.app.cur < 0 && S.app.loading < 0);
+	CHECK(S.ui.home.tile[0].running);
+
+	/* Rutan visar den redan startade appen. */
+	tap_tile(0);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(e->pid, pid);
+
+	/* × stänger; den startas dold igen, inte förrän autostart_ms efter förra starten. */
+	uint64_t t0 = e->started_us;
+	tap_close();
+	CHECK(S.app.cur < 0);
+	RUN_UNTIL(!e->pid, 2000);
+	CHECK_EQ(e->pid, 0);
+	CHECK(!pk_app_awake(&S.app));
+	RUN_UNTIL(e->pid, 2000);
+	CHECK(e->pid > 0 && e->pid != pid);
+	CHECK(e->started_us - t0 >= 300 * 1000);
+	CHECK(S.app.cur < 0 && S.app.loading < 0);
+	pid = e->pid;
+
+	/* Dödad: samma sak. */
+	RUN_UNTIL(e->client && pk_wl_client_mapped(S.wl, e->client), 3000);
+	t0 = e->started_us;
+	kill(-pid, SIGKILL);
+	RUN_UNTIL(!e->pid, 2000);
+	CHECK_EQ(e->pid, 0);
+	RUN_UNTIL(e->pid, 2000);
+	CHECK(e->pid > 0 && e->pid != pid);
+	CHECK(e->started_us - t0 >= 300 * 1000);
+	CHECK(S.app.cur < 0 && S.app.loading < 0);
+	pid = e->pid;
+
+	/* Flaggan borttagen: dödad stannar den död. */
+	l.n = 0;
+	snprintf(conf, sizeof(conf), "Tel|exec %s/launch_client -c 808080 %s\n", cwd, rep);
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
+	pk_app_update_apps(&S.app, &l);
+	CHECK(!e->autostart);
+	kill(-pid, SIGKILL);
+	RUN_UNTIL(!e->pid, 2000);
+	CHECK_EQ(e->pid, 0);
+	RUN_UNTIL(e->pid, 700);
+	CHECK_EQ(e->pid, 0);
+
+	/* Flaggan tillbaka medan skalet kör: startas dold direkt (förra starten är gammal nog). */
+	l.n = 0;
+	snprintf(conf, sizeof(conf), "Tel|exec %s/launch_client -c 808080 %s|autostart\n", cwd, rep);
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
+	pk_app_update_apps(&S.app, &l);
+	CHECK(e->pid > 0);
+	CHECK(S.app.cur < 0 && S.app.loading < 0);
+	pid = e->pid;
+	l.n = 0;
+	pk_app_update_apps(&S.app, &l); /* borttagen: okänd, startas inte igen */
+	kill(-pid, SIGKILL);
+	RUN_UNTIL(!e->used, 2000);
+	CHECK(!e->used);
+	while (waitpid(-1, NULL, WNOHANG) > 0)
+		;
+	app_rig_close();
+	unlink(rep);
+}
+
 int main(void)
 {
 	snprintf(rundir, sizeof(rundir), "/tmp/pekskal-test-XXXXXX");
@@ -4662,6 +4755,7 @@ int main(void)
 	test_close_same_tap();
 	test_launch_token();
 	test_app_group();
+	test_app_autostart();
 	test_apps_reload();
 	test_apps_recent();
 	test_listen_default();
