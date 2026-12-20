@@ -68,6 +68,8 @@
  * - Windows-knappen på hemmet gör ingenting. Tangenten går aldrig till appen;
  * - en app med '|mus' får pek som mus (pk_wl_set_mouse): tryck = vänsterklick, långt tryck =
  *   högerklick, drag = vänster nere; ändras flaggan i listan gäller det direkt;
+ * - en app med '|skala=N' får en appyta N gånger mindre och dess bild skalas upp N gånger
+ *   (pk_wl_set_scale); ändras flaggan i listan gäller det direkt;
  * - när en app med '|ljud' startas (inte när en som redan kör visas) får pkspelare 'release' på
  *   audio_sock: den släpper ljudkortet och avslutar sig, så att libmpv och ffmpeg (~54 MB) går
  *   tillbaka. Skalet väntar inte på svaret; ett fel (ingen pkspelare) blir en rad på stderr;
@@ -127,6 +129,7 @@ struct pk_app_entry {
 	bool portrait;            /* '|stående' i applistan */
 	bool audio;               /* '|ljud' i applistan */
 	bool mouse;               /* '|mus' i applistan */
+	int scale;                /* '|skala=N' i applistan, 0 = ingen */
 	bool background;          /* '|bakgrund' i applistan: fryses inte när skärmen släcks */
 	bool awake;               /* '|vaken' i applistan: ingen suspend medan den kör */
 	bool wake;                /* '|väck' i applistan: får visa sig utan giltig token (wake.h) */

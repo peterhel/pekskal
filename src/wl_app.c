@@ -17,6 +17,13 @@
 
 #define UNKNOWN_COLOR 0xa0a0a0
 
+/* Applistans flaggor som servern håller per klient: '|mus' och '|skala=N'. */
+static void set_client_flags(struct pk_app *a, struct wl_client *c, const struct pk_app_entry *e)
+{
+	pk_wl_set_mouse(a->wl, c, e->mouse);
+	pk_wl_set_scale(a->wl, c, e->scale);
+}
+
 static int index_of(struct pk_app *a, struct pk_app_entry *e)
 {
 	return (int)(e - a->e);
@@ -584,7 +591,7 @@ static void launch(struct pk_app_entry *e, bool show, const char *url)
 	e->client = c;
 	e->kbd_hidden = e->no_kbd;
 	e->text_input = false;
-	pk_wl_set_mouse(a->wl, c, e->mouse);
+	set_client_flags(a, c, e);
 	if (e->audio && a->audio_sock)
 		pk_app_release_audio(a->audio_sock);
 	char cg[PK_CG_PATH_MAX + 16];
@@ -727,7 +734,7 @@ static void on_map(void *data, struct wl_client *c, bool mapped)
 		e->ping_us = 0;
 		e->kbd_hidden = e->no_kbd;
 		e->text_input = false;
-		pk_wl_set_mouse(a->wl, c, e->mouse);
+		set_client_flags(a, c, e);
 	}
 	if (!e)
 		return;
@@ -790,14 +797,14 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 		/* Appen har redan en klient: den nya blir appens när den mappar (on_map), ingen egen ruta. */
 		fprintf(stderr, "pekskal: en till klient från %s:s processgrupp %d ansluter\n", own->name,
 			(int)own->pid);
-		pk_wl_set_mouse(a->wl, c, own->mouse);
+		set_client_flags(a, c, own);
 		return;
 	}
 	if (own) {
 		fprintf(stderr, "pekskal: en klient från %s:s processgrupp %d ansluter, den blir appens\n", own->name,
 			(int)own->pid);
 		own->client = c;
-		pk_wl_set_mouse(a->wl, c, own->mouse);
+		set_client_flags(a, c, own);
 		update_tile(own);
 		return;
 	}
@@ -877,6 +884,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->portrait = d->portrait;
 	e->audio = d->audio;
 	e->mouse = d->mouse;
+	e->scale = d->scale;
 	e->background = d->background;
 	e->awake = d->awake;
 	e->wake = d->wake;
@@ -885,7 +893,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->link = d->link;
 	e->quiet = d->quiet;
 	if (e->client)
-		pk_wl_set_mouse(a->wl, e->client, e->mouse);
+		set_client_flags(a, e->client, e);
 	if (same)
 		return;
 	pk_home_set_tile(h, i, e->name, e->color);
