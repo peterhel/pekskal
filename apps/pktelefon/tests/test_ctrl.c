@@ -1,6 +1,6 @@
 /*
  * bclient.c mot en falsk ctrl_tcp-server (testet själv, TCP på 127.0.0.1 och en ledig port):
- * anslutning och reginfo, meddelanden i bitar och flera i samma läsning, kommandon ut, avbrott och
+ * anslutning, reginfo och listcalls, meddelanden i bitar och flera i samma läsning, kommandon ut, avbrott och
  * ny anslutning, trasig netstring, och startskriptet när ingen svarar (körs en gång, sedan
  * ansluter klienten tätt när servern kommit upp, utan att rapportera ett avbrott emellan).
  */
@@ -137,6 +137,8 @@ static void test_basic(void)
 	char cmd[512] = "";
 	CHECK(read_cmd(c, conn, cmd, sizeof(cmd), 1000) == 0);
 	CHECK(!strcmp(cmd, "{\"command\":\"reginfo\",\"token\":\"reginfo\"}"));
+	CHECK(read_cmd(c, conn, cmd, sizeof(cmd), 1000) == 0);
+	CHECK(!strcmp(cmd, "{\"command\":\"listcalls\",\"token\":\"listcalls\"}"));
 
 	/* Ett svar i tre bitar, sedan två händelser i samma sändning. */
 	const char *resp = "{\"response\":true,\"ok\":true,\"data\":\"> sip:x@y OK\",\"token\":\"reginfo\"}";
@@ -184,6 +186,7 @@ static void test_basic(void)
 	PUMP_UNTIL(c, lfd, &conn, R.ups == 2 && conn >= 0, 3000);
 	CHECK(R.ups == 2 && conn >= 0);
 	CHECK(read_cmd(c, conn, cmd, sizeof(cmd), 1000) == 0 && strstr(cmd, "reginfo"));
+	CHECK(read_cmd(c, conn, cmd, sizeof(cmd), 1000) == 0 && strstr(cmd, "listcalls"));
 
 	/* Trasig netstring: förbindelsen stängs och tas upp igen. */
 	put(conn, "12x:");

@@ -122,6 +122,8 @@ static void connected(struct pt_bclient *c)
 	fprintf(stderr, "pktelefon: ansluten till baresip\n");
 	c->cb.link(c->cb.data, true);
 	pt_bclient_send(c, "reginfo", NULL, PT_TOK_REGINFO);
+	if (c->up)
+		pt_bclient_send(c, "listcalls", NULL, PT_TOK_LISTCALLS);
 }
 
 static void try_connect(struct pt_bclient *c)

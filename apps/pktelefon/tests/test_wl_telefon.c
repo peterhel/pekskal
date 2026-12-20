@@ -3,7 +3,8 @@
  * egen process via WAYLAND_SOCKET. baresip är falsk: testet själv är ctrl_tcp-servern (TCP på
  * 127.0.0.1, en ledig port). Kollar: knappsatsen och dial med numret, samtalsvyn med tid, mute,
  * DTMF och hangup, ett inkommande samtal medan appen är dold (appen ber om att visas via
- * xdg_activation; ringsignalen på och av i loggen), Svara blir accept, att appen inte ritar eller
+ * xdg_activation; ringsignalen på och av i loggen), Svara blir accept, ett samtal som redan ringer
+ * när appen ansluter (listcalls; accept med id när det är två), att appen inte ritar eller
  * drar CPU i vila, och att statusraden ändras när baresip försvinner. Skärmen dumpas som PPM i build/.
  * argv[1] = pktelefon.
  */
@@ -342,9 +343,10 @@ int main(int argc, char **argv)
 	}
 	close(sv[1]);
 
-	PUMP_UNTIL(pk_wl_mapped(S.wl) && conn >= 0 && ncmds > 0, 5000);
+	PUMP_UNTIL(pk_wl_mapped(S.wl) && conn >= 0 && ncmds >= 2, 5000);
 	CHECK(pk_wl_mapped(S.wl));
-	CHECK(!strcmp(last_cmd, "{\"command\":\"reginfo\",\"token\":\"reginfo\"}"));
+	CHECK(ncmds == 2 && !strcmp(last_cmd, "{\"command\":\"listcalls\",\"token\":\"listcalls\"}"));
+	say("{\"response\":true,\"ok\":true,\"data\":\"\\n--- Active calls (0) ---\\n\\n\",\"token\":\"listcalls\"}");
 	unsigned long status0 = sum(0, mm_y(8));
 	say("{\"response\":true,\"ok\":true,\"data\":\"\\n> sip:konto@exempel.invalid  \\u001b[32mOK \\u001b[;m\\n\","
 	    "\"token\":\"reginfo\"}");
@@ -462,6 +464,54 @@ int main(int argc, char **argv)
 	pump(1000);
 	CHECK(S.commits == c0);
 	CHECK(cpu_ticks(pid) - cpu0 <= 1);
+
+	/* Appen ansluter (igen) medan det redan ringer: listcalls visar det inkommande samtalet, och
+	 * Svara blir accept. Med ett samtal till får accept samtalets id. */
+	int acts = S.activations;
+	pk_loop_remove(&S.loop, conn);
+	close(conn);
+	conn = -1;
+	cmd_len = 0;
+	last_cmd[0] = 0;
+	PUMP_UNTIL(conn >= 0 && !strcmp(last_cmd, "{\"command\":\"listcalls\",\"token\":\"listcalls\"}"), 5000);
+	CHECK(!strcmp(last_cmd, "{\"command\":\"listcalls\",\"token\":\"listcalls\"}"));
+	CHECK(apx(app.w / 2, bottom_y() - mm_y(6)) == C_GREEN);
+	say("{\"response\":true,\"ok\":true,\"data\":\"\\n--- Active calls (1) ---\\n> [line 1, id 2371b1e0-5f2a]  "
+	    "0:00:00   INCOMING             sip:1000@192.0.2.7\\n\\n\",\"token\":\"listcalls\"}");
+	PUMP_UNTIL(apx(app.w * 3 / 4, ans_y) == C_GREEN, 2000);
+	CHECK(apx(app.w / 4, ans_y) == C_RED && apx(app.w * 3 / 4, ans_y) == C_GREEN);
+	CHECK(S.activations == acts + 1);
+	pk_fb_write_ppm(pk_display_front(S.disp), "wl_inkommande_listcalls.ppm");
+	tap(app.w * 3 / 4, app.h - mm_y(10));
+	WAIT_CMD("{\"command\":\"accept\"}", 1000);
+	CHECK(!strcmp(last_cmd, "{\"command\":\"accept\"}"));
+	PUMP_UNTIL(apx(app.w / 2, bottom_y() - mm_y(6)) == C_RED, 1000);
+	CHECK(apx(app.w / 2, bottom_y() - mm_y(6)) == C_RED); /* samtalsvyn */
+	event("CALL_CLOSED", "2371b1e0-5f2a", "");
+	PUMP_UNTIL(apx(app.w / 2, bottom_y() - mm_y(6)) == C_GREEN, 1000);
+
+	pk_loop_remove(&S.loop, conn);
+	close(conn);
+	conn = -1;
+	cmd_len = 0;
+	last_cmd[0] = 0;
+	PUMP_UNTIL(conn >= 0 && !strcmp(last_cmd, "{\"command\":\"listcalls\",\"token\":\"listcalls\"}"), 5000);
+	say("{\"response\":true,\"ok\":true,\"data\":\"\\n--- Active calls (2) ---\\n  [line 1, id h1]  0:00:20   "
+	    "INCOMING             sip:1@192.0.2.7\\n> [line 2, id h2]  0:00:01   INCOMING             "
+	    "sip:2@192.0.2.7\\n\\n\",\"token\":\"listcalls\"}");
+	PUMP_UNTIL(apx(app.w * 3 / 4, ans_y) == C_GREEN, 2000);
+	tap(app.w * 3 / 4, app.h - mm_y(10));
+	WAIT_CMD("{\"command\":\"accept\",\"params\":\"h2\"}", 1000);
+	CHECK(!strcmp(last_cmd, "{\"command\":\"accept\",\"params\":\"h2\"}"));
+	/* Det andra lägger på medan vi talar; sedan lägger vi på: utan id (bara ett samtal kvar). */
+	event("CALL_CLOSED", "h1", "");
+	pump(200);
+	tap(app.w * 2 / 3, bottom_y());
+	WAIT_CMD("{\"command\":\"hangup\"}", 1000);
+	CHECK(!strcmp(last_cmd, "{\"command\":\"hangup\"}"));
+	event("CALL_CLOSED", "h2", "");
+	PUMP_UNTIL(apx(app.w / 2, bottom_y() - mm_y(6)) == C_GREEN, 1000);
+	CHECK(apx(app.w / 2, bottom_y() - mm_y(6)) == C_GREEN);
 
 	/* baresip försvinner: statusraden ändras, appen lever vidare. */
 	unsigned long status1 = sum(0, mm_y(8));

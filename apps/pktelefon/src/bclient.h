@@ -5,7 +5,8 @@
  * annars var 2:a sekund. Skriptet är appens barn bara tills det startat baresip; baresip lever
  * vidare när appen avslutas. Första försöket görs från loopen (timern), så att appen hinner rita.
  *
- * Efter varje anslutning frågas registreringen (reginfo, token PT_TOK_REGINFO).
+ * Efter varje anslutning frågas registreringen (reginfo, token PT_TOK_REGINFO) och samtalen som
+ * redan finns (listcalls, token PT_TOK_LISTCALLS): appen kan starta medan det ringer.
  */
 #ifndef PT_BCLIENT_H
 #define PT_BCLIENT_H

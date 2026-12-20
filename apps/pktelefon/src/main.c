@@ -133,6 +133,12 @@ static void apply(struct tel *t)
 	t->ui.now = now_ms();
 }
 
+static void say(struct tel *t, const char *cmd, const char *params, const char *token)
+{
+	if (pt_bclient_send(t->bc, cmd, params, token))
+		fprintf(stderr, "pktelefon: kan inte skicka %s, ingen förbindelse med baresip\n", cmd);
+}
+
 static void on_msg(void *data, const struct pt_msg *m)
 {
 	struct tel *t = data;
@@ -142,6 +148,9 @@ static void on_msg(void *data, const struct pt_msg *m)
 		fprintf(stderr, "pktelefon: baresip svarade fel på %s: %s\n", m->token[0] ? m->token : "?", m->data);
 	if (pt_phone_msg(&t->ph, m, now_ms()))
 		apply(t);
+	/* Samtalet slutade och baresip håller ett till (inkommande under samtalet): visa det. */
+	if (m->kind == PT_MSG_EVENT && m->ev == PT_EV_CALL_CLOSED && t->ph.call == PT_C_IDLE && t->ph.others > 0)
+		say(t, "listcalls", NULL, PT_TOK_LISTCALLS);
 }
 
 static void on_link(void *data, bool up)
@@ -149,12 +158,6 @@ static void on_link(void *data, bool up)
 	struct tel *t = data;
 	if (pt_phone_link(&t->ph, up))
 		apply(t);
-}
-
-static void say(struct tel *t, const char *cmd, const char *params, const char *token)
-{
-	if (pt_bclient_send(t->bc, cmd, params, token))
-		fprintf(stderr, "pktelefon: kan inte skicka %s, ingen förbindelse med baresip\n", cmd);
 }
 
 static void volume(struct tel *t, int step)
@@ -197,17 +200,17 @@ static void tap(struct tel *t, int x, int y)
 		}
 		break;
 	case PT_HIT_HANGUP:
-		say(t, "hangup", NULL, NULL);
+		say(t, "hangup", pt_phone_target(p), NULL);
 		pt_phone_hangup(p, "Samtalet avslutades");
 		apply(t);
 		break;
 	case PT_HIT_REJECT:
-		say(t, "hangup", NULL, NULL);
+		say(t, "hangup", pt_phone_target(p), NULL);
 		pt_phone_hangup(p, "Avvisat");
 		apply(t);
 		break;
 	case PT_HIT_ANSWER:
-		say(t, "accept", NULL, NULL);
+		say(t, "accept", pt_phone_target(p), NULL);
 		pt_phone_answer(p, now_ms());
 		apply(t);
 		break;
