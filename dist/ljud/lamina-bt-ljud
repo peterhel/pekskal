@@ -1,0 +1,75 @@
+#!/bin/bash
+# lamina-bt-ljud: väljer ljudväg för ALSA default på Lamina-plattan.
+# Följer bluealsa (bluealsa-cli monitor). När en A2DP-hörlur (a2dpsrc/sink-PCM) finns skrivs
+# /run/lamina-ljud/ut.conf som omdefinierar pcm.lamina_ut till bluealsa för den enheten.
+# Annars tas filen bort och /etc/asound.conf faller tillbaka på högtalaren (lamina_dmix).
+# Valet görs när en app öppnar ljudet: appar som redan spelar byter inte väg förrän de startas om.
+# Status i klartext: /run/lamina-ljud/ut ("hogtalare" eller "horlurar MAC NAMN").
+set -u
+RUN=/run/lamina-ljud
+mkdir -p "$RUN"; chmod 755 "$RUN"
+NU=""
+
+# Skalet kräver ett känt app-namn i notisen ("Ljud" finns inte), därför "Musik".
+notis() { timeout 5 /usr/local/bin/pkctl notify "Musik|Hörlurar|$1" >/dev/null 2>&1 || true; }
+
+namn_for() {
+    local n
+    n=$(timeout 5 bluetoothctl info "$1" 2>/dev/null | sed -n 's/^\s*Alias: //p' | head -1)
+    echo "${n:-$1}"
+}
+
+satt_hogtalare() {
+    rm -f "$RUN/ut.conf"
+    echo hogtalare > "$RUN/ut.tmp" && mv -f "$RUN/ut.tmp" "$RUN/ut"
+}
+
+satt_horlurar() {   # $1 = MAC
+    printf '# skriven av lamina-bt-ljud %s\npcm.!lamina_ut {\n    type plug\n    slave {\n        pcm "bluealsa:DEV=%s,PROFILE=a2dp"\n        format S16_LE\n        rate 48000\n        channels 2\n    }\n}\n' "$(date -Is)" "$1" > "$RUN/ut.conf.tmp"
+    chmod 644 "$RUN/ut.conf.tmp"
+    mv -f "$RUN/ut.conf.tmp" "$RUN/ut.conf"
+    echo "horlurar $1 $2" > "$RUN/ut.tmp" && mv -f "$RUN/ut.tmp" "$RUN/ut"
+}
+
+synka() {
+    local sink mac namn
+    sink=$(timeout 5 bluealsa-cli -q list-pcms 2>/dev/null | grep '/a2dpsrc/sink$' | tail -1)
+    if [ -n "$sink" ]; then
+        mac=$(echo "$sink" | sed -n 's#.*/dev_\([0-9A-F_]*\)/.*#\1#p' | tr _ :)
+        [ "$NU" = "$mac" ] && return
+        namn=$(namn_for "$mac")
+        satt_horlurar "$mac" "$namn"
+        logger -t lamina-bt-ljud "ljud till hörlurar $mac ($namn)"
+        notis "ansluten $namn"
+        NU=$mac
+    else
+        [ "$NU" = "hogtalare" ] && return
+        satt_hogtalare
+        logger -t lamina-bt-ljud "ljud till högtalaren"
+        if [ -n "$NU" ]; then notis "frånkopplad $(namn_for "$NU"), ljudet går till högtalaren"; fi
+        NU=hogtalare
+    fi
+}
+
+# En gång vid start: be kända, betrodda ljudenheter att ansluta (hörlurar brukar själva ansluta
+# när de slås på; det här täcker fallet att de redan var på när plattan/tjänsten startade).
+ateranslut() {
+    local mac
+    for mac in $(timeout 5 bluetoothctl devices Trusted 2>/dev/null | awk '{print $2}'); do
+        if timeout 5 bluetoothctl info "$mac" 2>/dev/null | grep -q 'UUID: Audio Sink' &&
+           ! timeout 5 bluetoothctl info "$mac" 2>/dev/null | grep -q 'Connected: yes'; then
+            timeout 15 bluetoothctl connect "$mac" >/dev/null 2>&1 &
+        fi
+    done
+}
+
+synka
+ateranslut
+
+while true; do
+    # monitor avslutas om bluealsa stoppas; synka då och vänta in tjänsten igen.
+    while read -r _; do synka; done < <(stdbuf -oL bluealsa-cli monitor 2>/dev/null)
+    synka
+    sleep 3
+    synka
+done

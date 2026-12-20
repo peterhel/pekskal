@@ -1,0 +1,16 @@
+[Unit]
+Description=Lamina: ALSA default till BT-hörlurar när de är anslutna, annars högtalaren
+After=bluealsa.service bluetooth.service
+Wants=bluealsa.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/lamina-bt-ljud
+Restart=always
+RestartSec=3
+# /run/lamina-ljud tas bort när tjänsten stoppas -> ALSA faller tillbaka på högtalaren.
+RuntimeDirectory=lamina-ljud
+RuntimeDirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target
