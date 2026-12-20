@@ -99,9 +99,9 @@ static void show(struct wl_client *c)
 }
 
 /* Som skalet för en app med '|väck': visa den. */
-static bool on_activate(void *data, struct wl_client *c, bool trusted)
+static bool on_activate(void *data, struct wl_client *c, bool trusted, bool launch)
 {
-	(void)data;
+	(void)data, (void)launch;
 	S.activations++;
 	S.trusted = trusted;
 	show(c);
