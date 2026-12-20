@@ -81,7 +81,32 @@ int main(int argc, char **argv)
 		}
 		i = argc;
 	}
-	bool shot = !strcmp(argv[i], "shot");
+	/* key -: texten från stdin (ett lösenord syns då inte i ps); \ dubblas, inga styrtecken. */
+	if (!open && i + 2 == argc && !strcmp(argv[i], "key") && !strcmp(argv[i + 1], "-")) {
+		char text[PK_CTL_LINE_MAX];
+		size_t len = fread(text, 1, sizeof(text) - 1, stdin);
+		if (len && text[len - 1] == '\n')
+			len--;
+		n = (size_t)snprintf(line, sizeof(line), "key ");
+		for (size_t k = 0; k < len; k++) {
+			unsigned char ch = (unsigned char)text[k];
+			if (ch < 0x20 || ch == 0x7f) {
+				fprintf(stderr, "pkctl: key -: styrtecken i texten\n");
+				return 2;
+			}
+			if (n + 3 >= sizeof(line)) {
+				fprintf(stderr, "pkctl: kommandot är längre än %d tecken\n", PK_CTL_LINE_MAX - 1);
+				return 2;
+			}
+			if (ch == '\\')
+				line[n++] = '\\';
+			line[n++] = (char)ch;
+		}
+		line[n] = 0;
+		explicit_bzero(text, sizeof(text));
+		i = argc;
+	}
+	bool shot = i < argc && !strcmp(argv[i], "shot");
 	for (; i < argc; i++) {
 		char abs[PK_CTL_LINE_MAX], cwd[PK_CTL_LINE_MAX];
 		const char *a = argv[i];

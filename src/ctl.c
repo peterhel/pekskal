@@ -965,8 +965,11 @@ static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 		reply(fd, "fel bara wake och open på väckningssocketen");
 		return;
 	}
-	if (cmd.op != PK_CTL_STATE && cmd.op != PK_CTL_APPS && cmd.op != PK_CTL_SCREEN &&
-	    !(cmd.op == PK_CTL_LAB && cmd.n[0] == 2) && !(cmd.op == PK_CTL_ROTATE && cmd.n[0] == 4))
+	/* Texten i key loggas aldrig: den kan vara ett lösenord (pkctl key -). */
+	if (cmd.op == PK_CTL_KEY)
+		fprintf(c->log, "pekskal: ctl: key (%zu byte, texten loggas inte)\n", strlen(cmd.arg));
+	else if (cmd.op != PK_CTL_STATE && cmd.op != PK_CTL_APPS && cmd.op != PK_CTL_SCREEN &&
+		 !(cmd.op == PK_CTL_LAB && cmd.n[0] == 2) && !(cmd.op == PK_CTL_ROTATE && cmd.n[0] == 4))
 		fprintf(c->log, "pekskal: ctl: %s\n", line);
 	switch (cmd.op) {
 	case PK_CTL_SHOT: shot(c, fd, &cmd); break;
