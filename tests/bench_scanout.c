@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "display.h"
+#include "repaint.h"
 #include "surface.h"
 #include "timelog.h"
 #include "wl_client.h"
@@ -134,6 +135,9 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	/* Repaint-fönstret skalet skulle välja av de här målningstiderna (anpassat, som standard). */
+	struct pk_repaint rp;
+	pk_repaint_init(&rp, PK_REPAINT_AUTO, NULL);
 	uint64_t sum_c = 0, sum_p = 0, max_c = 0, max_p = 0;
 	int n = 0, painted = 0, stalls = 0;
 	const int warm = 30;
@@ -164,6 +168,8 @@ int main(int argc, char **argv)
 			continue;
 		n++;
 		painted += pu > 0;
+		if (pu)
+			pk_repaint_paint_time(&rp, pu);
 		sum_c += cu;
 		sum_p += pu;
 		max_c = cu > max_c ? cu : max_c;
@@ -193,6 +199,7 @@ int main(int argc, char **argv)
 	printf("  målning  snitt %.3f ms, längst %.3f ms (%d målade)\n", p_ms, max_p / 1000.0, painted);
 	printf("  skalet   %.3f ms per bild: högst %.0f bilder/s, %.0f %% av en kärna vid 60 bilder/s\n", c_ms + p_ms,
 	       1000.0 / (c_ms + p_ms), (c_ms + p_ms) * 60 / 10);
+	printf("  repaint-fönster (anpassat) %.1f ms: målningen startar så långt före vblank\n", rp.window_us / 1000.0);
 	printf("  processen (klient + skal) %.0f %% cpu, %.0f bilder/s\n", 100 * cpu / wall, n / wall);
 	printf("  utan ny bild: %d målningar på 60 commits\n", idle_paints);
 	if (idle_paints) {
