@@ -171,7 +171,7 @@ void pk_fb_blit_turn(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src,
  * buffert (den och källans rader ligger kvar i L1) och vrids sedan till dst med pk_fb_blit_turn.
  * Ur källan läses bara det som syns, en gång per ruta, och dst skrivs i samma ordning som utan skala.
  */
-#define SCALE_TILE 32
+#define SCALE_TILE 64
 
 /* Närmaste granne: den uppskalade bildens v (0..dn - 1) i källan (0..sn - 1), mitt i bildpunkten.
  * Vid heltalsskala k blir det v / k. */
