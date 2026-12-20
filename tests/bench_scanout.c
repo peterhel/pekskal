@@ -152,6 +152,14 @@ int main(int argc, char **argv)
 		max_p = pu > max_p ? pu : max_p;
 	}
 	double wall = (pk_now_us() - wall0) / 1e6, cpu = cpu_s() - cpu0;
+	/* Klienten står still (bara frame-callbacks, ingen ny bild): inget ska målas. */
+	int idle_paints = 0;
+	for (int i = 0; i < 60; i++) {
+		tc_frame_commit(c);
+		cu = pu = 0;
+		step(c, &cu, &pu);
+		idle_paints += pu > 0;
+	}
 	if (!n) {
 		fprintf(stderr, "bench_scanout: inga bilder (%d stopp)\n", stalls);
 		return 1;
@@ -168,6 +176,11 @@ int main(int argc, char **argv)
 	printf("  skalet   %.3f ms per bild: högst %.0f bilder/s, %.0f %% av en kärna vid 60 bilder/s\n", c_ms + p_ms,
 	       1000.0 / (c_ms + p_ms), (c_ms + p_ms) * 60 / 10);
 	printf("  processen (klient + skal) %.0f %% cpu, %.0f bilder/s\n", 100 * cpu / wall, n / wall);
+	printf("  utan ny bild: %d målningar på 60 commits\n", idle_paints);
+	if (idle_paints) {
+		printf("  FEL: skalet målade utan ny bild\n");
+		return 1;
+	}
 	if (got != color) {
 		printf("  FEL: panelen visar %06x, väntade %06x\n", got, color);
 		return 1;
