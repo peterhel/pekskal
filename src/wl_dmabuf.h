@@ -3,9 +3,9 @@
  * kan visa GPU-renderade bilder. Bara enplansformaten XRGB8888, ARGB8888, XBGR8888 och ABGR8888
  * med modifier LINEAR annonseras och tas emot.
  *
- * Ingen scanout: bufferten mappas (PROT_READ). XRGB och ARGB läses direkt ur mappningen när
- * skalet målar (pk_dmabuf_view), ABGR/XBGR kopieras till ytans egen bild med R och B bytta; båda
- * omgivna av DMA_BUF_IOCTL_SYNC (START|READ … END|READ). Alfa ignoreras.
+ * Ingen scanout: bufferten mappas (PROT_READ) och de skadade delarna kopieras till ytans egen
+ * bild, omgivna av DMA_BUF_IOCTL_SYNC (START|READ … END|READ), precis som shm-vägen kopierar.
+ * Alfa ignoreras; ABGR/XBGR får R och B bytta vid kopian.
  */
 #ifndef PK_WL_DMABUF_H
 #define PK_WL_DMABUF_H
@@ -41,11 +41,6 @@ void pk_dmabuf_set_log(struct pk_dmabuf_ctx *ctx, FILE *out);
 /* Bufferten om wl_buffer-resursen är en av våra dmabuf-buffertar, annars NULL. */
 struct pk_dmabuf *pk_dmabuf_from(struct wl_resource *buffer);
 void pk_dmabuf_size(const struct pk_dmabuf *b, int *w, int *h);
-/* Bilden i bufferten utan kopia, i fb (läs den bara mellan pk_dmabuf_access(b, true) och
- * (b, false)). false om den inte kan visas som den är (R och B bytta: kopiera i stället). */
-bool pk_dmabuf_view(const struct pk_dmabuf *b, struct pk_fb *fb);
-/* Börja (start) eller sluta läsa bufferten direkt (synken, som runt kopian). */
-void pk_dmabuf_access(struct pk_dmabuf *b, bool start);
 /* Kopiera n rektanglar (buffertkoordinater, redan klippta mot bufferten) till samma ställe i dst. */
 void pk_dmabuf_copy(struct pk_dmabuf *b, struct pk_fb *dst, const struct pk_rect *r, int n);
 

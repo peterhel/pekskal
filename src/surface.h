@@ -32,8 +32,6 @@ struct pk_surface {
 	struct pk_rect rect; /* var på skärmen, samma storlek som fb */
 	bool visible;
 	const struct pk_fb *src; /* NULL = fb; annars bilden som visas i stället (pk_surface_set_src) */
-	void (*access)(void *data, bool start); /* runt läsningen av src, NULL = ingen */
-	void *access_data;
 };
 
 struct pk_comp {
@@ -78,12 +76,10 @@ void pk_surface_to_screen(const struct pk_surface *s, int sx, int sy, int *x, in
 struct pk_fb *pk_surface_fb(struct pk_comp *c, enum pk_surface_id id);
 /*
  * Visa src i stället för ytans egen buffert (NULL = den egna igen), utan kopia: src ska vara lika
- * stor som ytan och leva så länge den är satt. access (om inte NULL) anropas med start = true före
- * och false efter varje målning som läser src. Ingenting skadas; säg till med pk_surface_damage.
+ * stor som ytan och leva så länge den är satt. Ingenting skadas; säg till med pk_surface_damage.
  * pk_surface_alloc och pk_surface_free tar bort den.
  */
-void pk_surface_set_src(struct pk_comp *c, enum pk_surface_id id, const struct pk_fb *src,
-			void (*access)(void *data, bool start), void *access_data);
+void pk_surface_set_src(struct pk_comp *c, enum pk_surface_id id, const struct pk_fb *src);
 /* Markera r (i ytans koordinater) som ändrad. */
 void pk_surface_damage(struct pk_comp *c, enum pk_surface_id id, struct pk_rect r);
 void pk_surface_set_visible(struct pk_comp *c, enum pk_surface_id id, bool visible);
