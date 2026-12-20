@@ -163,7 +163,8 @@ static int rig_open(void)
 		return -1;
 	CHECK_EQ(pk_app_init(&S.app, &S.ui, S.wl, NULL), 0);
 	CHECK_EQ(pk_app_set_command(&S.app, "true", geteuid() ? "phablet" : "nobody"), 0);
-	logf = fopen("/dev/null", "w");
+	if (!logf) /* öppen hela körningen: test_chime och andra använder den utan rigg */
+		logf = fopen("/dev/null", "w");
 	CHECK_EQ(pk_power_init(&S.power, &S.ui, S.disp, S.wl, &S.app, logf), 0);
 	S.power.exec = fake_exec;
 	S.power.quit = fake_quit;
@@ -177,7 +178,6 @@ static void rig_close(void)
 	pk_ui_finish(&S.ui);
 	pk_comp_finish(&S.comp);
 	pk_display_close(S.disp);
-	fclose(logf);
 }
 
 /* Ett varv som mains prepare: strömmen först, sedan målning och flip om skärmen får. */
