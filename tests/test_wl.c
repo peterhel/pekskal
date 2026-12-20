@@ -3927,13 +3927,25 @@ static void test_app_group_new_client(void)
 	if (geteuid() == 0)
 		chmod(sock, 0777); /* appen kör som nobody */
 	/* Menyn (WAYLAND_SOCKET) lever kvar (-i); spelet ansluter via socketen efter en stund. Korts
-	 * meny avslutas på en tangent. */
-	snprintf(conf, sizeof(conf),
-		 "Retro|%s/launch_client -i -c ff0000 %s & exec 3>&-; sleep 0.5; exec env -u WAYLAND_SOCKET "
-		 "WAYLAND_DISPLAY=%s %s/launch_client -i -c 00ff00 %s|landscape|mus\n"
-		 "Kort|%s/launch_client -c ff0000 %s & exec 3>&-; sleep 1; exec env -u WAYLAND_SOCKET "
-		 "WAYLAND_DISPLAY=%s %s/launch_client -i -c 0000ff %s\n",
-		 cwd, rep, sock, cwd, rep2, cwd, rep, sock, cwd, rep2);
+	 * meny avslutas på en tangent. Kommandona ligger i skript: på raden blir de för långa
+	 * (PK_APP_CMD_MAX). */
+	char sh[2][160], body[1024];
+	const char *menu_opt[2] = { "-i -c ff0000", "-c ff0000" }, *game_opt[2] = { "-c 00ff00", "-c 0000ff" },
+		   *wait[2] = { "0.5", "1" };
+	for (int k = 0; k < 2; k++) {
+		snprintf(sh[k], sizeof(sh[k]), "%s/spel%d.sh", rundir, k);
+		snprintf(body, sizeof(body),
+			 "%s/launch_client %s %s & exec 3>&-; sleep %s; exec env -u WAYLAND_SOCKET "
+			 "WAYLAND_DISPLAY=%s %s/launch_client -i %s %s\n",
+			 cwd, menu_opt[k], rep, wait[k], sock, cwd, game_opt[k], rep2);
+		FILE *f = fopen(sh[k], "w");
+		CHECK(f != NULL);
+		if (f) {
+			fputs(body, f);
+			fclose(f);
+		}
+	}
+	snprintf(conf, sizeof(conf), "Retro|exec sh %s|landscape|mus\nKort|exec sh %s\n", sh[0], sh[1]);
 	struct pk_applist l = { .n = 0 };
 	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
 	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
@@ -3941,6 +3953,10 @@ static void test_app_group_new_client(void)
 	tap_tile(0);
 	pid_t pid = S.app.e[0].pid;
 	CHECK(pid > 0);
+	if (pid <= 0) { /* kill(-0) vore hela testets grupp, make också */
+		app_rig_close();
+		return;
+	}
 	RUN_UNTIL(S.app.cur == 0, 3000);
 	CHECK_EQ(S.app.cur, 0);
 	struct wl_client *menu = S.app.e[0].client;
@@ -3997,10 +4013,13 @@ static void test_app_group_new_client(void)
 	tap_close();
 	RUN_UNTIL(!S.app.e[1].pid, 3000);
 	CHECK_EQ(S.app.e[1].pid, 0);
-	kill(-pid, SIGKILL);
+	if (pid > 0)
+		kill(-pid, SIGKILL);
 	app_rig_close();
 	unlink(rep);
 	unlink(rep2);
+	unlink(sh[0]);
+	unlink(sh[1]);
 }
 
 /* En klient över socketpair som inte visas av sig själv (connect_client visar den). */
