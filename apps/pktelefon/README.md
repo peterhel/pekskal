@@ -16,16 +16,18 @@ samt wayland-scanner. JSON-koden (jsmn) och fingergesten lånas från `apps/musi
 mixern (volymen) från skalets `src/`. Testerna bygger också skalets Wayland-server (libdrm,
 wayland-server):
 
-- `test_telefon`: netstrings, baresips meddelanden och kommandon, samtalets tillstånd (in, ut,
-  avvisat, avbrutet, förbindelsen bruten), vyernas träffytor i mm och ringsignalens mönster. Vyerna
-  dumpas som `build/vy_*.ppm`.
-- `test_ctrl`: förbindelsen mot en falsk ctrl_tcp-server (testet, TCP på 127.0.0.1): meddelanden i
-  bitar, kommandon ut, avbrott och ny anslutning, trasig netstring, och startskriptet (körs en gång,
-  sedan ansluter appen tätt utan att visa ett avbrott; högst var 5:e sekund).
+- `test_telefon`: netstrings, baresips meddelanden och kommandon, listcalls-svaret, samtalets
+  tillstånd (in, ut, avvisat, avbrutet, förbindelsen bruten, ett samtal som redan finns), vyernas
+  träffytor i mm och ringsignalens mönster. Vyerna dumpas som `build/vy_*.ppm`.
+- `test_ctrl`: förbindelsen mot en falsk ctrl_tcp-server (testet, TCP på 127.0.0.1): reginfo och
+  listcalls vid anslutning, meddelanden i bitar, kommandon ut, avbrott och ny anslutning, trasig
+  netstring, och startskriptet (körs en gång, sedan ansluter appen tätt utan att visa ett avbrott;
+  högst var 5:e sekund).
 - `test_wl_telefon`: pktelefon mot skalet headless och en falsk baresip: knappsats → dial,
   samtalsvyn med tid, mute, DTMF och hangup, ett inkommande samtal medan appen är dold (appen ber
   skalet visa den via xdg_activation, ringsignalen på och av), Svara → accept, Avvisa → hangup,
-  ingen bild och ingen CPU i vila, och statusraden när baresip försvinner.
+  ett samtal som redan ringer när appen ansluter (listcalls → Svara/Avvisa; accept med id när
+  baresip har två), ingen bild och ingen CPU i vila, och statusraden när baresip försvinner.
 
 ## Köra
 
@@ -65,7 +67,14 @@ element som skalets volymknappar; `""` = ingen volym, knapparna gråa).
 - **Inkommande**: hela ytan, namn och nummer, Avvisa (röd) och Svara (grön). Svara tystar
   ringsignalen direkt.
 
-Ett samtal i taget: ett andra inkommande under ett samtal visas inte (baresip håller det).
+Startar appen (eller ansluter den igen) medan baresip redan har ett samtal, till exempel när det
+ringde med skärmen av och Telefon öppnades först efteråt, visas det direkt: frågan `listcalls` vid
+varje anslutning ger samtalen, och appen visar ett pågående (med tiden från baresip) före ett
+utgående före ett inkommande (Svara/Avvisa, ringsignalen på); bland lika det baresip markerat med
+`>`.
+
+Ett samtal i taget: ett andra inkommande under ett samtal visas inte (baresip håller det). När
+samtalet slutar frågar appen `listcalls` igen och visar det som väntar.
 
 ## Protokollet
 
@@ -76,6 +85,13 @@ ctrl_tcp (baresip 1.1.0 på plattan): netstrings `LÄNGD:JSON,` åt båda hålle
     ← {"event":true,"class":"call","type":"CALL_INCOMING","id":"…","peeruri":"sip:…","peerdisplayname":"…","param":"…"}
 
 Kommandon: `dial NUMMER`, `accept`, `hangup`, `mute` (växlar mikrofonen; svaret "Call muted" /
-"Call un-muted" rättar det appen visar), `sndcode TECKEN` och `reginfo`. Händelser: CALL_INCOMING,
+"Call un-muted" rättar det appen visar), `sndcode TECKEN`, `reginfo` och `listcalls`. Har baresip
+fler samtal än det appen visar får `accept` och `hangup` samtalets id som params, annars inga.
+listcalls-svaret (baresip 1.1.0):
+
+    \n--- Active calls (1) ---\n> [line 1, id 2371b1e0-…]  0:00:00   INCOMING             sip:1000@…\n\n
+
+Radbrytningarna blir mellanslag i JSON-tolkningen; varje samtal letas upp på `[line `, och efter
+`]` kommer tiden, tillståndet (INCOMING, OUTGOING, RINGING, EARLY, ESTABLISHED) och adressen. Händelser: CALL_INCOMING,
 CALL_OUTGOING, CALL_RINGING, CALL_PROGRESS, CALL_ANSWERED, CALL_ESTABLISHED, CALL_CLOSED (param =
 orsaken, visas efter samtalet), REGISTER_OK, REGISTER_FAIL. Se `src/ctrl.h`.
