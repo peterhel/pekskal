@@ -3962,6 +3962,199 @@ static void test_orphan_process(void)
 }
 
 /*
+ * Appens första process dör (NeoChat, en assertion) men en annan i gruppen har ärvt dess socket och
+ * läser den aldrig (en push-tjänst som startats med appen): klienten är kvar i servern med sin sista
+ * bild men svarar inte. Ett tryck på rutan visar laddaren, inte den gamla bilden; utan pong kopplas
+ * klienten bort och 'namn svarar inte' står kvar; × ger SIGTERM till gruppen direkt och SIGKILL
+ * efter close_ms, och ett 'visas igen' avbryter inte det. En klient som lever och svarar (det en
+ * startare lämnat kvar) visas som vanligt.
+ */
+static void test_app_dead_client(void)
+{
+	if (app_rig_open())
+		return;
+	S.app.group_ms = 20;
+	S.app.ping_ms = 200;
+	S.app.close_ms = 300;
+	char cwd[256], conf[1024], rep[128];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/dod.txt", rundir);
+	/* sleep ärver fd 3 (WAYLAND_SOCKET) och struntar i SIGTERM; launch_client är första processen.
+	 * Levande: startaren avslutas efter att barnet visat sig, barnet lever och svarar. */
+	snprintf(conf, sizeof(conf),
+		 "Död|(trap '' TERM; exec sleep 30) & exec %s/launch_client -i %s\n"
+		 "Levande|%s/launch_client -i %s & sleep 1; exit 0\n",
+		 cwd, rep, cwd, rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 2);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+
+	/* Visas, Hem, och första processen dör: gruppen och klienten finns kvar, pingen väntar. */
+	tap_tile(0);
+	pid_t pid = S.app.e[0].pid;
+	CHECK(pid > 0);
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	tap_home();
+	CHECK_EQ(S.app.cur, -1);
+	S.app.ping_ms = 60000; /* tills trycket nedan är prövat */
+	kill(pid, SIGKILL);
+	RUN_UNTIL(S.app.e[0].reaped, 2000);
+	CHECK(S.app.e[0].reaped && S.app.e[0].client && S.app.e[0].ping_us);
+	CHECK(pk_wl_client_mapped(S.wl, S.app.e[0].client));
+	/* Rutan: laddaren, inte den gamla bilden. */
+	tap_tile(0);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_EQ(S.app.loading, 0);
+	CHECK(!S.comp.surf[PK_SURF_APP].visible);
+	CHECK(!S.app.load.failed);
+	/* Inget svar: klienten kopplas bort och felet står kvar (ingen timer tar det till Hem). */
+	S.app.ping_ms = 200;
+	RUN_UNTIL(!S.app.e[0].client, 2000);
+	CHECK(!S.app.e[0].client);
+	CHECK_EQ(S.app.e[0].pid, pid);
+	CHECK_EQ(S.app.loading, 0);
+	CHECK(S.app.load.failed);
+	CHECK(!strcmp(S.app.load.fail, "Död svarar inte"));
+	RUN_UNTIL(false, 300);
+	CHECK_EQ(S.app.loading, 0);
+	/* Hem, och rutan igen: felet, inte en stängning. */
+	tap_home();
+	CHECK_EQ(S.app.loading, -1);
+	tap_tile(0);
+	CHECK_EQ(S.app.loading, 0);
+	CHECK(S.app.load.failed && !S.app.e[0].closing);
+	/* × i raden: SIGTERM nu (sleep struntar i den), SIGKILL efter close_ms; ett 'visas igen'
+	 * under tiden avbryter inget. */
+	uint64_t t0 = pk_now_us();
+	tap_close();
+	CHECK_EQ(S.app.e[0].closing, 2);
+	CHECK_EQ(S.app.loading, -1);
+	tap_tile(0);
+	pk_app_show(&S.app, 0);
+	CHECK_EQ(S.app.e[0].closing, 2);
+	RUN_UNTIL(!S.app.e[0].pid, 3000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	CHECK(pk_now_us() - t0 >= 300000);
+	CHECK(kill(-pid, 0) == -1 && errno == ESRCH);
+	CHECK(!S.app.e[0].closing && !S.ui.home.tile[0].running);
+	pk_app_show(&S.app, -1);
+
+	/* Samma sak medan appen visas: × innan pingen löpt ut går direkt till signalerna. */
+	S.app.ping_ms = 60000;
+	tap_tile(0);
+	pid = S.app.e[0].pid;
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	kill(pid, SIGKILL);
+	RUN_UNTIL(S.app.e[0].reaped, 2000);
+	CHECK(S.app.e[0].client && S.app.e[0].ping_us);
+	CHECK_EQ(S.app.cur, 0); /* hann inte märkas */
+	tap_close();
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_EQ(S.app.e[0].closing, 2);
+	tap_tile(0); /* ett nytt tryck: stängs ändå, visas inte */
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_EQ(S.app.e[0].closing, 2);
+	RUN_UNTIL(!S.app.e[0].pid, 3000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	CHECK(kill(-pid, 0) == -1 && errno == ESRCH);
+	RUN_UNTIL(!S.app.e[0].client, 1000);
+	CHECK(!S.app.e[0].client);
+
+	/* Visas den när första processen dör kopplas den bort efter ping_ms och felet visas. */
+	S.app.ping_ms = 200;
+	tap_tile(0);
+	pid = S.app.e[0].pid;
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	kill(pid, SIGKILL);
+	RUN_UNTIL(!S.app.e[0].client, 3000);
+	CHECK(!S.app.e[0].client);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_EQ(S.app.loading, 0);
+	CHECK(S.app.load.failed);
+	tap_close();
+	RUN_UNTIL(!S.app.e[0].pid, 3000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	CHECK(kill(-pid, 0) == -1 && errno == ESRCH);
+
+	/* Levande: startaren går efter att barnet visat sig, barnet svarar på pingen och visas. */
+	tap_tile(1);
+	pid = S.app.e[1].pid;
+	RUN_UNTIL(S.app.cur == 1, 3000);
+	CHECK_EQ(S.app.cur, 1);
+	tap_home();
+	RUN_UNTIL(S.app.e[1].reaped, 3000);
+	CHECK(S.app.e[1].reaped);
+	RUN_UNTIL(!S.app.e[1].ping_us, 1000);
+	CHECK(!S.app.e[1].ping_us && S.app.e[1].client);
+	RUN_UNTIL(false, 300); /* längre än ping_ms: kopplas inte bort */
+	CHECK(S.app.e[1].client);
+	tap_tile(1);
+	CHECK_EQ(S.app.cur, 1);
+	tap_close();
+	RUN_UNTIL(!S.app.e[1].pid, 3000);
+	CHECK_EQ(S.app.e[1].pid, 0);
+
+	kill(-pid, SIGKILL);
+	while (waitpid(-1, NULL, 0) > 0)
+		;
+	app_rig_close();
+	unlink(rep);
+}
+
+/*
+ * × och en visning i samma tryck (inget nytt tryck sedan dess): stängningen går vidare. Ett nytt
+ * tryck på rutan, eller en visning efter 'pkctl close' (inget tryck), avbryter den som förut.
+ */
+static void test_close_same_tap(void)
+{
+	if (app_rig_open())
+		return;
+	char cwd[256], conf[512], rep[128];
+	if (!getcwd(cwd, sizeof(cwd)))
+		strcpy(cwd, ".");
+	snprintf(rep, sizeof(rep), "%s/tryck.txt", rundir);
+	snprintf(conf, sizeof(conf), "Tryck|exec %s/launch_client -i %s", cwd, rep);
+	struct pk_applist l = { .n = 0 };
+	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
+	CHECK_EQ(pk_app_set_apps(&S.app, &l, "phablet"), 0);
+	S.app.close_ms = 5000;
+	tap_tile(0);
+	pid_t pid = S.app.e[0].pid;
+	RUN_UNTIL(S.app.cur == 0, 3000);
+	CHECK_EQ(S.app.cur, 0);
+	/* × och visningen från samma tryck: står kvar på hemmet och stängs. */
+	tap_close();
+	CHECK_EQ(S.app.e[0].closing, 1);
+	pk_app_show(&S.app, 0);
+	CHECK_EQ(S.app.cur, -1);
+	CHECK_EQ(S.app.e[0].closing, 1);
+	/* Ett nytt tryck på rutan: visas igen, stängs inte. */
+	tap_tile(0);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(S.app.e[0].closing, 0);
+	/* Stängd utan tryck (pkctl close): en visning avbryter. */
+	pk_app_close(&S.app, 0);
+	CHECK_EQ(S.app.e[0].closing, 1);
+	pk_app_show(&S.app, 0);
+	CHECK_EQ(S.app.cur, 0);
+	CHECK_EQ(S.app.e[0].closing, 0);
+	/* Städa: SIGTERM efter close_ms. */
+	S.app.close_ms = 100;
+	tap_close();
+	RUN_UNTIL(!S.app.e[0].pid, 3000);
+	CHECK_EQ(S.app.e[0].pid, 0);
+	kill(-pid, SIGKILL);
+	while (waitpid(-1, NULL, 0) > 0)
+		;
+	app_rig_close();
+	unlink(rep);
+}
+
+/*
  * Applistan ändras medan skalet kör, i en egen katalog med bevakningen som i main: nya appar får
  * rutor, en borttagen app som kör står kvar som okänd tills den stängts, ändrade flaggor och
  * kommandon gäller (kommandot vid nästa start), och en oförändrad lista ritar inget. '+' efter
@@ -4465,6 +4658,8 @@ int main(void)
 	test_apps_activation();
 	test_app_remap();
 	test_orphan_process();
+	test_app_dead_client();
+	test_close_same_tap();
 	test_launch_token();
 	test_app_group();
 	test_apps_reload();

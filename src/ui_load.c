@@ -136,22 +136,29 @@ int pk_load_move(struct pk_load *l, const struct pk_metrics *m, struct pk_rect r
 	draw(l);
 	pk_surface_set_visible(l->comp, PK_SURF_LOAD, true);
 	if (failed)
-		pk_load_fail(l, l->name);
+		pk_load_fail_text(l, l->fail);
 	return 0;
+}
+
+void pk_load_fail_text(struct pk_load *l, const char *text)
+{
+	if (!pk_load_visible(l))
+		return;
+	if (text != l->fail)
+		snprintf(l->fail, sizeof(l->fail), "%s", text);
+	struct pk_fb *fb = pk_surface_fb(l->comp, PK_SURF_LOAD);
+	struct pk_rect r = pk_rect_union(l->name_r, (struct pk_rect){ 0, l->ring_r.y, fb->w, l->ring_r.h });
+	pk_fb_fill(fb, r, LOAD_BG);
+	pk_font_draw_centered(l->font, px(l, FAIL_MM), fb, l->name_r, l->fail, NAME_FG);
+	pk_surface_damage(l->comp, PK_SURF_LOAD, r);
+	l->failed = true;
 }
 
 void pk_load_fail(struct pk_load *l, const char *name)
 {
-	if (!pk_load_visible(l))
-		return;
-	struct pk_fb *fb = pk_surface_fb(l->comp, PK_SURF_LOAD);
-	struct pk_rect r = pk_rect_union(l->name_r, (struct pk_rect){ 0, l->ring_r.y, fb->w, l->ring_r.h });
-	pk_fb_fill(fb, r, LOAD_BG);
-	char text[128];
+	char text[sizeof(l->fail)];
 	snprintf(text, sizeof(text), "%s %s", PK_LOAD_FAIL_TEXT, name);
-	pk_font_draw_centered(l->font, px(l, FAIL_MM), fb, l->name_r, text, NAME_FG);
-	pk_surface_damage(l->comp, PK_SURF_LOAD, r);
-	l->failed = true;
+	pk_load_fail_text(l, text);
 }
 
 void pk_load_hide(struct pk_load *l)

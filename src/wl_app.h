@@ -19,18 +19,29 @@
  *   inom dess (ScummVM gör om sitt fönster) visas den vidare, annars Hem, och den visas igen när
  *   den mappar om inget annat valts under tiden (som en start). Ett tryck på rutan (eller
  *   'pkctl show') för en app vars klient lever men inte har något fönster visar laddaren tills den
- *   mappar; den stängs inte. Bara en process utan klient stängs av trycket. Går klienten: Hem direkt;
+ *   mappar; den stängs inte. Bara en process utan klient stängs av trycket (är första
+ *   processen död: felet nedan). Går klienten: Hem direkt;
  * - appen lever så länge någon process i dess processgrupp lever (barnet har en egen session), inte
  *   bara den första: avslutas sh eller en startare men det den startat lever, står appen kvar
  *   (startar, laddaren, rutan markerad) och startas inte en gång till av ett tryck; × och close når
  *   hela gruppen. Gruppen prövas var group_ms tills den är tom. En klient som ansluter via socketen
  *   från en process i gruppen blir appens klient, inte en okänd app. En process som lämnat gruppen
  *   (setsid) räknas inte;
+ * - dör den första processen medan klienten har ett fönster och gruppen lever, kan klienten vara den
+ *   döda processen, vars socket en annan i gruppen ärvt och inte läser (NeoChat och dess push-tjänst):
+ *   den får en xdg_wm_base.ping. Medan svaret dröjer visar ett tryck på rutan (eller en visning)
+ *   laddaren, inte den gamla bilden; svarar den visas appen. Utan svar på ping_ms (fryst räknas inte)
+ *   kopplas klienten bort, och visades appen står 'namn svarar inte' i laddaren tills Hem eller ×;
+ *   detsamma visar ett tryck på rutan när första processen är död och ingen klient finns. En klient
+ *   som mappar efter att första processen dött lever;
  * - en app åt gången visas, i pk_ui_app_area från skärmens överkant till tangentbordet; den täcker
  *   textraden (och statusraden, som bara syns på hemmet). Windows-knappen (pk_app_meta) visar raden
  *   '< Hem  Esc  Meny  namn  ×' överst (ui_bar.h) i 4 s; ett andra tryck medan den syns = Hem.
  *   Ett tryck på raden går aldrig till appen. Hem döljer appen, × stänger den: xdg_toplevel.close, SIGTERM till
- *   processgruppen efter close_ms om klienten inte gått, SIGKILL efter ytterligare term_ms;
+ *   processgruppen efter close_ms om klienten inte gått, SIGKILL efter ytterligare term_ms. Utan
+ *   klient (eller med en som inte svarar, ovan): SIGTERM direkt och SIGKILL efter close_ms. Visas
+ *   appen igen efter ett nytt tryck (rutan, en 'spara ändringar?'-dialog) stängs den inte; inte om
+ *   visningen kommer från samma tryck som × eller SIGTERM redan är skickad;
  * - tangenttryck och pek går bara till den visade appen, annars till hemmets textrad;
  * - tangentbordet syns bara medan en app (inte en liggande) visas; hemmet visas utan det, och
  *   dashboarden går ned till skärmens kant (pk_home_set_bottom). Tgb i raden döljer eller visar det
@@ -87,6 +98,7 @@
 #define PK_APP_REMAP_MS 1000
 #define PK_APP_FAIL_MS 3000
 #define PK_APP_GROUP_MS 500 /* hur ofta en grupp vars första process gått prövas */
+#define PK_APP_PING_MS 2000 /* första processen död: så länge klienten får vänta med sin pong */
 #define PK_APP_MAX PK_HOME_TILES_MAX
 #define PK_APP_UNKNOWN_NAME "okänd"
 #define PK_APP_AUDIO_SOCK "/run/pkspelare.sock" /* pkspelare.socket (apps/musik) */
@@ -121,6 +133,9 @@ struct pk_app_entry {
 	bool reaped;              /* processen pid är skördad men dess grupp lever (group_ms) */
 	bool launching;           /* startad, lever och har inte visat något än */
 	int closing;              /* 0 = nej, 1 = close skickad, 2 = SIGTERM skickad */
+	unsigned close_tap;       /* trycket (pk_app.tap) som stängde den, 0 = inget (pkctl close) */
+	uint64_t ping_us;         /* processen pid dog med fönstret mappat: ping skickad då, ingen pong
+				   * än (klienten kan vara död); 0 = ingen */
 	bool in_cg;               /* startad i en egen cgroup (pk_app.cg) */
 	bool frozen;              /* dess cgroup är fryst */
 	struct wl_event_source *launch_timer, *close_timer, *group_timer;
@@ -142,11 +157,13 @@ struct pk_app {
 	int pending;   /* startad app som visas när den mappar, -1 = ingen */
 	int loading;   /* appen vars laddare visas, -1 = ingen */
 	bool key_sent; /* tangenten i det pågående trycket gick till klienten */
+	unsigned tap;  /* räknas upp vid varje DOWN (pk_app_touch), aldrig 0 */
+	bool in_touch; /* inne i pk_app_touch */
 	bool can_launch;
 	struct pk_app_entry *adding; /* under launch: klienten som ansluter är den här appens */
 	struct pk_launch_user user;
 	const char *user_name; /* från pk_app_set_apps; ska leva lika länge som appen */
-	int launch_ms, close_ms, term_ms, remap_ms, fail_ms, group_ms; /* PK_APP_*_MS; tester kortar dem */
+	int launch_ms, close_ms, term_ms, remap_ms, fail_ms, group_ms, ping_ms; /* PK_APP_*_MS; tester kortar dem */
 	struct wl_event_source *remap_timer; /* den visade har avkartats: Hem när den löper ut */
 	const char *audio_sock; /* PK_APP_AUDIO_SOCK; NULL = skicka inget */
 	struct pk_cgroup *cg;   /* apparnas cgroups, NULL = inga (fryses inte) */

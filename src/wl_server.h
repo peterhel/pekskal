@@ -123,6 +123,11 @@ struct wl_client *pk_wl_shown(const struct pk_wl *wl);
 bool pk_wl_client_mapped(const struct pk_wl *wl, struct wl_client *c);
 /* xdg_toplevel.close till alla klientens toplevels. Antal som fick den. */
 int pk_wl_close(struct pk_wl *wl, struct wl_client *c);
+/* xdg_wm_base.ping till klienten c (svarar den med pong lever den och läser sin socket). Antal
+ * xdg_wm_base som fick den; 0 = inget att pinga med (ingen xdg_wm_base, eller ingen klient). */
+int pk_wl_ping(struct pk_wl *wl, struct wl_client *c);
+/* Har c inte svarat på den senaste pk_wl_ping än? */
+bool pk_wl_ping_pending(const struct pk_wl *wl, struct wl_client *c);
 /* En timer i wayland-loopen (som pk_wl_fd väcker): cb körs när den löper ut. */
 struct wl_event_source;
 struct wl_event_source *pk_wl_add_timer(struct pk_wl *wl, int (*cb)(void *data), void *data);

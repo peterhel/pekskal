@@ -89,7 +89,15 @@ Felaktiga rader hoppas över med en rad på stderr. Ett tryck på rutan startar 
 markering). En app visas från skärmens överkant ned till tangentbordet, över textraden; batteri,
 volym och labbläge syns bara på hemmet. Windows-knappen tar fram raden `< Hem  Esc  Meny  Tgb  namn  ×`
 överst (se nedan); `×` stänger appen: `xdg_toplevel.close`, efter 3 s SIGTERM och efter 2 s till
-SIGKILL.
+SIGKILL. En app utan klient (eller med en som inte svarar, nedan) får SIGTERM direkt och SIGKILL
+efter 3 s. Ett nytt tryck på rutan innan dess visar appen igen och avbryter stängningen (en
+'spara ändringar?'-dialog), men inte en visning från samma tryck som `×`, och inte efter SIGTERM.
+
+Dör appens första process medan dess fönster finns och något annat i processgruppen lever (NeoChat
+kraschade och push-tjänsten den startat hade ärvt dess Wayland-socket), får klienten en
+`xdg_wm_base.ping`. Medan svaret dröjer visar rutan laddaren, inte den gamla bilden. Utan svar på
+2 s kopplas klienten bort, och laddaren visar `NAMN svarar inte` tills Hem eller `×`, som stänger
+hela gruppen. Samma fel visar rutan när första processen är död och ingen klient finns.
 
 Medan appen startar (Toca tar runt 100 s, ScummVM några sekunder) visas skalets laddare direkt,
 i samma bild som trycket och i appens läge: stående från raden överst till skärmens nederkant,

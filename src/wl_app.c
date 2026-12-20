@@ -215,14 +215,28 @@ void pk_app_set_device_rot(struct pk_app *a, int q)
 	apply_view(a);
 }
 
+static void show_loader(struct pk_app *a, struct pk_app_entry *e);
+
 void pk_app_show(struct pk_app *a, int i)
 {
 	struct pk_app_entry *e = i >= 0 && i < PK_APP_MAX && a->e[i].used && a->e[i].client ? &a->e[i] : NULL;
+	if (e && e->closing && (e->closing == 2 || (e->close_tap && e->close_tap == a->tap))) {
+		/* SIGTERM är skickad, eller visningen kommer från samma tryck som × (inget nytt tryck
+		 * sedan dess): stängningen går vidare, och det som visas står kvar. */
+		fprintf(stderr, "pekskal: %s stängs, visas inte\n", e->name);
+		return;
+	}
 	if (e && e->closing) {
-		/* Visas den igen (en 'spara ändringar?'-dialog, eller ett tryck på rutan) ska den inte
-		 * dödas medan den syns. */
+		/* Visas den igen efter att man gått därifrån (ett nytt tryck på rutan, en 'spara
+		 * ändringar?'-dialog) ska den inte dödas medan den syns. */
 		fprintf(stderr, "pekskal: %s visas igen, stängs inte\n", e->name);
 		stop_closing(e);
+	}
+	if (e && e->ping_us) {
+		/* Första processen dog och klienten har inte svarat än: inte den gamla bilden som om
+		 * appen levde, utan laddaren tills svaret kommer (on_group_timeout). */
+		show_loader(a, e);
+		return;
 	}
 	a->cur = e ? i : -1;
 	a->pending = -1; /* det som visas nu gäller, inte en start som ännu inte mappat */
@@ -307,6 +321,23 @@ static void show_loader(struct pk_app *a, struct pk_app_entry *e)
 	/* Visad från början (fast appytan är dold tills den mappar), så att första bilden kopieras. */
 	if (e->client)
 		pk_wl_show(a->wl, e->client);
+}
+
+/*
+ * Första processen är död och klienten borta (eller kopplad bort för att den inte svarade): ingen
+ * gammal bild, utan laddaren med 'namn svarar inte'. × i raden stänger gruppen, Hem går hem.
+ */
+static void show_dead(struct pk_app_entry *e)
+{
+	struct pk_app *a = e->a;
+	show_loader(a, e);
+	if (a->loading != index_of(a, e))
+		return;
+	if (a->fail_timer)
+		wl_event_source_timer_update(a->fail_timer, 0);
+	char text[sizeof(a->load.fail)];
+	snprintf(text, sizeof(text), "%s svarar inte", e->name);
+	pk_load_fail_text(&a->load, text);
 }
 
 /* e startade inte: processen och klienten är borta. Visades dess laddare: felet, sedan Hem. */
@@ -411,6 +442,7 @@ void pk_app_close(struct pk_app *a, int i)
 	if (!e->close_timer)
 		e->close_timer = pk_wl_add_timer(a->wl, on_close_timeout, e);
 	e->closing = 1;
+	e->close_tap = a->in_touch ? a->tap : 0;
 	update_tile(e);
 	/* Startar den fortfarande, eller finns inget fönster som kan få close (klienten borta men
 	 * processen lever, eller inget mappat): direkt till signalerna. */
@@ -419,9 +451,15 @@ void pk_app_close(struct pk_app *a, int i)
 		on_close_timeout(e);
 		return;
 	}
-	if (!e->client || !pk_wl_close(a->wl, e->client)) {
-		fprintf(stderr, "pekskal: stänger %s, som inte har något fönster\n", e->name);
+	/* Ingen klient, eller en som inte svarar sedan första processen dog: SIGTERM till gruppen nu
+	 * och SIGKILL efter close_ms. */
+	bool dead = e->client && e->ping_us;
+	if (dead || !e->client || !pk_wl_close(a->wl, e->client)) {
+		fprintf(stderr, dead ? "pekskal: stänger %s, vars klient inte svarar\n" :
+				       "pekskal: stänger %s, som inte har något fönster\n", e->name);
 		on_close_timeout(e);
+		if (e->closing == 2 && e->close_timer)
+			wl_event_source_timer_update(e->close_timer, a->close_ms);
 		return;
 	}
 	fprintf(stderr, "pekskal: stänger %s\n", e->name);
@@ -576,6 +614,8 @@ static void on_app(void *data, int app)
 		return; /* rutan är markerad: vänta */
 	else if (e->launching || e->client)
 		show_loader(a, e); /* startar redan, eller gör om sitt fönster: laddaren tills den mappar */
+	else if (e->pid && e->reaped)
+		show_dead(e); /* första processen död, ingen klient: felet, × stänger gruppen */
 	else if (e->pid)
 		pk_app_close(a, app); /* processen utan klient går inte att visa: stäng, sedan kan den startas igen */
 	else if (e->cmd[0] && a->can_launch)
@@ -631,6 +671,7 @@ static void on_map(void *data, struct wl_client *c, bool mapped)
 		return;
 	int i = index_of(a, e);
 	if (mapped) {
+		e->ping_us = 0; /* en klient som mappar lever */
 		if (e->launching)
 			set_launching(e, false);
 		/* Startad och inte bortvald (Hem, en annan app), eller ny klient medan hemmet syns och
@@ -717,6 +758,7 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 	if (!e)
 		return;
 	e->client = NULL;
+	e->ping_us = 0;
 	/* Visad, eller laddaren för en som gjorde om sitt fönster (en start har sitt eget fel nedan). */
 	if (a->cur == index_of(a, e) || (a->loading == index_of(a, e) && !e->launching))
 		pk_app_show(a, -1);
@@ -897,6 +939,7 @@ static void processes_gone(struct pk_app_entry *e)
 	struct pk_app *a = e->a;
 	e->pid = 0;
 	e->reaped = false;
+	e->ping_us = 0;
 	e->frozen = false;
 	if (e->in_cg)
 		pk_cg_remove(a->cg, index_of(a, e));
@@ -912,12 +955,55 @@ static void processes_gone(struct pk_app_entry *e)
 	}
 }
 
+/*
+ * Första processen dog medan klienten hade ett fönster, men gruppen lever. Klienten kan vara den
+ * döda processen, vars socket en annan i gruppen ärvt och aldrig läser (en push-tjänst som startats
+ * med appen): pinga den. En klient som mappar efteråt lever (on_map).
+ */
+static void ping_client(struct pk_app_entry *e)
+{
+	struct pk_app *a = e->a;
+	if (e->client && pk_wl_client_mapped(a->wl, e->client) && pk_wl_ping(a->wl, e->client))
+		e->ping_us = pk_now_us();
+}
+
+/* Har klienten svarat? Visas laddaren i väntan på svaret visas appen. Inget svar på ping_ms (fryst
+ * räknas inte): klienten kopplas bort, och visades appen står felet i stället. */
+static void check_ping(struct pk_app_entry *e)
+{
+	struct pk_app *a = e->a;
+	int i = index_of(a, e);
+	if (!e->ping_us || !e->client)
+		return;
+	if (!pk_wl_ping_pending(a->wl, e->client)) {
+		e->ping_us = 0;
+		if (a->loading == i && a->pending == i)
+			pk_app_show(a, i);
+		return;
+	}
+	uint64_t now = pk_now_us();
+	if (e->frozen) {
+		e->ping_us = now;
+		return;
+	}
+	if (now - e->ping_us < (uint64_t)a->ping_ms * 1000)
+		return;
+	fprintf(stderr, "pekskal: %s: första processen är död och klienten svarar inte på %d ms, kopplas bort\n",
+		e->name, a->ping_ms);
+	e->ping_us = 0;
+	bool shown = a->cur == i || a->loading == i;
+	wl_client_destroy(e->client); /* on_client: posten utan klient */
+	if (shown && e->used && e->pid && !e->closing)
+		show_dead(e);
+}
+
 static int on_group_timeout(void *data)
 {
 	struct pk_app_entry *e = data;
 	if (!e->reaped)
 		return 0;
 	if (group_alive(e->pid)) {
+		check_ping(e);
 		wl_event_source_timer_update(e->group_timer, e->a->group_ms > 0 ? e->a->group_ms : 1);
 		return 0;
 	}
@@ -951,6 +1037,7 @@ void pk_app_reap(struct pk_app *a)
 				fprintf(stderr, "pekskal: %s: processgrupp %d lever, appen räknas som igång\n", e->name,
 					(int)pid);
 				e->reaped = true;
+				ping_client(e);
 				wl_event_source_timer_update(e->group_timer, a->group_ms > 0 ? a->group_ms : 1);
 				continue;
 			}
@@ -971,7 +1058,7 @@ static void on_text(void *data, struct wl_client *c, enum pk_wl_text ev, uint32_
 int pk_app_init(struct pk_app *a, struct pk_ui *ui, struct pk_wl *wl, struct pk_timelog *log)
 {
 	*a = (struct pk_app){ .ui = ui, .wl = wl, .log = log, .cur = -1, .pending = -1, .loading = -1, .launch_ms = PK_APP_LAUNCH_MS,
-			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .remap_ms = PK_APP_REMAP_MS, .fail_ms = PK_APP_FAIL_MS, .group_ms = PK_APP_GROUP_MS,
+			      .close_ms = PK_APP_CLOSE_MS, .term_ms = PK_APP_TERM_MS, .remap_ms = PK_APP_REMAP_MS, .fail_ms = PK_APP_FAIL_MS, .group_ms = PK_APP_GROUP_MS, .ping_ms = PK_APP_PING_MS,
 			      .audio_sock = PK_APP_AUDIO_SOCK, .recent_ms = PK_RECENT_SAVE_MS };
 	for (int i = 0; i < PK_APP_MAX; i++)
 		a->e[i].a = a;
@@ -1099,7 +1186,7 @@ static bool bar_touch(struct pk_app *a, const struct pk_touch_event *ev)
 	return true;
 }
 
-void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev)
+static void touch(struct pk_app *a, const struct pk_touch_event *ev)
 {
 	if (bar_touch(a, ev) || pk_load_touch(&a->load, ev)) /* laddaren täcker hemmet */
 		return;
@@ -1117,4 +1204,13 @@ void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev)
 	if (a->key_sent && l && l->n && l->e[l->n - 1].t_input == ev->t_us)
 		pk_timelog_await_commit(a->log);
 	a->key_sent = false;
+}
+
+void pk_app_touch(struct pk_app *a, const struct pk_touch_event *ev)
+{
+	if (ev->type == PK_TOUCH_DOWN && !++a->tap)
+		a->tap = 1;
+	a->in_touch = true;
+	touch(a, ev);
+	a->in_touch = false;
 }

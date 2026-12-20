@@ -44,6 +44,7 @@ struct cl {
 	bool mouse;               /* musläge (pk_wl_set_mouse): ingen wl_touch, pek blir mus */
 	bool dying;               /* rivs: skicka inget, städa bara */
 	char title[PK_WL_TITLE_MAX], app_id[PK_WL_TITLE_MAX]; /* senaste från någon toplevel, "" = ingen */
+	uint32_t ping;            /* serien i en xdg_wm_base.ping utan pong, 0 = ingen (pk_wl_ping) */
 };
 
 /*
@@ -92,6 +93,7 @@ struct pk_wl {
 	struct cl *shown;       /* den som ritas i appytan, NULL = ingen */
 	struct wl_list keyboards, touches, pointers, outputs, seats; /* alla klienters */
 	struct wl_list text_inputs; /* struct ti.link */
+	struct wl_list wm_bases;    /* xdg_wm_base, alla klienters (pk_wl_ping) */
 	/* Frame-callbacks: next skickas vid nästa flip, later vid flippen därefter. */
 	struct wl_list frames_next, frames_later;
 	/* Blir det ingen flip skickas next ändå, högst en gång per FRAME_MS. */
@@ -1767,9 +1769,10 @@ static void wm_get_xdg_surface(struct wl_client *c, struct wl_resource *r, uint3
 
 static void wm_pong(struct wl_client *c, struct wl_resource *r, uint32_t serial)
 {
-	(void)c;
 	(void)r;
-	(void)serial;
+	struct cl *cl = cl_of(c);
+	if (cl && cl->ping == serial)
+		cl->ping = 0;
 }
 
 static const struct xdg_wm_base_interface wm_base_impl = {
@@ -1786,7 +1789,8 @@ static void bind_wm_base(struct wl_client *c, void *data, uint32_t version, uint
 		wl_client_post_no_memory(c);
 		return;
 	}
-	wl_resource_set_implementation(r, &wm_base_impl, data, NULL);
+	wl_resource_set_implementation(r, &wm_base_impl, data, unlink_res);
+	wl_list_insert(&((struct pk_wl *)data)->wm_bases, wl_resource_get_link(r));
 }
 
 /* ---- klienter ---- */
@@ -1887,6 +1891,7 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	wl_list_init(&wl->keyboards);
 	wl_list_init(&wl->touches);
 	wl_list_init(&wl->pointers);
+	wl_list_init(&wl->wm_bases);
 	wl_list_init(&wl->outputs);
 	wl_list_init(&wl->seats);
 	wl_list_init(&wl->text_inputs);
@@ -2071,6 +2076,32 @@ int pk_wl_close(struct pk_wl *wl, struct wl_client *c)
 		}
 	}
 	return n;
+}
+
+int pk_wl_ping(struct pk_wl *wl, struct wl_client *c)
+{
+	struct cl *cl = cl_of(c);
+	if (!cl || cl->dying)
+		return 0;
+	uint32_t serial = wl_display_next_serial(wl->dpy);
+	int n = 0;
+	struct wl_resource *r;
+	wl_resource_for_each(r, &wl->wm_bases) {
+		if (wl_resource_get_client(r) == c) {
+			xdg_wm_base_send_ping(r, serial);
+			n++;
+		}
+	}
+	if (n)
+		cl->ping = serial;
+	return n;
+}
+
+bool pk_wl_ping_pending(const struct pk_wl *wl, struct wl_client *c)
+{
+	(void)wl;
+	const struct cl *cl = cl_of(c);
+	return cl && cl->ping;
 }
 
 void pk_wl_set_client_cb(struct pk_wl *wl, pk_wl_client_cb cb, void *data)
