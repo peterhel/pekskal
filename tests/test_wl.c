@@ -4089,7 +4089,8 @@ static void test_app_group_new_client(void)
 	/* × stänger gruppen: menyn och spelet. */
 	S.app.close_ms = 100;
 	tap_close();
-	RUN_UNTIL(!S.app.e[0].pid, 3000);
+	/* Processen kan gå före klientens bortkoppling: vänta på båda. */
+	RUN_UNTIL(!S.app.e[0].pid && !S.app.e[0].client, 3000);
 	CHECK_EQ(S.app.e[0].pid, 0);
 	CHECK(!S.app.e[0].client);
 	CHECK(kill(-pid, 0) == -1 && errno == ESRCH);
