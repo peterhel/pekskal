@@ -961,6 +961,13 @@ int tc_ring_busy(struct tc *c)
 	return n;
 }
 
+void tc_destroy_buffer(struct tc *c)
+{
+	if (c->last)
+		wl_buffer_destroy(c->last);
+	c->last = NULL;
+}
+
 uint32_t tc_protocol_error(struct tc *c, const char **iface)
 {
 	const struct wl_interface *i = NULL;

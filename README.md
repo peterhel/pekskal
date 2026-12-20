@@ -199,8 +199,16 @@ listan gäller det direkt, även för en app som kör.
 
 GPU-renderade appar (EGL/Mesa) får `zwp_linux_dmabuf_v1` version 4 med kortets renderingsnod som
 main_device: bara XRGB8888, ARGB8888, XBGR8888 och ABGR8888 med modifier LINEAR. Ingen scanout:
-skalet mappar bufferten och kopierar det skadade till appens bild, som för wl_shm, omgivet av
-`DMA_BUF_IOCTL_SYNC`. `--verbose` loggar kopieringstiden (snitt och längsta) per 100 bilder.
+skalet mappar bufferten. XRGB och ARGB läses direkt ur den när skärmen målas (ingen kopia), och
+bufferten hålls tills appen committat nästa; XBGR och ABGR kopieras (det skadade) till appens bild
+med R och B bytta, som för wl_shm, och släpps direkt. Läsningen omges av `DMA_BUF_IOCTL_SYNC`.
+Förstör appen en buffert som visas kopieras den först. `--verbose` loggar kopieringstiden (snitt
+och längsta) per 100 kopior.
+
+Fyller appens fönster appytan ensamt (ingen underyta, samma storlek, som en app i helskärm) visas
+dess bild direkt och kopieras inte till appytan; vridningen till panelen (liggande) görs i samma
+steg som målningen, med SSE2. `make bench` kör `build/bench_scanout`: en liggande app 1280x800
+(dmabuf) i helskärm, och skalets tid per bild för commit och målning; den rör inga enheter.
 
 Volym: skalet läser mixern direkt (`/dev/snd/controlC<N>` för kortet `--card-id`, utan
 libasound) och styr en Master, gemensam för högtalare och hörlurar: `--master ELEMENT`, annars det

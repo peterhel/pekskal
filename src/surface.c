@@ -109,6 +109,7 @@ int pk_surface_alloc(struct pk_comp *c, enum pk_surface_id id, int x, int y, int
 	free(s->fb.px);
 	s->fb = (struct pk_fb){ px, w, h, w };
 	s->src = NULL;
+	s->access = NULL;
 	s->rect = (struct pk_rect){ x, y, w, h };
 	s->visible = false;
 	return 0;
@@ -140,9 +141,13 @@ struct pk_fb *pk_surface_fb(struct pk_comp *c, enum pk_surface_id id)
 	return &c->surf[id].fb;
 }
 
-void pk_surface_set_src(struct pk_comp *c, enum pk_surface_id id, const struct pk_fb *src)
+void pk_surface_set_src(struct pk_comp *c, enum pk_surface_id id, const struct pk_fb *src,
+			void (*access)(void *data, bool start), void *access_data)
 {
-	c->surf[id].src = src;
+	struct pk_surface *s = &c->surf[id];
+	s->src = src;
+	s->access = src ? access : NULL;
+	s->access_data = access_data;
 }
 
 void pk_surface_damage(struct pk_comp *c, enum pk_surface_id id, struct pk_rect r)
@@ -202,18 +207,34 @@ static void paint_rect(const struct pk_comp *c, struct pk_fb *dst, struct pk_rec
 	}
 }
 
+/* Börja eller sluta läsa de synliga ytornas src. */
+static void access(const struct pk_comp *c, bool start)
+{
+	for (int i = 0; i < PK_SURF_COUNT; i++) {
+		const struct pk_surface *s = &c->surf[i];
+		if (s->visible && s->access)
+			s->access(s->access_data, start);
+	}
+}
+
 void pk_comp_paint(struct pk_comp *c, struct pk_fb *dst)
 {
 	struct pk_damage all = c->cur;
 	for (int i = 0; i < c->prev.n; i++)
 		pk_damage_add(&all, c->prev.r[i]);
+	if (all.n)
+		access(c, true);
 	for (int i = 0; i < all.n; i++)
 		paint_rect(c, dst, all.r[i]);
+	if (all.n)
+		access(c, false);
 	c->prev = c->cur;
 	c->cur.n = 0;
 }
 
 void pk_comp_compose(const struct pk_comp *c, struct pk_fb *dst)
 {
+	access(c, true);
 	paint_rect(c, dst, screen(c));
+	access(c, false);
 }
