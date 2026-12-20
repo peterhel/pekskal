@@ -1057,6 +1057,52 @@ static void test_repaint(void)
 	pk_repaint_init(&r, 0, NULL);
 	pk_repaint_flip(&r, t0);
 	CHECK_EQ(pk_repaint_delay(&r, t0 + 1000), 0);
+	/* Fast fönster rörs inte av målningstiden. */
+	pk_repaint_init(&r, 6, NULL);
+	pk_repaint_paint_time(&r, 9000);
+	CHECK_EQ(r.window_us, 6000);
+
+	/* Anpassat: 6 ms tills något målats, sedan p90 + 1 ms inom 4..12 ms. */
+	pk_repaint_init(&r, PK_REPAINT_AUTO, NULL);
+	CHECK_EQ(r.window_us, PK_REPAINT_DEFAULT_MS * 1000);
+	pk_repaint_paint_time(&r, 1000);
+	CHECK_EQ(r.window_us, 4000); /* golvet */
+	/* Helskärmsappen: 7,6 ms per målning ger 8,6 ms, och målningen startar i tid. */
+	for (int i = 0; i < PK_REPAINT_HIST; i++)
+		pk_repaint_paint_time(&r, 7600);
+	CHECK_EQ(r.window_us, 8600);
+	pk_repaint_flip(&r, t0);
+	CHECK_EQ(pk_repaint_delay(&r, t0 + 1000), p - 8600 - 1000);
+	/* p90: tre långa av 32 räknas inte, fyra gör det. */
+	for (int i = 0; i < PK_REPAINT_HIST; i++)
+		pk_repaint_paint_time(&r, i >= PK_REPAINT_HIST - 3 ? 10000 : 2000);
+	CHECK_EQ(r.window_us, 4000);
+	pk_repaint_paint_time(&r, 10000); /* skriver över den äldsta, en kort */
+	CHECK_EQ(r.window_us, 11000);
+	/* Taket. */
+	for (int i = 0; i < PK_REPAINT_HIST; i++)
+		pk_repaint_paint_time(&r, 30000);
+	CHECK_EQ(r.window_us, 12000);
+	/* Gamla långa målningar glöms: bara de 32 senaste räknas. */
+	for (int i = 0; i < PK_REPAINT_HIST; i++)
+		pk_repaint_paint_time(&r, 3500);
+	CHECK_EQ(r.window_us, 4500);
+	/* Statistikraden säger fönstret och att det är anpassat. */
+	buf = NULL;
+	f = open_memstream(&buf, &len);
+	pk_repaint_init(&r, PK_REPAINT_AUTO, f);
+	t = t0;
+	pk_repaint_flip(&r, t);
+	for (int i = 0; i < 100; i++) {
+		pk_repaint_painted(&r, t + 1000);
+		pk_repaint_paint_time(&r, 7600);
+		t += p;
+		pk_repaint_flip(&r, t);
+	}
+	fflush(f);
+	CHECK(buf && strstr(buf, "fönster 8.6 ms anpassat"));
+	fclose(f);
+	free(buf);
 }
 
 /* Minsta PNG-läsaren: egna CRC32 och Adler32 (bit för bit), bara okomprimerade block. */

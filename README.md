@@ -30,7 +30,7 @@ Kräver libdrm, freetype2 och libwayland-server (dev-paketen) samt wayland-scann
 Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root:
 
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
-              [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
+              [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms auto] [--log FIL]
               [--card-id rt5640] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
               [--ctl /run/pekskal/ctl] [--wake-sock /run/pekskal-wake.sock] [--power DEV] [--cgroup KATALOG]
               [--sleep-governor powersave] [--suspend-s 120] [--no-inhibit]
@@ -383,9 +383,15 @@ klienternas shm låses inte. stderr och `--log` samlas i minnet och skrivs högs
 när loopen är ledig efter en flip; blir bufferten full slängs de äldsta raderna och antalet
 loggas. Tidsloggen får en rad per 100 bildrutor med längsta varvet i loopen (från poll-retur till
 nästa poll), med `--verbose` även på stderr.
+Det som skadas målas inte direkt utan i ett repaint-fönster före nästa vblank, så att klientens
+commit efter ett tryck hinner med i samma flip. Fönstret följer målningstiden (`--repaint-ms auto`,
+standard): p90 av de 32 senaste målningarna plus 1 ms, inom 4–12 ms (6 ms tills något målats).
+En app i helskärm som målas på 7,6 ms får alltså 8,6 ms och hinner till sin vblank; hemmet
+(snabba målningar) får 4 ms. dmabuf-kopian vid commit räknas inte in: den görs när klienten
+committar, utanför fönstret. `--repaint-ms N` ger ett fast fönster på N ms, 0 målar direkt.
 Per 100 målade bildrutor skriver skalet också en `repaint:`-rad på stderr: hur många som missade
-sin vblank, bilder/s över de 100 (pauser inräknade) och målningstiden till backbufferten (snitt och
-längsta).
+sin vblank, fönstret, bilder/s över de 100 (pauser inräknade) och målningstiden till backbufferten
+(snitt och längsta).
 
 
 ### Starta vid uppstart
