@@ -137,19 +137,6 @@ void pk_dmabuf_copy(struct pk_dmabuf *b, struct pk_fb *dst, const struct pk_rect
 	}
 }
 
-bool pk_dmabuf_view(const struct pk_dmabuf *b, struct pk_fb *fb)
-{
-	if (b->swap)
-		return false;
-	*fb = (struct pk_fb){ (uint32_t *)(b->map + b->offset), b->w, b->h, b->stride / 4 };
-	return true;
-}
-
-void pk_dmabuf_access(struct pk_dmabuf *b, bool start)
-{
-	b->ctx->sync(b->ctx->sync_data, b->fd, start);
-}
-
 /* ---- wl_buffer ---- */
 
 static const struct wl_buffer_interface buffer_impl = { .destroy = destroy_res };
