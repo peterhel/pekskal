@@ -1031,11 +1031,14 @@ static void test_repaint(void)
 	pk_repaint_flip(&r, t);
 	for (int i = 0; i < 100; i++) {
 		pk_repaint_painted(&r, t + 1000);
+		pk_repaint_paint_time(&r, i == 10 ? 5000 : 2000);
 		t += i == 50 ? 2 * p : p; /* en flip landar en bildruta för sent */
 		pk_repaint_flip(&r, t);
 	}
 	fflush(f);
 	CHECK(buf && strstr(buf, "repaint: 1 av 100 bildrutor missade"));
+	/* 99 bildrutor på 100 perioder (en kom sent), målningen 2 ms utom en på 5 ms. */
+	CHECK(buf && strstr(buf, "59.4 bilder/s, målning snitt 2.03 ms, längst 5.00 ms"));
 	fclose(f);
 	free(buf);
 

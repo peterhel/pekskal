@@ -370,6 +370,9 @@ klienternas shm låses inte. stderr och `--log` samlas i minnet och skrivs högs
 när loopen är ledig efter en flip; blir bufferten full slängs de äldsta raderna och antalet
 loggas. Tidsloggen får en rad per 100 bildrutor med längsta varvet i loopen (från poll-retur till
 nästa poll), med `--verbose` även på stderr.
+Per 100 målade bildrutor skriver skalet också en `repaint:`-rad på stderr: hur många som missade
+sin vblank, bilder/s över de 100 (pauser inräknade) och målningstiden till backbufferten (snitt och
+längsta).
 
 
 ### Starta vid uppstart
