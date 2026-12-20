@@ -166,6 +166,104 @@ void pk_fb_blit_turn(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src,
 	}
 }
 
+/*
+ * Uppskalning: rutor om SCALE_TILE x SCALE_TILE ur den uppskalade bilden skrivs först i en liten
+ * buffert (den och källans rader ligger kvar i L1) och vrids sedan till dst med pk_fb_blit_turn.
+ * Ur källan läses bara det som syns, en gång per ruta, och dst skrivs i samma ordning som utan skala.
+ */
+#define SCALE_TILE 32
+
+/* Närmaste granne: den uppskalade bildens v (0..dn - 1) i källan (0..sn - 1), mitt i bildpunkten.
+ * Vid heltalsskala k blir det v / k. */
+static int scale_map(int v, int sn, int dn)
+{
+	return (int)((2 * (int64_t)v + 1) * sn / (2 * (int64_t)dn));
+}
+
+/* t[i] = s[(v0 + i) / k] för i < n. 2x, 3x och 4x med SSE2: fyra källpunkter blir k vektorer. */
+static void scale_row_int(uint32_t *t, const uint32_t *s, int v0, int n, int k)
+{
+	int i = 0;
+#ifdef __SSE2__
+	if (k >= 2 && k <= 4) {
+		for (; i < n && (v0 + i) % k; i++)
+			t[i] = s[(v0 + i) / k];
+		for (; i + 4 * k <= n; i += 4 * k) {
+			__m128i a = load4(s + (v0 + i) / k);
+			__m128i *d = (__m128i *)(t + i);
+			switch (k) {
+			case 2:
+				_mm_storeu_si128(d, _mm_shuffle_epi32(a, _MM_SHUFFLE(1, 1, 0, 0)));
+				_mm_storeu_si128(d + 1, _mm_shuffle_epi32(a, _MM_SHUFFLE(3, 3, 2, 2)));
+				break;
+			case 3:
+				_mm_storeu_si128(d, _mm_shuffle_epi32(a, _MM_SHUFFLE(1, 0, 0, 0)));
+				_mm_storeu_si128(d + 1, _mm_shuffle_epi32(a, _MM_SHUFFLE(2, 2, 1, 1)));
+				_mm_storeu_si128(d + 2, _mm_shuffle_epi32(a, _MM_SHUFFLE(3, 3, 3, 2)));
+				break;
+			default:
+				_mm_storeu_si128(d, _mm_shuffle_epi32(a, _MM_SHUFFLE(0, 0, 0, 0)));
+				_mm_storeu_si128(d + 1, _mm_shuffle_epi32(a, _MM_SHUFFLE(1, 1, 1, 1)));
+				_mm_storeu_si128(d + 2, _mm_shuffle_epi32(a, _MM_SHUFFLE(2, 2, 2, 2)));
+				_mm_storeu_si128(d + 3, _mm_shuffle_epi32(a, _MM_SHUFFLE(3, 3, 3, 3)));
+				break;
+			}
+		}
+	}
+#endif
+	for (; i < n; i++)
+		t[i] = s[(v0 + i) / k];
+}
+
+void pk_fb_blit_turn_scaled(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, int sw, int sh,
+			    struct pk_rect sr, int q)
+{
+	if (sw == src->w && sh == src->h) {
+		pk_fb_blit_turn(dst, dx, dy, src, sr, q);
+		return;
+	}
+	q &= 3;
+	int k = sw % src->w == 0 ? sw / src->w : 0; /* heltalsskala på bredden, 0 = ingen */
+	uint32_t tp[SCALE_TILE * SCALE_TILE];
+	int mx[SCALE_TILE];
+	for (int ty = sr.y; ty < sr.y + sr.h; ty += SCALE_TILE) {
+		int th = imin(SCALE_TILE, sr.y + sr.h - ty);
+		for (int tx = sr.x; tx < sr.x + sr.w; tx += SCALE_TILE) {
+			int tw = imin(SCALE_TILE, sr.x + sr.w - tx);
+			if (!k)
+				for (int i = 0; i < tw; i++)
+					mx[i] = scale_map(tx + i, src->w, sw);
+			int prev = -1;
+			for (int j = 0; j < th; j++) {
+				uint32_t *t = tp + j * SCALE_TILE;
+				int row = scale_map(ty + j, src->h, sh);
+				if (row == prev) { /* samma källrad som förra: samma rad i rutan */
+					memcpy(t, t - SCALE_TILE, (size_t)tw * sizeof(uint32_t));
+					continue;
+				}
+				prev = row;
+				const uint32_t *s = pk_fb_at(src, 0, row);
+				if (k) {
+					scale_row_int(t, s, tx, tw, k);
+				} else {
+					for (int i = 0; i < tw; i++)
+						t[i] = s[mx[i]];
+				}
+			}
+			/* Rutans plats i dst-rektangeln, som pk_fb_blit_turn lägger sr. */
+			int ox, oy;
+			switch (q) {
+			case 0: ox = dx + tx - sr.x, oy = dy + ty - sr.y; break;
+			case 1: ox = dx + sr.y + sr.h - ty - th, oy = dy + tx - sr.x; break;
+			case 2: ox = dx + sr.x + sr.w - tx - tw, oy = dy + sr.y + sr.h - ty - th; break;
+			default: ox = dx + ty - sr.y, oy = dy + sr.x + sr.w - tx - tw; break;
+			}
+			struct pk_fb tile = { tp, tw, th, SCALE_TILE };
+			pk_fb_blit_turn(dst, ox, oy, &tile, (struct pk_rect){ 0, 0, tw, th }, q);
+		}
+	}
+}
+
 int pk_fb_write_ppm(const struct pk_fb *fb, const char *path)
 {
 	FILE *f = fopen(path, "wb");
