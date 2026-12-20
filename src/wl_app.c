@@ -807,6 +807,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->wake = d->wake;
 	e->no_kbd = d->no_kbd;
 	e->link = d->link;
+	e->quiet = d->quiet;
 	if (e->client)
 		pk_wl_set_mouse(a->wl, e->client, e->mouse);
 	if (same)

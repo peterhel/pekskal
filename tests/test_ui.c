@@ -1346,7 +1346,7 @@ static void test_applist(void)
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, utantgb, länk, icon=…, kat=… eller push=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, utantgb, länk, tyst, icon=…, kat=… eller push=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
@@ -1375,6 +1375,16 @@ static void test_applist(void)
 	fclose(err);
 	CHECK(l.a[0].no_kbd && !l.a[1].no_kbd);
 	CHECK(strstr(errbuf, "u.conf:3: fälten"));
+	free(errbuf);
+
+	/* tyst: inga notiser överst; bara gemener. */
+	l.n = 0;
+	errbuf = NULL;
+	err = open_memstream(&errbuf, &errlen);
+	CHECK_EQ(pk_applist_parse(&l, "Chatt|neochat| tyst \nTerm|foot\nFel|f|Tyst\n", "t.conf", err), 2);
+	fclose(err);
+	CHECK(l.a[0].quiet && !l.a[1].quiet);
+	CHECK(strstr(errbuf, "t.conf:3: fälten"));
 	free(errbuf);
 
 	/* länk: appen som öppnar länkar; bara gemener. */

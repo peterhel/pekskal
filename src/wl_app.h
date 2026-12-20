@@ -124,6 +124,7 @@ struct pk_app_entry {
 	bool wake;                /* '|väck' i applistan: får visa sig utan giltig token (wake.h) */
 	bool no_kbd;              /* '|utantgb' i applistan: startar med tangentbordet dolt */
 	bool link;                /* '|länk' i applistan: öppnar länkar (pk_app_open) */
+	bool quiet;               /* '|tyst' i applistan: inga notiser överst (wake.h) */
 	char open_url[PK_APP_URL_MAX]; /* startas med den här länken när den gått (pk_app_open), "" = ingen */
 	bool kbd_hidden;          /* stående: tangentbordet dolt med Tgb, appytan går till nederkanten */
 	bool text_input;          /* klienten har skapat ett zwp_text_input_v3 */
