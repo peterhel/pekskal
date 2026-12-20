@@ -712,10 +712,23 @@ static void autostart(struct pk_app_entry *e)
 		freeze(e); /* som om den kört när skärmen släcktes */
 }
 
+static struct pk_app_entry *by_group(struct pk_app *a, struct wl_client *c);
+
 static void on_map(void *data, struct wl_client *c, bool mapped)
 {
 	struct pk_app *a = data;
 	struct pk_app_entry *e = by_client(a, c);
+	if (!e && mapped && (e = by_group(a, c))) {
+		/* En till klient från appens grupp (RetroArch öppnar spelet i en ny anslutning) har fått
+		 * ett fönster: den är appen nu, den gamla får finnas kvar tills den går. */
+		fprintf(stderr, "pekskal: en ny klient från %s:s processgrupp %d har ett fönster, den blir appens\n",
+			e->name, (int)e->pid);
+		e->client = c;
+		e->ping_us = 0;
+		e->kbd_hidden = e->no_kbd;
+		e->text_input = false;
+		pk_wl_set_mouse(a->wl, c, e->mouse);
+	}
 	if (!e)
 		return;
 	int i = index_of(a, e);
@@ -723,9 +736,9 @@ static void on_map(void *data, struct wl_client *c, bool mapped)
 		e->ping_us = 0; /* en klient som mappar lever */
 		if (e->launching)
 			set_launching(e, false);
-		/* Startad och inte bortvald (Hem, en annan app), eller ny klient medan hemmet syns och
-		 * ingen annan app har tagit platsen: visa den. */
-		if (a->pending == i || (a->cur < 0 && pk_wl_shown(a->wl) == c))
+		/* Startad och inte bortvald (Hem, en annan app), ny klient medan hemmet syns och ingen
+		 * annan app har tagit platsen, eller en ny klient i den visade appen: visa den. */
+		if (a->pending == i || (a->cur < 0 && pk_wl_shown(a->wl) == c) || (a->cur == i && pk_wl_shown(a->wl) != c))
 			pk_app_show(a, i);
 	} else if (a->cur == i && a->remap_timer) {
 		/* Kanske gör den bara om fönstret (ny toplevel): vänta innan Hem. */
@@ -751,15 +764,15 @@ static int on_remap_timeout(void *data)
 	return 0;
 }
 
-/* En app utan klient vars processgrupp klienten c kommer från (den första processen startade en
- * annan som ansluter via socketen), NULL = ingen. */
+/* En app vars processgrupp klienten c kommer från (den första processen startade en annan som
+ * ansluter via socketen, eller öppnar en anslutning till), NULL = ingen. */
 static struct pk_app_entry *by_group(struct pk_app *a, struct wl_client *c)
 {
 	pid_t pid;
 	wl_client_get_credentials(c, &pid, NULL, NULL);
 	pid_t pg = pid > 0 ? getpgid(pid) : -1;
 	for (int i = 0; pg > 0 && i < PK_APP_MAX; i++)
-		if (a->e[i].used && !a->e[i].unknown && a->e[i].pid == pg && !a->e[i].client && !a->e[i].closing)
+		if (a->e[i].used && !a->e[i].unknown && a->e[i].pid == pg && !a->e[i].closing)
 			return &a->e[i];
 	return NULL;
 }
@@ -773,6 +786,13 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 		return;
 	}
 	struct pk_app_entry *own = connected ? by_group(a, c) : NULL;
+	if (own && own->client) {
+		/* Appen har redan en klient: den nya blir appens när den mappar (on_map), ingen egen ruta. */
+		fprintf(stderr, "pekskal: en till klient från %s:s processgrupp %d ansluter\n", own->name,
+			(int)own->pid);
+		pk_wl_set_mouse(a->wl, c, own->mouse);
+		return;
+	}
 	if (own) {
 		fprintf(stderr, "pekskal: en klient från %s:s processgrupp %d ansluter, den blir appens\n", own->name,
 			(int)own->pid);
@@ -809,12 +829,17 @@ static void on_client(void *data, struct wl_client *c, bool connected)
 	e->client = NULL;
 	e->ping_us = 0;
 	/* Visad, eller laddaren för en som gjorde om sitt fönster (en start har sitt eget fel nedan). */
-	if (a->cur == index_of(a, e) || (a->loading == index_of(a, e) && !e->launching))
+	bool shown = a->cur == index_of(a, e);
+	if (shown || (a->loading == index_of(a, e) && !e->launching))
 		pk_app_show(a, -1);
 	/* Startar den fortfarande (processgruppen lever, en klient från den kan ansluta via socketen)
 	 * visas den när den mappar, som en vanlig start. */
 	if (a->pending == index_of(a, e) && !(e->launching && e->pid))
 		a->pending = -1;
+	/* Visades den och lever gruppen kan en annan klient från den redan vara ansluten (RetroArch:
+	 * spelet): som efter remap_ms, visas när den mappar om inget annat valts. */
+	if (shown && e->pid && !e->closing && a->pending < 0)
+		a->pending = index_of(a, e);
 	if (e->closing && !e->pid)
 		stop_closing(e);
 	if (e->launching && !e->pid)
