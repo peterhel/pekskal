@@ -57,7 +57,7 @@ static bool add(struct pk_applist *l, const struct pk_app_def *d)
 	return true;
 }
 
-#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, utantgb, autostart, länk, tyst, icon=…, kat=… eller push=…"
+#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, mus=…, bakgrund, vaken, väck, utantgb, autostart, länk, tyst, icon=…, kat=… eller push=…"
 
 /* En rad (utan radslut). NULL = godtagen eller tyst överhoppad, annars orsaken. */
 static const char *parse_line(struct pk_applist *l, const char *s, const char *e, int *added)
@@ -80,7 +80,7 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 		return "för långt kommando";
 	if (!d.cmd[0])
 		return "tomt kommando";
-	/* Resten: fält med '|' emellan, en färg, 'landscape', 'stående', 'ljud', 'mus', 'bakgrund', 'vaken', 'väck', 'utantgb', 'autostart', 'länk', 'tyst', 'icon=VÄRDE',
+	/* Resten: fält med '|' emellan, en färg, 'landscape', 'stående', 'ljud', 'mus' ('mus=drag', 'mus=höjd', 'mus=N'), 'bakgrund', 'vaken', 'väck', 'utantgb', 'autostart', 'länk', 'tyst', 'icon=VÄRDE',
 	 * 'kat=TEXT' och 'push=APPID' i valfri ordning. */
 	for (const char *f = bar2; f;) {
 		const char *next = memchr(f + 1, '|', e - f - 1);
@@ -95,6 +95,19 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 			d.audio = true;
 		} else if (!strcmp(opt, "mus")) {
 			d.mouse = PK_MOUSE_HOVER;
+		} else if (!strcmp(opt, "mus=drag")) {
+			d.mouse = PK_MOUSE_DRAG;
+		} else if (!strcmp(opt, "mus=höjd")) {
+			d.mouse = PK_MOUSE_HOVER;
+			d.mouse_mm = PK_WL_LIFT_MM;
+		} else if (!strncmp(opt, "mus=", 4)) {
+			char *end;
+			errno = 0;
+			long mm = strtol(opt + 4, &end, 10);
+			if (!isdigit((unsigned char)opt[4]) || *end || errno || mm > PK_WL_LIFT_MAX_MM)
+				return "mus= ska vara drag, höjd eller 0-40 (mm)";
+			d.mouse = PK_MOUSE_HOVER;
+			d.mouse_mm = (uint8_t)mm;
 		} else if (!strcmp(opt, "bakgrund")) {
 			d.background = true;
 		} else if (!strcmp(opt, "vaken")) {

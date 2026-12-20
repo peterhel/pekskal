@@ -3,7 +3,8 @@
  * (rutans färg), '|landscape' (appen visas alltid liggande, se wl_app.h), '|stående' (alltid
  * stående; utan någon av dem följer appen plattan), '|ljud' (appen vill
  * ha ljudkortet: pkspelare släpps när den startas, se wl_app.h), '|mus' (pek blir mus: svep
- * flyttar pekaren, tryck klickar; se pk_wl_set_mouse), '|bakgrund' (appen fryses inte när skärmen släcks), '|vaken' (medan appen kör blir det
+ * flyttar pekaren, tryck klickar; '|mus=drag' svep drar i stället, '|mus=höjd' eller '|mus=N'
+ * pekaren N mm ovanför fingret; se pk_wl_set_mouse), '|bakgrund' (appen fryses inte när skärmen släcks), '|vaken' (medan appen kör blir det
  * ingen suspend, se sleep.h; t.ex. en telefon som ska ta emot samtal), '|väck' (appen får visa sig själv
  * med xdg_activation utan giltig token, t.ex. telefonen vid ett samtal, se wake.h), '|utantgb' (en stående app
  * startar med tangentbordet dolt, se wl_app.h), '|autostart' (skalet startar appen dold när det
@@ -46,7 +47,7 @@ struct pk_app_def {
 	bool portrait; /* '|stående' */
 	bool audio; /* '|ljud' */
 	uint8_t mouse; /* '|mus': enum pk_mouse (wl_server.h), PK_MOUSE_OFF utan */
-	uint8_t mouse_mm; /* pekaren så här många mm ovanför fingret */
+	uint8_t mouse_mm; /* '|mus=höjd' (PK_WL_LIFT_MM) eller '|mus=N' (mm), annars 0 */
 	bool background; /* '|bakgrund' */
 	bool awake; /* '|vaken' */
 	bool wake; /* '|väck' */

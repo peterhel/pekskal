@@ -1365,7 +1365,7 @@ static void test_applist(void)
 	CHECK(strstr(errbuf, "test.conf:5: saknar '|'"));
 	CHECK(strstr(errbuf, "test.conf:6: tomt namn"));
 	CHECK(strstr(errbuf, "test.conf:7: tomt kommando"));
-	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, bakgrund, vaken, väck, utantgb, autostart, länk, tyst, icon=…, kat=… eller push=…"));
+	CHECK(strstr(errbuf, "test.conf:8: fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, mus=…, bakgrund, vaken, väck, utantgb, autostart, länk, tyst, icon=…, kat=… eller push=…"));
 	CHECK(strstr(errbuf, "test.conf:9: fälten"));
 	CHECK(strstr(errbuf, "test.conf:10: fälten"));
 	CHECK(strstr(errbuf, "test.conf:14: fälten"));
@@ -1384,6 +1384,27 @@ static void test_applist(void)
 	CHECK(l.a[0].portrait && !l.a[0].landscape && l.a[0].color == 0x102030);
 	CHECK(strstr(errbuf, "s.conf:2: landscape och stående samtidigt"));
 	CHECK(strstr(errbuf, "s.conf:3: fälten"));
+	free(errbuf);
+
+	/* mus=drag (det gamla musläget), mus=höjd och mus=N (mm ovanför fingret, 0-40). */
+	l.n = 0;
+	errbuf = NULL;
+	err = open_memstream(&errbuf, &errlen);
+	CHECK_EQ(pk_applist_parse(&l,
+				  "Drag|d|mus=drag\nHöjd|h|mus=höjd|landscape\nTolv|t| mus=12 \nNoll|n|mus=0\n"
+				  "Fel|f|mus=sväva\nFel2|f|mus=41\nFel3|f|mus=-1\nFel4|f|mus=12x\nFel5|f|mus=\n",
+				  "m.conf", err),
+		 4);
+	fclose(err);
+	CHECK(l.a[0].mouse == PK_MOUSE_DRAG && !l.a[0].mouse_mm);
+	CHECK(l.a[1].mouse == PK_MOUSE_HOVER && l.a[1].mouse_mm == PK_WL_LIFT_MM && l.a[1].landscape);
+	CHECK(l.a[2].mouse == PK_MOUSE_HOVER && l.a[2].mouse_mm == 12);
+	CHECK(l.a[3].mouse == PK_MOUSE_HOVER && !l.a[3].mouse_mm);
+	for (int i = 5; i <= 9; i++) {
+		char want[32];
+		snprintf(want, sizeof(want), "m.conf:%d: mus= ska vara", i);
+		CHECK(strstr(errbuf, want));
+	}
 	free(errbuf);
 
 	/* utantgb: en stående app startar utan tangentbord; bara gemener. */
