@@ -50,16 +50,23 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|vaken][|väck][|utantgb][|länk][|tyst][|icon=VÄRDE][|kat=TEXT][|push=APPID]
+    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|vaken][|väck][|utantgb][|autostart][|länk][|tyst][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
     Webb|/home/phablet/webb/pkwebb.sh %u|länk|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
     Chatt|chatt|push=org.example.chatt
-    Telefon|linphone|bakgrund|vaken|väck
+    Telefon|pktelefon|bakgrund|vaken|väck|autostart
     Karta|campeur|utantgb
 
 `länk` gör appen till den som öppnar länkar (den första med flaggan), se *Länkar* nedan. `%u` i
 kommandot blir länken; utan `%u` läggs den sist, och ett vanligt tryck på rutan tar bort `%u`.
+
+`autostart` startar appen dold direkt när skalet startat (eller när flaggan läggs till medan det
+kör), utan laddare och utan att visa den; ett tryck på rutan visar den redan startade appen. Går den
+(dör, eller stängs med ×) startas den dold igen, högst en gång var 30:e s räknat från förra starten.
+Telefonen behöver det: den måste köra för att ett inkommande samtal ska visas (den ber om att visas
+med `xdg_activation`, därav `väck`). En app med `autostart` räknas som körande för `vaken`, och
+fryses när skärmen släcks som andra appar om den inte också har `bakgrund`.
 
 `push=APPID` är appens id hos pkpush (`apps/pkpush`): ett push-meddelande till appen väcker den
 (`wake APPID`), eller startar den om den inte kör.

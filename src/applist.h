@@ -6,7 +6,8 @@
  * pk_wl_set_mouse), '|bakgrund' (appen fryses inte när skärmen släcks), '|vaken' (medan appen kör blir det
  * ingen suspend, se sleep.h; t.ex. en telefon som ska ta emot samtal), '|väck' (appen får visa sig själv
  * med xdg_activation utan giltig token, t.ex. telefonen vid ett samtal, se wake.h), '|utantgb' (en stående app
- * startar med tangentbordet dolt, se wl_app.h), '|länk' (appen som öppnar länkar: 'open URL' från en app
+ * startar med tangentbordet dolt, se wl_app.h), '|autostart' (skalet startar appen dold när det
+ * själv startat, och igen om den dör, se wl_app.h; t.ex. telefonen), '|länk' (appen som öppnar länkar: 'open URL' från en app
  * via pkopen, se wake.h; '%u' i kommandot blir länken, annars läggs den sist), '|tyst' (inga
  * notiser överst för appen, 'notify' i ctl.h; rutans räknare gäller ändå), '|icon=VÄRDE' (en PNG-sökväg eller ett ikonnamn, se icon.h), '|kat=TEXT'
  * (kategorin på hemmet, fri text, t.ex. spel eller verktyg; saknas den hamnar appen i Övrigt) och
@@ -49,6 +50,7 @@ struct pk_app_def {
 	bool awake; /* '|vaken' */
 	bool wake; /* '|väck' */
 	bool no_kbd; /* '|utantgb' */
+	bool autostart; /* '|autostart' */
 	bool link; /* '|länk' */
 	bool quiet; /* '|tyst' */
 	char icon[PK_APP_ICON_MAX]; /* "" = ingen ikon */
