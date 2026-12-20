@@ -1,0 +1,16 @@
+# Applistan för pekskal (~/.config/pekskal/apps.conf för --app-user, här phablet), som på
+# Lamina-plattan. Format: se README.md i repots rot. Skripten kommer från dist/*/ och
+# antas installerade i phablets hem som där beskrivs. Ikonerna (PNG) läggs i
+# /usr/local/share/pekskal/ikoner/ och finns inte i repot; en saknad ikon ger en färgad ruta.
+Terminal|foot|icon=/usr/local/share/pekskal/ikoner/terminal.png|kat=Verktyg
+Musik|/usr/local/bin/pkmusik|#3a7d5c|icon=/usr/local/share/pekskal/ikoner/musik.png|kat=Verktyg
+Telefon|pktelefon|#2ea05a|stående|utantgb|ljud|bakgrund|vaken|väck|autostart|icon=/usr/local/share/pekskal/ikoner/telefon.png|kat=Verktyg
+Webb|/home/phablet/webb/webb.sh %u|länk|#2a4a8a|stående|icon=/usr/local/share/pekskal/ikoner/webb.png|kat=Verktyg
+Campeur|/home/phablet/webb/campeur.sh|#2a6a4a|stående|utantgb|icon=/usr/local/share/pekskal/ikoner/campeur.png|kat=Verktyg
+Chatt|/home/phablet/chatt/neochat.sh|#2a7a6a|stående|utantgb|bakgrund|icon=/usr/local/share/pekskal/ikoner/chatt.png|kat=Verktyg
+Retro|/home/phablet/spel/retro.sh|#3a3a6a|landscape|ljud|icon=/usr/local/share/pekskal/ikoner/retro.png|kat=Spel
+Alla spel|/home/phablet/spel/scummvm-spel.sh|#5a4a8a|landscape|ljud|mus|icon=/usr/local/share/pekskal/ikoner/scummvm.png|kat=Spel
+# Ett ScummVM-spel per ruta: ett skript som kör scummvm-spel.sh med sektionen i scummvm.ini (dist/spel).
+#Amazon Queen|/home/phablet/spel/queen.sh|#b07a2a|landscape|ljud|mus|icon=/usr/local/share/pekskal/ikoner/queen.png|kat=Spel
+# Android-appar via android-translation-layer (APK-labbet) är inte med i dist/:
+#Toca|/opt/apk-lab/toca.sh|#e07a2f|landscape|ljud|icon=/usr/local/share/pekskal/ikoner/toca.png|kat=Spel
