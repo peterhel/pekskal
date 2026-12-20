@@ -1,0 +1,13 @@
+# baresip: ljud via privat pulseaudio med webrtc-ekosläckning (~/.baresip/pulse/ec.pa, egen socket).
+# Utan ekosläckning hörde röstagenten sin egen röst via plattans mikrofon, pausade sin uppspelning
+# ("onset-pause") och ljudet blev 1 s på, 2 s tyst. default i /etc/asound.conf är orörd.
+pcm.baresip_ec_play {
+    type pulse
+    server "unix:/run/user/32011/lamina-ec/native"
+    device "ec_out"
+}
+pcm.baresip_ec_rec {
+    type pulse
+    server "unix:/run/user/32011/lamina-ec/native"
+    device "ec_in"
+}

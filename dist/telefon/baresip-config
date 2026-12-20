@@ -1,0 +1,48 @@
+# baresip för pktelefon (pekskal, Lamina). Ingen stdio/cons/httpd: styrs bara via ctrl_tcp på 127.0.0.1.
+poll_method		epoll
+sip_listen		0.0.0.0:5060
+sip_transports		udp,tcp
+sip_cafile		/etc/ssl/certs/ca-certificates.crt
+call_local_timeout	120
+call_max_calls		2
+call_hold_other_calls	yes
+
+# Ljud: ut via ALSA default (softvol + dmix i /etc/asound.conf), in från rt5640 via dsnoop (delbar),
+# plug konverterar rate/format. Ringsignal också via default.
+audio_player		alsa,baresip_ec_play	# ekosläckt via privat pulse, se ~/.asoundrc
+audio_source		alsa,baresip_ec_rec	# förut plug:dsnoop:rt5640
+audio_alert		alsa,default
+audio_level		no
+ausrc_format		s16
+auplay_format		s16
+auenc_format		s16
+audec_format		s16
+audio_buffer		20-160
+
+rtp_tos			184
+rtcp_mux		no
+jitter_buffer_type	adaptive	# var fixed 5-10: en skur från växeln (1,2 s paus, sedan 60 paket i klump) kastades
+jitter_buffer_delay	5-50
+rtp_stats		yes
+
+module_path		/usr/lib/baresip/modules
+module			g711.so
+module			opus.so
+module			alsa.so
+# stun/turn/ice av (eget nät, egen Asterisk)
+
+module_tmp		uuid.so
+module_tmp		account.so
+module_app		contact.so
+module_app		menu.so
+module_app		ctrl_tcp.so
+
+ctrl_tcp_listen		127.0.0.1:4444
+opus_bitrate		28000
+net_interface		wlan0
+
+# baresip 1.1.0:s menu spelar ring.wav via audio_player (inte audio_alert), alltså genom pulsen med
+# ekosläckning, samtidigt som pktelefon ringer via default/dmix. /dev/null = ingen baresip-ringsignal
+# (tomt värde faller tillbaka på ring.wav);
+# pktelefon står för ringandet.
+ring_aufile		/dev/null

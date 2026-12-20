@@ -1,0 +1,2 @@
+# Lamina: ge rt5640-kortet samma id (rt5640) oavsett DSP-drivlag (SOF: rt5640, SST: bytcrrt5640)
+SUBSYSTEM=="sound", KERNEL=="card*", ATTR{id}=="bytcrrt5640", ATTR{id}="rt5640"

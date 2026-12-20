@@ -1,0 +1,162 @@
+diff --git a/src/app/notificationsmanager.cpp b/src/app/notificationsmanager.cpp
+index 97fe5c8..7de3881 100644
+--- a/src/app/notificationsmanager.cpp
++++ b/src/app/notificationsmanager.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <memory>
+ 
++#include <QDateTime>
+ #include <QGuiApplication>
+ 
+ #include <KLocalizedString>
+@@ -16,7 +17,9 @@
+ #include <QPainter>
+ #include <Quotient/accountregistry.h>
+ #include <Quotient/csapi/pushrules.h>
++#include <Quotient/events/encryptedevent.h>
+ #include <Quotient/events/roommemberevent.h>
++#include <Quotient/events/roommessageevent.h>
+ #include <Quotient/user.h>
+ 
+ #ifdef HAVE_KIO
+@@ -64,6 +67,17 @@ void NotificationsManager::startNotificationJob(QPointer<NeoChatConnection> conn
+         return;
+     }
+ 
++    if (m_syncFallbackConnections.contains(connection->user()->id())) {
++        // Connection queues the room updates of this sync; look at the rooms after them.
++        QMetaObject::invokeMethod(
++            this,
++            [this, connection] {
++                processSyncNotifications(connection);
++            },
++            Qt::QueuedConnection);
++        return;
++    }
++
+     if (!m_connActiveJob.contains(connection->user()->id())) {
+         m_connActiveJob.append(connection->user()->id());
+         connection->callApi<GetNotificationsJob>().onResult(this, [this, connection](const auto &job) {
+@@ -81,6 +95,15 @@ void NotificationsManager::processNotificationJob(const QPointer<NeoChatConnecti
+ 
+     const auto connectionId = connection->user()->id();
+ 
++    // Some homeservers (e.g. Continuwuity) don't implement GET /notifications.
++    // Fall back to generating notifications from the events received via sync.
++    if (job->error() == BaseJob::NotFound || job->jsonData()["errcode"_L1].toString() == "M_UNRECOGNIZED"_L1) {
++        qInfo() << "Homeserver doesn't support /notifications, using new events from sync for notifications";
++        m_syncFallbackConnections.insert(connectionId);
++        m_initialTimestamp[connectionId] = QDateTime::currentMSecsSinceEpoch();
++        return;
++    }
++
+     const auto notifications = job->jsonData()["notifications"_L1].toArray();
+     if (initialization) {
+         for (const auto &notification : notifications) {
+@@ -157,6 +180,78 @@ void NotificationsManager::processNotificationJob(const QPointer<NeoChatConnecti
+     }
+ }
+ 
++void NotificationsManager::processSyncNotifications(const QPointer<NeoChatConnection> &connection)
++{
++    if (!connection || !connection->isLoggedIn()) {
++        return;
++    }
++    const auto connectionId = connection->user()->id();
++    const auto since = m_initialTimestamp.value(connectionId);
++
++    for (const auto &r : connection->allRooms()) {
++        const auto room = qobject_cast<NeoChatRoom *>(r);
++        if (!room || room->isSpace()) {
++            continue;
++        }
++        const auto key = connectionId + u'|' + room->id();
++
++        // Invitations (including new direct chats) get the usual invite notification, once.
++        if (room->joinState() == JoinState::Invite) {
++            if (!m_lastSyncEventIds.contains(key)) {
++                m_lastSyncEventIds.insert(key, QString());
++                postInviteNotification(room);
++            }
++            continue;
++        }
++        if (room->joinState() != JoinState::Join || room->messageEvents().empty()) {
++            continue;
++        }
++        const auto &timeline = room->messageEvents();
++        const auto lastSeen = m_lastSyncEventIds.value(key);
++        m_lastSyncEventIds.insert(key, timeline.back()->id());
++
++        const auto state = room->pushNotificationState();
++        if (state == PushNotificationState::Mute) {
++            continue;
++        }
++
++        // Find the newest message from someone else that arrived since the last look,
++        // isn't covered by the local read receipt and isn't older than the fallback.
++        // Encrypted events count too: they may not be decrypted (yet).
++        const Quotient::RoomEvent *event = nullptr;
++        for (auto it = timeline.crbegin(); it != timeline.crend() && it != room->localReadReceiptMarker(); ++it) {
++            if ((*it)->id() == lastSeen || (*it)->originTimestamp().toMSecsSinceEpoch() < since) {
++                break;
++            }
++            if ((room->isEventNotable(*it) && (*it)->is<RoomMessageEvent>())
++                || ((*it)->is<EncryptedEvent>() && (*it)->senderId() != room->localMember().id())) {
++                event = it->event();
++                break;
++            }
++        }
++        if (!event) {
++            continue;
++        }
++        // With "mentions and keywords" (or a low priority room) only highlights notify.
++        if ((state == PushNotificationState::MentionKeyword || room->isLowPriority()) && !room->isEventHighlighted(event)) {
++            continue;
++        }
++
++        const auto timestamp = event->originTimestamp().toMSecsSinceEpoch();
++        if (!shouldPostNotification(connection, QJsonObject{{u"room_id"_s, room->id()}, {u"ts"_s, double(timestamp)}})) {
++            continue;
++        }
++
++        QString body;
++        if (const auto message = eventCast<const RoomMessageEvent>(event)) {
++            body = message->plainBody();
++        } else {
++            body = i18n("Encrypted Message");
++        }
++        postNotification(room, room->member(event->senderId()), body, event->id(), true, timestamp);
++    }
++}
++
+ bool NotificationsManager::shouldPostNotification(QPointer<NeoChatConnection> connection, const QJsonValue &notification)
+ {
+     if (connection == nullptr || !connection->isLoggedIn()) {
+diff --git a/src/app/notificationsmanager.h b/src/app/notificationsmanager.h
+index 5050451..b4bb85e 100644
+--- a/src/app/notificationsmanager.h
++++ b/src/app/notificationsmanager.h
+@@ -9,6 +9,7 @@
+ #include <QObject>
+ #include <QPointer>
+ #include <QQmlEngine>
++#include <QSet>
+ #include <QString>
+ #include <Quotient/csapi/notifications.h>
+ #include <Quotient/jobs/basejob.h>
+@@ -72,6 +73,14 @@ private:
+     QStringList m_connActiveJob;
+     void startNotificationJob(QPointer<NeoChatConnection> connection);
+ 
++    /**
++     * Fallback for homeservers that don't implement GET /notifications:
++     * post notifications for new events received via sync instead.
++     */
++    QSet<QString> m_syncFallbackConnections;
++    QHash<QString, QString> m_lastSyncEventIds; // "<user id>|<room id>" -> newest event already looked at
++    void processSyncNotifications(const QPointer<NeoChatConnection> &connection);
++
+     /**
+      * @return A combined image of the sender and room's avatar.
+      */

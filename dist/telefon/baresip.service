@@ -1,0 +1,17 @@
+[Unit]
+Description=baresip (SIP-motorn för pktelefon, ctrl_tcp 127.0.0.1:4444)
+Wants=baresip-ec.service network-online.target
+After=baresip-ec.service
+
+[Service]
+# Mikrofonvägen i rt5640 och ekosläckningens puls (se start.sh); baresip själv i förgrunden.
+ExecStartPre=/bin/sh -c "for s in \"RECMIXL BST3 Switch\" \"RECMIXR BST3 Switch\" \"Stereo ADC MIXL ADC1 Switch\" \"Stereo ADC MIXR ADC1 Switch\" \"Mono ADC MIXL ADC1 Switch\" \"Mono ADC MIXR ADC1 Switch\" \"Internal Mic Switch\"; do amixer -q -c rt5640 cset name=\"$s\" on; done; sleep 2"
+ExecStart=/usr/bin/baresip -f %h/.baresip
+StandardOutput=append:%h/.baresip/log
+StandardError=append:%h/.baresip/log
+Restart=always
+RestartSec=3
+StartLimitIntervalSec=0
+
+[Install]
+WantedBy=default.target

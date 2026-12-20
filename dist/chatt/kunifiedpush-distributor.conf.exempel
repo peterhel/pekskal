@@ -1,0 +1,11 @@
+# ~/.config/KDE/kunifiedpush-distributor.conf (0600): KUnifiedPush-distributören för NeoChat, mot ntfy.
+# Bara de här raderna behöver skrivas för hand. Distributören lägger själv till [Clients],
+# [Ntfy-internal] (Topics, LastMessageId) och en sektion per registrerad app (Endpoint, RemoteId,
+# ServiceName=org.kde.neochat) när NeoChat registrerar sig.
+[PushProvider]
+Type=Ntfy
+
+[Ntfy]
+Url=<NTFY_URL>
+AuthMethod=Bearer
+Secret=<NTFY_TOKEN>

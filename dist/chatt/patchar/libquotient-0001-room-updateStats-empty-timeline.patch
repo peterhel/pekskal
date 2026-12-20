@@ -1,0 +1,18 @@
+diff --git a/Quotient/room.cpp b/Quotient/room.cpp
+index dada96dd..3a7a5340 100644
+--- a/Quotient/room.cpp
++++ b/Quotient/room.cpp
+@@ -919,8 +919,11 @@ Room::Changes Room::Private::updateStats(const rev_iter_t& from,
+     // If there's no read marker in the whole room, initialise it
+     // REMOVEME: it's not the library's business; the room might be offscreen,
+     // or the creation event not shown, whatever. Let the clients tackle that
+-    // properly.
+-    if (fullyReadMarker == historyEdge() && q->allHistoryLoaded())
++    // properly. An invited (or otherwise eventless) room may have all
++    // its history loaded and still have an empty timeline: there is no
++    // event to put the marker on then.
++    if (fullyReadMarker == historyEdge() && q->allHistoryLoaded()
++        && !timeline.empty())
+         return setFullyReadMarker(timeline.front()->id());
+ 
+     // Catch a case when the id in the last fully read marker or the local read
