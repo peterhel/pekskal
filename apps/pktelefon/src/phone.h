@@ -31,6 +31,7 @@ struct pt_phone {
 	enum pt_link link;
 	enum pt_reg reg;
 	char note[320]; /* rad på knappsatsen efter ett samtal eller fel; töms vid nästa tryck */
+	int others;     /* andra samtal som baresip håller (listcalls, ett inkommande under samtalet) */
 };
 
 void pt_phone_init(struct pt_phone *p);
@@ -51,7 +52,15 @@ void pt_phone_mute(struct pt_phone *p);
 /* DTMF-tecken skickat under samtalet: visas. */
 void pt_phone_dtmf(struct pt_phone *p, char c);
 
-/* En händelse eller ett svar från baresip. now = ms. true om något som syns ändrades. */
+/* Samtalets id till accept och hangup när baresip har flera samtal (annars gäller kommandot
+ * baresips aktuella samtal, och NULL: inga params). */
+const char *pt_phone_target(const struct pt_phone *p);
+
+/*
+ * En händelse eller ett svar från baresip. now = ms. true om något som syns ändrades. Svaret på
+ * listcalls (efter varje anslutning) visar ett samtal som redan finns, om appen inte visar något:
+ * ett pågående före ett utgående före ett inkommande, med tiden räknad från baresips.
+ */
 bool pt_phone_msg(struct pt_phone *p, const struct pt_msg *m, long now);
 /* Förbindelsen kom upp (true) eller gick inte att få (false). Ett pågående samtal syns inte längre
  * (baresip kan ha dött med det). */

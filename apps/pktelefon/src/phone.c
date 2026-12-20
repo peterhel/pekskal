@@ -108,8 +108,11 @@ static bool event(struct pt_phone *p, const struct pt_msg *m, long now)
 		return ch;
 	}
 	case PT_EV_CALL_INCOMING:
-		if (p->call != PT_C_IDLE)
+		if (p->call != PT_C_IDLE) {
+			if (!ours(p, m))
+				p->others++;
 			return false; /* ett samtal i taget: baresip får hålla det andra */
+		}
 		end_call(p);
 		p->call = PT_C_INCOMING;
 		p->note[0] = 0;
@@ -139,8 +142,11 @@ static bool event(struct pt_phone *p, const struct pt_msg *m, long now)
 		p->t0 = now;
 		return true;
 	case PT_EV_CALL_CLOSED:
-		if (!ours(p, m))
+		if (!ours(p, m)) {
+			if (m->id[0] && p->others > 0)
+				p->others--;
 			return false;
+		}
 		snprintf(p->note, sizeof(p->note), "%s", m->param[0] ? m->param : "Samtalet avslutades");
 		end_call(p);
 		return true;
@@ -160,6 +166,52 @@ static enum pt_reg reginfo(const char *data)
 	return PT_R_UNKNOWN;
 }
 
+const char *pt_phone_target(const struct pt_phone *p)
+{
+	return p->others > 0 && p->id[0] ? p->id : NULL;
+}
+
+static int rank(const char *state)
+{
+	if (!strcmp(state, "ESTABLISHED"))
+		return 3;
+	if (!strcmp(state, "OUTGOING") || !strcmp(state, "RINGING") || !strcmp(state, "EARLY"))
+		return 2;
+	return !strcmp(state, "INCOMING");
+}
+
+static bool listcalls(struct pt_phone *p, const char *data, long now)
+{
+	struct pt_call_info c[PT_CALLS_MAX];
+	int n = pt_ctrl_calls(data, c, PT_CALLS_MAX), best = -1;
+	bool known = false;
+	for (int i = 0; i < n && i < PT_CALLS_MAX; i++) {
+		known |= p->call != PT_C_IDLE && p->id[0] && !strcmp(c[i].id, p->id);
+		int r = rank(c[i].state);
+		if (r && c[i].id[0] &&
+		    (best < 0 || r > rank(c[best].state) || (r == rank(c[best].state) && c[i].current)))
+			best = i;
+	}
+	if (p->call != PT_C_IDLE || best < 0) {
+		/* Appen visar redan ett samtal (eller ett som baresip just tagit emot): bara räkningen. */
+		p->others = n - (p->call != PT_C_IDLE && (known || !p->id[0]));
+		if (p->others < 0)
+			p->others = 0;
+		return false;
+	}
+	struct pt_call_info *b = &c[best];
+	end_call(p);
+	snprintf(p->id, sizeof(p->id), "%s", b->id);
+	pt_ctrl_number(b->peer, p->number, sizeof(p->number));
+	int r = rank(b->state);
+	p->call = r == 3 ? PT_C_ACTIVE : r == 2 ? PT_C_OUTGOING : PT_C_INCOMING;
+	p->remote_ringing = !strcmp(b->state, "RINGING") || !strcmp(b->state, "EARLY");
+	p->t0 = now - b->secs * 1000;
+	p->note[0] = 0;
+	p->others = n - 1;
+	return true;
+}
+
 bool pt_phone_msg(struct pt_phone *p, const struct pt_msg *m, long now)
 {
 	if (m->kind == PT_MSG_EVENT)
@@ -172,6 +224,8 @@ bool pt_phone_msg(struct pt_phone *p, const struct pt_msg *m, long now)
 		p->reg = r;
 		return ch;
 	}
+	if (!strcmp(m->token, PT_TOK_LISTCALLS) && m->ok)
+		return listcalls(p, m->data, now);
 	if (!strcmp(m->token, PT_TOK_DIAL) && !m->ok && p->call == PT_C_OUTGOING && !p->id[0]) {
 		end_call(p);
 		snprintf(p->note, sizeof(p->note), "Kunde inte ringa%s%.200s", m->data[0] ? ": " : "", m->data);
@@ -196,6 +250,7 @@ bool pt_phone_link(struct pt_phone *p, bool up)
 	p->link = l;
 	if (!up) {
 		p->reg = PT_R_UNKNOWN;
+		p->others = 0;
 		if (p->call != PT_C_IDLE) {
 			end_call(p);
 			snprintf(p->note, sizeof(p->note), "Förbindelsen med baresip bröts");
