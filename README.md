@@ -204,6 +204,16 @@ GPU-renderade appar (EGL/Mesa) får `zwp_linux_dmabuf_v1` version 4 med kortets 
 main_device: bara XRGB8888, ARGB8888, XBGR8888 och ABGR8888 med modifier LINEAR. Ingen scanout:
 skalet mappar bufferten och kopierar det skadade till appens bild, som för wl_shm, omgivet av
 `DMA_BUF_IOCTL_SYNC`. `--verbose` loggar kopieringstiden (snitt och längsta) per 100 bilder.
+Kopian läser bufferten rad för rad i ordning (med SSE4.1 `movntdqa` när processorn har det), och
+vridningen till panelen läser sedan ur appens bild i vanligt minne. Att vrida direkt ur GPU-bufferten
+(kolumnvis) testades och gav på plattan 16,6 ms per målning i stället för 8–9 ms.
+
+Fyller appens fönster appytan ensamt (ingen underyta, samma storlek, som en app i helskärm) visas
+dess bild direkt och kopieras inte en gång till till appytan; vridningen görs i samma steg som
+målningen, med SSE2. `make bench` kör `build/bench_scanout`: en liggande app 1280x800 (dmabuf) i
+helskärm, och skalets tid per bild för commit och målning. Bilden är kall som standard (tömd ur
+cachen, som efter GPU:n), `varm` som fjärde argument låter den ligga kvar. Den rör inga enheter
+och kan köras på plattan; värden (stor cache, bra förhämtning) visar inte skillnaden.
 
 Volym: skalet läser mixern direkt (`/dev/snd/controlC<N>` för kortet `--card-id`, utan
 libasound) och styr en Master, gemensam för högtalare och hörlurar: `--master ELEMENT`, annars det
