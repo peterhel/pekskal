@@ -346,6 +346,26 @@ static void test_comp_rot(void)
 		CHECK_EQ(*pk_fb_at(&all, px, py), 0x123456);
 		pk_comp_to_phys(&c, c.w - 1, c.h - 1, &px, &py);
 		CHECK_EQ(*pk_fb_at(&all, px, py), (uint32_t)((c.h - 1) << 12 | (c.w - 1)));
+		/* En hälften så stor bild i appytan skalas upp 2x när den målas, i alla vridningar. */
+		static uint32_t hp[8 * 12];
+		struct pk_fb half = { hp, 8, 12, 8 };
+		for (int y = 0; y < 12; y++)
+			for (int x = 0; x < 8; x++)
+				hp[y * 8 + x] = 0x400000 | (uint32_t)(y << 8 | x);
+		pk_surface_set_src(&c, PK_SURF_APP, &half);
+		pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 0, 0, 16, 24 });
+		pk_comp_paint(&c, &scr);
+		bad = 0;
+		for (int y = 0; y < 24; y++) {
+			for (int x = 0; x < 16; x++) {
+				pk_comp_to_phys(&c, 4 + x, 6 + y, &px, &py);
+				bad += *pk_fb_at(&scr, px, py) != (0x400000 | (uint32_t)(y / 2 << 8 | x / 2));
+			}
+		}
+		CHECK_EQ(bad, 0);
+		pk_surface_set_src(&c, PK_SURF_APP, NULL);
+		pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 0, 0, 16, 24 });
+		pk_comp_paint(&c, &scr);
 		/* Tillbaka till stående: allt skadat igen, i båda buffertarna. */
 		pk_comp_set_rot(&c, 0);
 		CHECK(c.w == W && c.h == H && (q == 0 || (c.cur.n == 1 && c.prev.n == 0)));
