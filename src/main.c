@@ -1214,6 +1214,8 @@ int main(int argc, char **argv)
 	s.power.quit_data = &s;
 	s.power.audio = &s.audio;
 	s.power.chime = &s.chime;
+	pk_battery_guard_load(&s.bat, PK_BAT_GUARD_PATH, PK_BAT_GUARD_STATE, pk_now_us());
+	s.power.bat = &s.bat;
 	s.app.reap_cb = on_reap;
 	s.app.reap_data = &s;
 	/* Strömknappen tas ifrån logind; inte pekskärmen eller volymknapparna om de också har KEY_POWER. */
@@ -1302,6 +1304,7 @@ out:
 	if (s.wifi_fd >= 0)
 		close(s.wifi_fd);
 	pk_sleep_finish(&s.sleep); /* governorn tillbaka, pekskärmen på */
+	pk_battery_finish(&s.bat); /* laddarens värden tillbaka */
 	pk_orient_finish(&s.orient); /* accelerometerns frekvens tillbaka */
 	pk_app_finish(&s.app);
 	pk_cg_finish(&s.cg); /* apparna tinas: de får sin HUP när servern går */

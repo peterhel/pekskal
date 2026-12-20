@@ -115,14 +115,25 @@ static void draw_bolt(struct pk_fb *fb, int x, int y, int w, int h, uint32_t col
 	fill_triangle(fb, x + w * 0.4, y + h * 0.4, x + w * 0.95, y + h * 0.4, x + w * 0.35, y + h, color);
 }
 
-/* Batteriet liggande: ram, knopp till höger, fyllt efter nivån; blixten till vänster om det laddar. */
+/* Skölden i rutan (x, y, w, h): rak överkant, sidorna ned till en spets mitt under. */
+static void draw_shield(struct pk_fb *fb, int x, int y, int w, int h, uint32_t color)
+{
+	pk_fb_fill(fb, (struct pk_rect){ x, y, w, h / 2 }, color);
+	fill_triangle(fb, x, y + h * 0.5, x + w, y + h * 0.5, x + w * 0.5, y + h, color);
+}
+
+/* Batteriet liggande: ram, knopp till höger, fyllt efter nivån; blixten (eller skölden) till
+ * vänster om det laddar. */
 static void draw_battery(struct pk_home *h, struct pk_fb *fb)
 {
 	struct pk_rect b = h->bat;
 	uint32_t fg = h->bat_low ? BAT_LOW_FG : LINE_FG;
 	int pad = pk_mm_to_px_x(&h->m, 1.0), s = h->text_px * 3 / 4, e = s / 12 > 1 ? s / 12 : 1;
 	int x = b.x + pad, cy = b.y + b.h / 2;
-	if (h->bat_charging) {
+	if (h->bat_guard) {
+		draw_shield(fb, x, cy - s / 2, s / 2, s, BAT_BOLT);
+		x += s / 2 + pad / 2;
+	} else if (h->bat_charging) {
 		draw_bolt(fb, x, cy - s / 2, s / 2, s, BAT_BOLT);
 		x += s / 2 + pad / 2;
 	}
@@ -752,6 +763,15 @@ void pk_home_set_battery(struct pk_home *h, int pct, bool est, bool charging, bo
 	h->bat_charging = charging;
 	h->bat_low = low;
 	if (!h->app_shown)
+		draw_line(h);
+}
+
+void pk_home_set_battery_guard(struct pk_home *h, bool on)
+{
+	if (h->bat_guard == on)
+		return;
+	h->bat_guard = on;
+	if (!h->app_shown && h->bat_pct >= 0)
 		draw_line(h);
 }
 

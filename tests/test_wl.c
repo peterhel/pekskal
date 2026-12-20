@@ -1829,8 +1829,7 @@ static void test_dmabuf(void)
 	CHECK_EQ(st.fb_done, 2);
 	CHECK_EQ(st.fb_formats, 4);
 
-	/* create_immed: hela bilden, läst direkt ur bufferten (ingen egen kopia) med synk runt
-	 * målningen; frame som shm, men bufferten hålls tills nästa bild. */
+	/* create_immed: hela bilden, synk runt kopian, release och frame som shm. */
 	memset(&SY, 0, sizeof(SY));
 	int rel = st.releases, fr = st.frames_done;
 	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff112233, .immed = true });
@@ -1838,39 +1837,37 @@ static void test_dmabuf(void)
 	CHECK_EQ(tc_error(c), 0);
 	CHECK_EQ(screen_px(10, y0 + 10), 0x112233);
 	CHECK_EQ(screen_px(W - 1, kbd_rect.y - 1), 0x112233); /* tangentbordet ligger över resten */
-	CHECK(S.comp.surf[PK_SURF_APP].src != NULL);
-	CHECK_EQ(st.releases, rel);
+	CHECK_EQ(st.releases, rel + 1);
 	CHECK_EQ(st.frames_done, fr + 1);
 	CHECK_EQ(SY.starts, 1);
 	CHECK_EQ(SY.ends, 1);
 	CHECK(!SY.bad_order && !SY.open);
 
-	/* create (created-händelsen): bufferten är en hel bild och visas som den är, men bara det
-	 * skadade målas om; den förra bufferten släpps. */
+	/* create (created-händelsen), bara det skadade kopieras. */
 	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff445566, .dx = 100, .dy = 100, .dw = 20, .dh = 10 });
 	pump(c, NULL);
 	CHECK_EQ(st.dmabuf_created, 1);
 	CHECK_EQ(st.dmabuf_failed, 0);
 	CHECK_EQ(screen_px(100, y0 + 100), 0x445566);
 	CHECK_EQ(screen_px(119, y0 + 109), 0x445566);
-	CHECK_EQ(S.comp.prev.n, 1);
-	CHECK_EQ((long)S.comp.prev.r[0].w * S.comp.prev.r[0].h, 20 * 10);
-	CHECK_EQ(st.releases, rel + 1);
+	CHECK_EQ(screen_px(120, y0 + 100), 0x112233);
+	CHECK_EQ(st.releases, rel + 2);
+	/* Skada som inte börjar eller slutar på 16 byte (kopian läser 64 byte åt gången i mitten). */
+	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff0a0b0c, .dx = 3, .dy = 1, .dw = 45, .dh = 2 });
+	pump(c, NULL);
+	CHECK_EQ(screen_px(2, y0 + 1), 0x112233);
+	CHECK_EQ(screen_px(3, y0 + 1), 0x0a0b0c);
+	CHECK_EQ(screen_px(20, y0 + 2), 0x0a0b0c);
+	CHECK_EQ(screen_px(47, y0 + 2), 0x0a0b0c);
+	CHECK_EQ(screen_px(48, y0 + 2), 0x112233);
+	CHECK_EQ(screen_px(3, y0 + 3), 0x112233);
+	CHECK_EQ(st.releases, rel + 3);
 
-	/* ABGR: R och B byter plats vid kopian (den kan inte visas direkt), och bara det skadade
-	 * kopieras; bufferten släpps direkt, den förra (som var ytans bild) också. */
+	/* ABGR: R och B byter plats; offset och stride med utfyllnad. */
 	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff332211, .format = DRM_FORMAT_ABGR8888,
 					       .immed = true });
 	pump(c, NULL);
 	CHECK_EQ(screen_px(10, y0 + 10), 0x112233);
-	CHECK(S.comp.surf[PK_SURF_APP].src != NULL); /* ytans egen bild, inte bufferten */
-	CHECK_EQ(st.releases, rel + 3);
-	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff665544, .format = DRM_FORMAT_ABGR8888,
-					       .dx = 100, .dy = 100, .dw = 20, .dh = 10, .immed = true });
-	pump(c, NULL);
-	CHECK_EQ(screen_px(100, y0 + 100), 0x445566);
-	CHECK_EQ(screen_px(120, y0 + 100), 0x112233);
-	CHECK_EQ(st.releases, rel + 4);
 	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff778899, .stride = W * 4 + 64,
 					       .offset = 4096, .immed = true });
 	pump(c, NULL);
@@ -1911,24 +1908,7 @@ static void test_dmabuf(void)
 	pump(c, NULL);
 	CHECK_EQ(screen_px(10, y0 + 10), 0xabcdef);
 
-	/* Klienten förstör bufferten som visas: bilden kopieras först och står kvar. */
-	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff2468ac, .immed = true });
-	pump(c, NULL);
-	CHECK_EQ(screen_px(10, y0 + 10), 0x2468ac);
-	tc_destroy_buffer(c);
-	pump(c, NULL);
-	pk_comp_damage_all(&S.comp);
-	pump(c, NULL);
-	pk_comp_damage_all(&S.comp); /* båda buffertarna målade efter att bufferten försvann */
-	pump(c, NULL);
-	CHECK_EQ(screen_px(10, y0 + 10), 0x2468ac);
-	CHECK_EQ(screen_px(W - 1, kbd_rect.y - 1), 0x2468ac);
-	CHECK_EQ(tc_error(c), 0);
-
-	/* Dold klient: bufferten hålls osläppt och läses inte förrän klienten visas. Den som var
-	 * bilden när klienten doldes släpps när den nya kommer. */
-	tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff0f0f0f, .immed = true });
-	pump(c, NULL);
+	/* Dold klient: bufferten hålls osläppt och läses inte förrän klienten visas. */
 	struct wl_client *wa = last_client;
 	struct tc_state sb;
 	struct tc *b = open_window(&sb, 0, 0xff00ff00);
@@ -1941,12 +1921,12 @@ static void test_dmabuf(void)
 		tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = W, .h = H, .argb = 0xff123456, .immed = true });
 		pump(c, b);
 		CHECK_EQ(APP_PX(), 0x00ff00);
-		CHECK_EQ(st.releases, rel + 1);
+		CHECK_EQ(st.releases, rel);
 		CHECK_EQ(SY.starts, starts);
 		pk_wl_show(S.wl, wa);
 		pump(c, b);
 		CHECK_EQ(APP_PX(), 0x123456);
-		CHECK_EQ(st.releases, rel + 1); /* den nya är bilden nu, och hålls */
+		CHECK_EQ(st.releases, rel + 1);
 		CHECK_EQ(SY.starts, starts + 1);
 		close_window(b);
 	}
@@ -2048,7 +2028,7 @@ static void test_dmabuf_errors(void)
 }
 
 /* Kopieringstiden per 800x893-bild (på värden: vanligt minne, inte WC som på plattan) och
- * mätraden som --verbose ger. Bara ABGR/XBGR kopieras; XRGB och ARGB läses direkt. */
+ * mätraden som --verbose ger. */
 static void test_dmabuf_copy_time(void)
 {
 	struct tc_state st;
@@ -2061,8 +2041,7 @@ static void test_dmabuf_copy_time(void)
 	FILE *f = open_memstream(&log, &len);
 	pk_dmabuf_set_log(S.dma, f);
 	for (int i = 0; i < PK_DMABUF_STATS; i++) {
-		tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = 800, .h = 893, .argb = 0xff000000 | i,
-						       .format = DRM_FORMAT_ABGR8888, .immed = true });
+		tc_dmabuf_draw(c, &(struct tc_dmabuf){ .w = 800, .h = 893, .argb = 0xff000000 | i, .immed = true });
 		pump(c, NULL);
 	}
 	pk_dmabuf_set_log(S.dma, NULL);

@@ -5,9 +5,16 @@
  * (bufferten in i ytan) och målning (vriden till backbufferten). Rör inga enheter, så den kan köras
  * på plattan också; där är backbufferten ändå vanligt minne och inte en dumb buffer (WC).
  *
- *   bench_scanout [bilder (600)] [kvartsvarv (1)] [skadade rader (alla)]
+ * Källan är kall som standard: klienten tömmer de skrivna raderna ur cachen (clflush) innan den
+ * committar, som när GPU:n har skrivit bilden och i915 (Baytrail, utan LLC) tömt cachen vid
+ * DMA_BUF_IOCTL_SYNC. Då kostar varje läsning en tur till minnet, som på plattan; kolumnvis läsning
+ * syns. Själva tömningen räknas inte (i915 gör den ändå, i båda vägarna). "varm" låter bilden ligga
+ * kvar i cachen (som förut). Riktigt okachat eller WC-minne går inte att få utan /dev/dri.
+ *
+ *   bench_scanout [bilder (600)] [kvartsvarv (1)] [skadade rader (alla)] [kall|varm (kall)]
  */
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -69,6 +76,14 @@ static void step(struct tc *c, uint64_t *commit_us, uint64_t *paint_us)
 	tc_read(c);
 }
 
+/* Töm n byte från p ur alla cachenivåer. */
+static void flush(const void *p, size_t n)
+{
+	for (size_t i = 0; i < n; i += 64)
+		__builtin_ia32_clflush((const char *)p + i);
+	__builtin_ia32_mfence();
+}
+
 static double cpu_s(void)
 {
 	struct rusage ru;
@@ -87,6 +102,7 @@ int main(int argc, char **argv)
 	int rows = argc > 3 ? atoi(argv[3]) : H;
 	if (rows < 1 || rows > H)
 		rows = H;
+	bool cold = !(argc > 4 && !strcmp(argv[4], "varm"));
 	pk_surface_alloc(&comp, PK_SURF_BG, 0, 0, W, H);
 	pk_surface_set_visible(&comp, PK_SURF_BG, true);
 	pk_surface_alloc(&comp, PK_SURF_APP, 0, 0, W, H);
@@ -135,6 +151,8 @@ int main(int argc, char **argv)
 		color = 0x010203u * (uint32_t)(f + 1) & 0xffffff;
 		for (long i = 0; i < (long)W * rows; i++)
 			px[i] = color;
+		if (cold)
+			flush(px, (size_t)W * rows * 4);
 		tc_ring_commit(c, 0, 0, W, rows);
 		cu = pu = 0;
 		step(c, &cu, &pu);
@@ -169,8 +187,8 @@ int main(int argc, char **argv)
 	pk_comp_to_phys(&comp, 0, 0, &x, &y);
 	uint32_t got = *pk_fb_at(pk_display_front(disp), x, y) & 0xffffff;
 	double c_ms = sum_c / 1000.0 / n, p_ms = sum_p / 1000.0 / n;
-	printf("bench_scanout: %d bilder %dx%d, %d rader skadade, vridning %d%s\n", n, W, H, rows, q,
-	       comp.surf[PK_SURF_APP].src ? ", appens bild visas direkt" : "");
+	printf("bench_scanout: %d bilder %dx%d, %d rader skadade, vridning %d, %s källa%s\n", n, W, H, rows, q,
+	       cold ? "kall" : "varm", comp.surf[PK_SURF_APP].src ? ", appens bild visas direkt" : "");
 	printf("  commit   snitt %.3f ms, längst %.3f ms\n", c_ms, max_c / 1000.0);
 	printf("  målning  snitt %.3f ms, längst %.3f ms (%d målade)\n", p_ms, max_p / 1000.0, painted);
 	printf("  skalet   %.3f ms per bild: högst %.0f bilder/s, %.0f %% av en kärna vid 60 bilder/s\n", c_ms + p_ms,

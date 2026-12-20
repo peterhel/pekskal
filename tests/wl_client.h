@@ -157,8 +157,6 @@ void tc_sub_get_xdg_surface(struct tc *c);
 void tc_dmabuf_feedback(struct tc *c, bool surface);
 /* Ny dmabuf-buffert enligt d, attach + damage + frame + commit (när den finns). */
 void tc_dmabuf_draw(struct tc *c, const struct tc_dmabuf *d);
-/* Förstör den senast ritade bufferten, släppt eller inte (inget om den redan släppts). */
-void tc_destroy_buffer(struct tc *c);
 /* En ring om TC_RING dmabuf-buffertar w x h (XRGB8888, create_immed) som återanvänds, som en
  * EGL-klients swapchain. -1 vid fel. */
 int tc_ring_create(struct tc *c, int w, int h);

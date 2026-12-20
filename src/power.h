@@ -1,6 +1,7 @@
 /*
  * Strömknappen i skalet: skärmen av och på, och menyn Starta om skalet / Starta om / Stäng av /
- * Starta om ljudet / Labbläge: på|av / Rotation: auto|låst / Notisljud: på|av / Avbryt.
+ * Starta om ljudet / Labbläge: på|av / Rotation: auto|låst / Notisljud: på|av /
+ * Batteriskydd: av|80 %|90 % / Avbryt.
  * - kort tryck: skärmen av (DPMS, när ingen flip är på väg), eller på igen med full omritning;
  *   är menyn öppen stängs den i stället;
  * - långt tryck (medan knappen hålls): menyn i PK_SURF_MENU mitt på skärmen; var skärmen av
@@ -25,6 +26,8 @@
  *   sparat); knappen visar det nuvarande, och menyn står kvar. Utan orient gör den ingenting.
  * - Notisljud: på eller av (chime.h, sparat); knappen visar det nuvarande, och menyn står kvar.
  *   Utan chime gör den ingenting.
+ * - Batteriskydd: av → 80 % → 90 % → av (battery.h, sparat); knappen visar det nuvarande, och menyn
+ *   står kvar. Utan batteri eller utan laddare att styra står det '-' och knappen gör ingenting.
  * - Ryms inte menyn (skärmen ligger, pk_power_set_metrics) blir knapparna lägre.
  * - med sleep (sleep.h) fryses apparna, CPU:n går ned och pekskärmen stängs av medan skärmen är av,
  *   och spelar inget på 2 min blir det suspend. När plattan vaknat tänds skärmen, och det korta
@@ -62,6 +65,7 @@ enum pk_power_choice {
 	PK_POWER_LAB,
 	PK_POWER_ROT,
 	PK_POWER_CHIME,
+	PK_POWER_GUARD,
 	PK_POWER_CANCEL,
 	PK_POWER_BUTTONS
 };
@@ -72,6 +76,7 @@ typedef int (*pk_power_exec_fn)(void *data, char *const argv[]);
 typedef void (*pk_power_quit_fn)(void *data, int status);
 
 struct pk_audio;
+struct pk_battery;
 struct pk_sleep;
 struct pk_ui;
 struct pk_wl;
@@ -87,6 +92,7 @@ struct pk_power {
 	struct pk_sleep *sleep; /* skärmen av = allt sover utom ljudet; NULL = bara skärmen släcks */
 	struct pk_orient *orient; /* rotationslåset och accelerometern; NULL = ingen rotation */
 	struct pk_chime *chime;   /* notisljudet; NULL = inget */
+	struct pk_battery *bat;   /* batteriskyddet; NULL = inget */
 	uint64_t woke;          /* plattan vaknade då (suspend), 0 = inte nyss */
 	struct pk_font *font;
 	struct pk_metrics m;
@@ -146,6 +152,9 @@ int pk_power_set_rotation(struct pk_power *p, int lock, uint64_t now_us);
 /* Notisljudet på eller av, sparat (chime.h); visas menyn ritas växeln om. -1 utan chime, eller om
  * det inte gick att spara (det gäller ändå). */
 int pk_power_set_chime(struct pk_power *p, bool on);
+/* Batteriskyddet 0 (av), 80 eller 90, sparat (battery.h); visas menyn ritas växeln om. -1 utan
+ * batteri eller laddare att styra, eller om det inte gick att spara (det gäller ändå). */
+int pk_power_set_guard(struct pk_power *p, int pct, uint64_t now_us);
 /* Skärmen vriden: menyn mitt på skärmen med de nya måtten; är den öppen ritas den igen. -1 utan
  * minne. */
 int pk_power_set_metrics(struct pk_power *p, const struct pk_metrics *m);
