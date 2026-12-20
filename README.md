@@ -50,13 +50,16 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|vaken][|väck][|utantgb][|icon=VÄRDE][|kat=TEXT][|push=APPID]
+    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|vaken][|väck][|utantgb][|länk][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
-    Webb|epiphany|#3366cc|icon=/opt/ikoner/webb.png
+    Webb|/home/phablet/webb/pkwebb.sh %u|länk|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
     Chatt|chatt|push=org.example.chatt
     Telefon|linphone|bakgrund|vaken|väck
     Karta|campeur|utantgb
+
+`länk` gör appen till den som öppnar länkar (den första med flaggan), se *Länkar* nedan. `%u` i
+kommandot blir länken; utan `%u` läggs den sist, och ett vanligt tryck på rutan tar bort `%u`.
 
 `push=APPID` är appens id hos pkpush (`apps/pkpush`): ett push-meddelande till appen väcker den
 (`wake APPID`), eller startar den om den inte kör.
@@ -396,6 +399,7 @@ släpps in. Över SSH:
     sudo ./pkctl rotate 90             # låst liggande (0 90 180 270 auto state):
                                        # ok rotation=låst läge=90 skärm=90
     sudo ./pkctl wake org.ex.chatt hög # som pkpush: väck appen med push=org.ex.chatt
+    sudo ./pkctl open https://a.se/    # som pkopen: länken i appen med |länk
 
 `wake APPID [hög]` kommer från pkpush (`apps/pkpush`) när ett push-meddelande kommit till en app
 som inte lyssnar: skalet tinar appen, tänder skärmen om prioriteten är hög, och startar appen i
@@ -405,7 +409,7 @@ skärmen släcks nästa gång; skärmen förblir av. Det fungerar så länge pla
 plattan (strömknappen), då pkpush hämtar det som kommit. Push under s2idle kräver RTC-cykler eller
 WoWLAN, som inte är gjorda (`apps/pkpush/README.md`). pkpush kör som appanvändaren och når inte `/run/pekskal`; den
 skickar till väckningssocketen `/run/pekskal-wake.sock` (`--wake-sock`, "" = av), som ägs av
-appanvändaren (0600) och bara tar `wake`, från appanvändaren eller root.
+appanvändaren (0600) och bara tar `wake` och `open` (se *Länkar* nedan), från appanvändaren eller root.
 
 Svaret skrivs på stdout och börjar med `ok` (status 0) eller `fel` (status 1); status 2 om skalet
 inte gick att nå. Skärmdumpen är det skalet komponerat (det som visas eller visas i nästa
@@ -413,3 +417,23 @@ bildruta), som PNG utan komprimering (3 MB) eller PPM. En barnprocess med nice 1
 skriver och svarar; skalet gör bara `fork`. Tryck och drag går samma väg som pekskärmen (volymlist,
 app, tangentbord, tidslogg) med en egen slot utanför pekskärmens tio, ett åt gången; drag skickar
 MOTION var 16 ms. `key` går dit tangentbordet skriver: hemmets textrad eller den visade appen.
+
+### Länkar: pkopen
+
+En app (utan root) öppnar en länk i Webb med `pkopen`, som är `pkctl` under ett annat namn
+(`make` lägger länken `./pkopen`). Den skickar `open URL` till väckningssocketen, som appanvändaren
+når. Installera den också som `xdg-open` före `/usr/bin` i appanvändarens `PATH`, så går appar som
+anropar xdg-open dit:
+
+    pkopen https://example.org/         # ok startar Webb | ok startar om Webb
+    pkopen ~/karta.html                 # en fil som finns blir file:///home/phablet/karta.html
+    ln -s /usr/local/bin/pkctl ~/.local/bin/xdg-open
+    sudo ./pkctl open https://example.org/   # samma sak från root, på kontrollsocketen
+
+Skalet tar appen med `|länk` i listan. Kör den inte startas den med länken (`%u` i kommandot, eller
+sist) och laddaren visas, som efter ett tryck på rutan. Kör den stängs den som med `×` och startas
+med den nya länken när den gått (pkwebb tar bara en länk vid start). Är skärmen av tänds den.
+Länken citeras för `sh` (`'…'`), högst 479 byte, utan blanksteg och styrtecken och inte `-` först.
+Svar: `ok startar NAMN`, `ok startar om NAMN`, `fel ingen app med |länk` eller `fel NAMN gick inte
+att starta`. Det ersätter omvägen via `~/webb/öppna.url`. En app i en bwrap-sandlåda med egen
+`/run` (som pkwebb.sh) når inte `/run/pekskal-wake.sock` utan att den binds in.
