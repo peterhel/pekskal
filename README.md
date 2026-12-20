@@ -50,7 +50,7 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|vaken][|väck][|utantgb][|länk][|icon=VÄRDE][|kat=TEXT][|push=APPID]
+    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|vaken][|väck][|utantgb][|länk][|tyst][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
     Webb|/home/phablet/webb/pkwebb.sh %u|länk|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
@@ -63,6 +63,8 @@ kommandot blir länken; utan `%u` läggs den sist, och ett vanligt tryck på rut
 
 `push=APPID` är appens id hos pkpush (`apps/pkpush`): ett push-meddelande till appen väcker den
 (`wake APPID`), eller startar den om den inte kör.
+
+`tyst` stänger av notiserna överst för appen; rutans räknare gäller ändå (se *Notiser* nedan).
 
 En app som kör men inte visas kan be att få visas med `xdg_activation_v1` (Linphone gör det när
 ett samtal kommer). Skalet visar den om tokenen är giltig, alltså utdelad till den app som då
@@ -408,6 +410,7 @@ släpps in. Över SSH:
                                        # ok rotation=låst läge=90 skärm=90
     sudo ./pkctl wake org.ex.chatt hög # som pkpush: väck appen med push=org.ex.chatt
     sudo ./pkctl open https://a.se/    # som pkopen: länken i appen med |länk
+    sudo ./pkctl notify 'Chatt|Anna|Hej!'  # som pknotis: notis överst och en oläst på rutan
 
 `wake APPID [hög]` kommer från pkpush (`apps/pkpush`) när ett push-meddelande kommit till en app
 som inte lyssnar: skalet tinar appen, tänder skärmen om prioriteten är hög, och startar appen i
@@ -417,7 +420,8 @@ skärmen släcks nästa gång; skärmen förblir av. Det fungerar så länge pla
 plattan (strömknappen), då pkpush hämtar det som kommit. Push under s2idle kräver RTC-cykler eller
 WoWLAN, som inte är gjorda (`apps/pkpush/README.md`). pkpush kör som appanvändaren och når inte `/run/pekskal`; den
 skickar till väckningssocketen `/run/pekskal-wake.sock` (`--wake-sock`, "" = av), som ägs av
-appanvändaren (0600) och bara tar `wake` och `open` (se *Länkar* nedan), från appanvändaren eller root.
+appanvändaren (0600) och bara tar `wake`, `open` och `notify` (se *Länkar* och *Notiser* nedan),
+från appanvändaren eller root.
 
 Svaret skrivs på stdout och börjar med `ok` (status 0) eller `fel` (status 1); status 2 om skalet
 inte gick att nå. Skärmdumpen är det skalet komponerat (det som visas eller visas i nästa
@@ -445,3 +449,23 @@ Länken citeras för `sh` (`'…'`), högst 479 byte, utan blanksteg och styrtec
 Svar: `ok startar NAMN`, `ok startar om NAMN`, `fel ingen app med |länk` eller `fel NAMN gick inte
 att starta`. Det ersätter omvägen via `~/webb/öppna.url`. En app i en bwrap-sandlåda med egen
 `/run` (som pkwebb.sh) når inte `/run/pekskal-wake.sock` utan att den binds in.
+
+### Notiser: pknotis
+
+`notify APP|RUBRIK|TEXT` på väckningssocketen (eller kontrollsocketen) visar en notis överst: en
+list över hela bredden med appens ikon, rubriken i fetstil och en rad text (det som inte ryms slutar
+med `…`). Den syns i 4 s; högst tre åt gången, den nyaste överst, och en fjärde tar bort den äldsta.
+Tryck på den gör som ett tryck på rutan (appen visas, eller startas), svep uppåt tar bort den.
+`APP` är namnet i applistan (exakt, annars utan hänsyn till versaler) eller appens push-id; tom
+rubrik blir appens namn, och `TEXT` får innehålla `|`. Rutan på hemmet får en röd räknare med
+olästa (9+ över nio) som står kvar tills appen visas.
+
+- Den app som syns (eller vars laddare syns) får ingen notis och ingen oläst: `ok syns redan NAMN`.
+- `|tyst` i applistan: bara räknaren, `ok tyst NAMN`.
+- Skärmen av: den tänds inte. Notisen väntar och visas när skärmen tänds (`ok väntar NAMN`), som
+  batteriets; det som syntes när skärmen släcktes tas bort.
+- Annars `ok visas NAMN`; `fel ingen app APP` om ingen app heter så.
+
+Bara app och rubrik loggas, aldrig texten. `pknotis` (`apps/pknotis`) är notisservern på
+sessionsbussen (org.freedesktop.Notifications): apparnas notiser (libnotify, NeoChat, Firefox …)
+blir `notify` till skalet. Se `apps/pknotis/README.md`.
