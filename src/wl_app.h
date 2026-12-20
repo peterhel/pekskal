@@ -111,6 +111,8 @@ struct pk_app_entry {
 	bool awake;               /* '|vaken' i applistan: ingen suspend medan den kör */
 	bool wake;                /* '|väck' i applistan: får visa sig utan giltig token (wake.h) */
 	bool no_kbd;              /* '|utantgb' i applistan: startar med tangentbordet dolt */
+	bool link;                /* '|länk' i applistan: öppnar länkar (pk_app_open) */
+	char open_url[PK_APP_URL_MAX]; /* startas med den här länken när den gått (pk_app_open), "" = ingen */
 	bool kbd_hidden;          /* stående: tangentbordet dolt med Tgb, appytan går till nederkanten */
 	bool text_input;          /* klienten har skapat ett zwp_text_input_v3 */
 	char push[PK_APP_PUSH_MAX]; /* '|push=APPID' i applistan, "" = ingen */
@@ -194,6 +196,10 @@ void pk_app_release_audio(const char *path);
  * som efter ett tryck på rutan; annars i bakgrunden tills den visas. -1 om den inte gick att
  * starta (okänd, inget kommando, ingen användare, fork). */
 int pk_app_start(struct pk_app *a, int i, bool show);
+/* Öppna url i app i: kör den inte startas den med länken i kommandot (pk_applist_cmd) och visas
+ * som efter ett tryck på rutan; kör den stängs den (pk_app_close) och startas med länken när den
+ * gått. 0 = startad, 1 = stängs först, -1 = gick inte att starta. */
+int pk_app_open(struct pk_app *a, int i, const char *url);
 /* Visa app i (en ansluten klient), eller hemmet (-1). */
 void pk_app_show(struct pk_app *a, int i);
 /* Stäng app i: hemmet visas, close till klienten, sedan SIGTERM och SIGKILL om den dröjer. En app som
