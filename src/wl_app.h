@@ -54,7 +54,8 @@
  *   En enable med content_type siffror, tal, telefon eller pin ger 123-läget, annars bokstäver;
  *   tangenttrycken går som förut via wl_keyboard;
  * - tryck som går till klienten loggas: input → klientens nästa commit → flip;
- * - rutan för en app som kör har en liten markering;
+ * - rutan för en app som kör har en liten markering; visas appen nollas rutans olästa notiser
+ *   (pk_home_set_tile_unread, wake.h);
  * - skärmen följer plattan (pk_app_set_device_rot): hemmet, appar, raden, laddaren och
  *   tangentbordet läggs ut för den vridna skärmen (surface.h), och den visade appen får en ny
  *   configure i appytans nya storlek. Undantag: en app med '|landscape' visas alltid liggande, i
@@ -133,6 +134,7 @@ struct pk_app_entry {
 	bool autostart;           /* '|autostart' i applistan: startas dold, och igen när den gått */
 	uint64_t started_us;      /* senaste starten (pk_now_us), 0 = ingen */
 	bool link;                /* '|länk' i applistan: öppnar länkar (pk_app_open) */
+	bool quiet;               /* '|tyst' i applistan: inga notiser överst (wake.h) */
 	char open_url[PK_APP_URL_MAX]; /* startas med den här länken när den gått (pk_app_open), "" = ingen */
 	bool kbd_hidden;          /* stående: tangentbordet dolt med Tgb, appytan går till nederkanten */
 	bool text_input;          /* klienten har skapat ett zwp_text_input_v3 */

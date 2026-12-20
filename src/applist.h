@@ -8,7 +8,8 @@
  * med xdg_activation utan giltig token, t.ex. telefonen vid ett samtal, se wake.h), '|utantgb' (en stående app
  * startar med tangentbordet dolt, se wl_app.h), '|autostart' (skalet startar appen dold när det
  * själv startat, och igen om den dör, se wl_app.h; t.ex. telefonen), '|länk' (appen som öppnar länkar: 'open URL' från en app
- * via pkopen, se wake.h; '%u' i kommandot blir länken, annars läggs den sist), '|icon=VÄRDE' (en PNG-sökväg eller ett ikonnamn, se icon.h), '|kat=TEXT'
+ * via pkopen, se wake.h; '%u' i kommandot blir länken, annars läggs den sist), '|tyst' (inga
+ * notiser överst för appen, 'notify' i ctl.h; rutans räknare gäller ändå), '|icon=VÄRDE' (en PNG-sökväg eller ett ikonnamn, se icon.h), '|kat=TEXT'
  * (kategorin på hemmet, fri text, t.ex. spel eller verktyg; saknas den hamnar appen i Övrigt) och
  * '|push=APPID' (appens id hos pkpush, apps/pkpush: ett push-meddelande väcker eller startar appen,
  * se wake.h; A-Z a-z 0-9 . _ -).
@@ -51,6 +52,7 @@ struct pk_app_def {
 	bool no_kbd; /* '|utantgb' */
 	bool autostart; /* '|autostart' */
 	bool link; /* '|länk' */
+	bool quiet; /* '|tyst' */
 	char icon[PK_APP_ICON_MAX]; /* "" = ingen ikon */
 	char cat[PK_APP_CAT_MAX];   /* '|kat=…' som det står; "" = ingen (Övrigt) */
 	char push[PK_APP_PUSH_MAX]; /* '|push=APPID', "" = ingen */

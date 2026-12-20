@@ -38,7 +38,7 @@ static const struct {
 	{ "key-meta", PK_CTL_META, 0 }, { "restart-audio", PK_CTL_RESTART_AUDIO, 0 },
 	{ "sleep-state", PK_CTL_SLEEP_STATE, 0 }, { "wifi-state", PK_CTL_WIFI_STATE, 0 },
 	{ "wake", PK_CTL_WAKE, 0 }, { "lab", PK_CTL_LAB, 0 }, { "rotate", PK_CTL_ROTATE, 0 },
-	{ "close", PK_CTL_CLOSE, 0 }, { "open", PK_CTL_OPEN, 0 },
+	{ "close", PK_CTL_CLOSE, 0 }, { "open", PK_CTL_OPEN, 0 }, { "notify", PK_CTL_NOTIFY, 0 },
 };
 
 static const struct {
@@ -144,7 +144,7 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 			k = (int)i;
 	if (k < 0) {
 		*err = "okänt kommando (shot, tap, drag, key, key-meta, vol, back, show, close, apps, state, power, screen, "
-		       "restart-shell, restart-audio, sleep-state, wifi-state, lab, rotate, wake, open)";
+		       "restart-shell, restart-audio, sleep-state, wifi-state, lab, rotate, wake, open, notify)";
 		return -1;
 	}
 	c->op = cmds[k].op;
@@ -180,6 +180,23 @@ int pk_ctl_parse(const char *line, struct pk_ctl_cmd *c, const char **err)
 		}
 		snprintf(c->arg, sizeof(c->arg), "%s", rest);
 		return 0;
+	case PK_CTL_NOTIFY: {
+		/* APP|RUBRIK|TEXT: de två första '|' delar, TEXT får ha fler. */
+		char *bar1 = strchr(rest, '|'), *bar2 = bar1 ? strchr(bar1 + 1, '|') : NULL;
+		if (!bar2 || bar1 == rest || bar1 - rest >= PK_APP_NAME_MAX) {
+			*err = "notify APP|RUBRIK|TEXT";
+			return -1;
+		}
+		*bar1 = *bar2 = 0;
+		for (char *p = bar1 + 1; *p; p++)
+			*p = (unsigned char)*p < 0x20 || *p == 0x7f ? ' ' : *p;
+		for (char *p = bar2 + 1; *p; p++)
+			*p = (unsigned char)*p < 0x20 || *p == 0x7f ? ' ' : *p;
+		memcpy(c->arg, rest, len - (size_t)(rest - buf) + 1);
+		c->n[0] = (int)(bar1 + 1 - rest);
+		c->n[1] = (int)(bar2 + 1 - rest);
+		return 0;
+	}
 	case PK_CTL_LAB:
 		if (strcmp(rest, "off") && strcmp(rest, "on") && strcmp(rest, "state")) {
 			*err = "lab on|off|state";
@@ -953,6 +970,26 @@ static void open_url(struct pk_ctl *c, int fd, const char *url)
 	}
 }
 
+static void notify(struct pk_ctl *c, int fd, const struct pk_ctl_cmd *cmd)
+{
+	if (!c->wake) {
+		reply(fd, "fel ingen väckning");
+		return;
+	}
+	int i;
+	const char *app = cmd->arg;
+	enum pk_notify_result r = pk_wake_notify(c->wake, app, cmd->arg + cmd->n[0], cmd->arg + cmd->n[1], pk_now_us(), &i);
+	const char *name = i >= 0 ? c->app->e[i].name : "";
+	switch (r) {
+	case PK_NOTIFY_NO_APP: reply(fd, "fel ingen app %s", app); break;
+	case PK_NOTIFY_SHOWN: reply(fd, "ok visas %s", name); break;
+	case PK_NOTIFY_HELD: reply(fd, "ok väntar %s", name); break;
+	case PK_NOTIFY_QUIET: reply(fd, "ok tyst %s", name); break;
+	case PK_NOTIFY_VISIBLE: reply(fd, "ok syns redan %s", name); break;
+	case PK_NOTIFY_FAILED: reply(fd, "fel slut på minne"); break;
+	}
+}
+
 static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 {
 	struct pk_ctl_cmd cmd;
@@ -961,14 +998,15 @@ static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 		reply(fd, "fel %s", err);
 		return;
 	}
-	if (wake_only && cmd.op != PK_CTL_WAKE && cmd.op != PK_CTL_OPEN) {
-		reply(fd, "fel bara wake och open på väckningssocketen");
+	if (wake_only && cmd.op != PK_CTL_WAKE && cmd.op != PK_CTL_OPEN && cmd.op != PK_CTL_NOTIFY) {
+		reply(fd, "fel bara wake, open och notify på väckningssocketen");
 		return;
 	}
-	/* Texten i key loggas aldrig: den kan vara ett lösenord (pkctl key -). */
+	/* Texten i key loggas aldrig: den kan vara ett lösenord (pkctl key -). Inte heller notisens
+	 * text (pk_wake_notify loggar app och rubrik). */
 	if (cmd.op == PK_CTL_KEY)
 		fprintf(c->log, "pekskal: ctl: key (%zu byte, texten loggas inte)\n", strlen(cmd.arg));
-	else if (cmd.op != PK_CTL_STATE && cmd.op != PK_CTL_APPS && cmd.op != PK_CTL_SCREEN &&
+	else if (cmd.op != PK_CTL_NOTIFY && cmd.op != PK_CTL_STATE && cmd.op != PK_CTL_APPS && cmd.op != PK_CTL_SCREEN &&
 		 !(cmd.op == PK_CTL_LAB && cmd.n[0] == 2) && !(cmd.op == PK_CTL_ROTATE && cmd.n[0] == 4))
 		fprintf(c->log, "pekskal: ctl: %s\n", line);
 	switch (cmd.op) {
@@ -1002,6 +1040,7 @@ static void run(struct pk_ctl *c, int fd, const char *line, bool wake_only)
 	}
 	case PK_CTL_WAKE: wake(c, fd, cmd.arg, cmd.n[0]); break;
 	case PK_CTL_OPEN: open_url(c, fd, cmd.arg); break;
+	case PK_CTL_NOTIFY: notify(c, fd, &cmd); break;
 	case PK_CTL_LAB: lab(c, fd, cmd.n[0]); break;
 	case PK_CTL_ROTATE: rotate(c, fd, cmd.n[0]); break;
 	case PK_CTL_SCREEN:

@@ -2,8 +2,10 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "power.h"
+#include "ui_toast.h"
 #include "wl_app.h"
 
 enum pk_wake_result pk_wake(struct pk_wake *w, const char *push, bool high, uint64_t now_us, int *app)
@@ -85,4 +87,53 @@ bool pk_wake_activate(struct pk_wake *w, struct wl_client *c, bool trusted, bool
 	fprintf(stderr, "pekskal: %s visas (aktivering, %s)%s\n", e->name, trusted ? "token" : "|väck",
 		woke ? ", skärmen tänd" : "");
 	return a->cur == i;
+}
+
+static int notify_app(const struct pk_app *a, const char *name)
+{
+	for (int i = 0; i < PK_APP_MAX; i++)
+		if (a->e[i].used && !strcmp(a->e[i].name, name))
+			return i;
+	for (int i = 0; i < PK_APP_MAX; i++)
+		if (a->e[i].used && !strcasecmp(a->e[i].name, name))
+			return i;
+	for (int i = 0; i < PK_APP_MAX; i++)
+		if (a->e[i].used && a->e[i].push[0] && !strcmp(a->e[i].push, name))
+			return i;
+	return -1;
+}
+
+enum pk_notify_result pk_wake_notify(struct pk_wake *w, const char *name, const char *title, const char *text,
+				     uint64_t now_us, int *app)
+{
+	struct pk_app *a = w->app;
+	*app = notify_app(a, name);
+	if (*app < 0) {
+		fprintf(stderr, "pekskal: notis till %s, som inte finns: %s\n", name, title);
+		return PK_NOTIFY_NO_APP;
+	}
+	int i = *app;
+	struct pk_app_entry *e = &a->e[i];
+	struct pk_home *h = &a->ui->home;
+	bool on = !w->power || pk_power_screen_on(w->power);
+	enum pk_notify_result r;
+	if (!title[0])
+		title = e->name;
+	if (on && (a->cur == i || a->loading == i)) {
+		r = PK_NOTIFY_VISIBLE;
+	} else {
+		if (a->cur != i)
+			pk_home_set_tile_unread(h, i, h->tile[i].unread + 1);
+		if (e->quiet || !w->toast) {
+			r = PK_NOTIFY_QUIET;
+		} else {
+			const struct pk_home_tile *t = &h->tile[i];
+			int k = pk_toast_push(w->toast, i, e->name, e->color, t->icon, h->tile_w, h->tile_h,
+					      title, text, now_us);
+			r = k < 0 ? PK_NOTIFY_FAILED : k ? PK_NOTIFY_HELD : PK_NOTIFY_SHOWN;
+		}
+	}
+	static const char *const what[] = { "", "visas", "väntar på skärmen", "tyst", "appen syns redan", "slut på minne" };
+	fprintf(stderr, "pekskal: notis till %s: %s (%s)\n", e->name, title, what[r]);
+	return r;
 }

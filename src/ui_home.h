@@ -87,6 +87,7 @@ struct pk_home_tile {
 	bool used;    /* har en app */
 	bool running; /* appen kör: liten markering i hörnet */
 	bool closing; /* appen stängs: rutan grå med × */
+	int unread;   /* olästa notiser (wake.h): antalet i rött i övre vänstra hörnet, 0 = inget */
 };
 
 /* En ruta på dashboarden, i innehållets koordinater (px; y = 0 är vyns överkant utan rullning). */
@@ -177,6 +178,9 @@ int pk_home_set_tile_icon(struct pk_home *h, int i, const char *icon, FILE *err)
 /* Markeringarna på ruta i: appen kör (och står under 'Spelas just nu'), stängs. En app som startar
  * har ingen egen markering: laddaren (ui_load.h) visar det. */
 void pk_home_set_tile_state(struct pk_home *h, int i, bool running, bool closing);
+/* Olästa notiser på ruta i: n > 0 ritar antalet (9+ över nio) i rött i rutans övre vänstra hörn,
+ * 0 tar bort det. pk_home_set_tile nollar det. */
+void pk_home_set_tile_unread(struct pk_home *h, int i, int n);
 /* Senast använda: rutornas index, senast först. Rutor som kör eller är tomma visas inte där. */
 void pk_home_set_recent(struct pk_home *h, const int *tiles, int n);
 /* Vyns nederkant i px: tangentbordets överkant, eller skärmens höjd när hemmet visas utan det. */

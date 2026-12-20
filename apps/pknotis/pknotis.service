@@ -1,0 +1,15 @@
+# pknotis som appanvändarens tjänst (systemd --user). Installera i /etc/systemd/user/ (eller
+# ~/.config/systemd/user/), sedan som appanvändaren:
+#   systemctl --user daemon-reload
+# Den startas av D-Bus-aktiveringen (org.freedesktop.Notifications.service) vid första notisen.
+[Unit]
+Description=pknotis (notiser till pekskal)
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.Notifications
+ExecStart=/usr/local/bin/pknotis
+# Appens namn i notisen (app_name eller desktop-entry) → namnet i skalets applista:
+#Environment="PKNOTIS_MAP=NeoChat=Chatt;org.kde.neochat=Chatt;Firefox=Webb"
+#Environment=PEKSKAL_WAKE_SOCK=/run/pekskal-wake.sock
+Restart=on-failure

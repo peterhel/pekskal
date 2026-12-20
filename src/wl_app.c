@@ -256,6 +256,8 @@ void pk_app_show(struct pk_app *a, int i)
 	pk_home_set_app_shown(&a->ui->home, e ? e->name : NULL);
 	if (e && !e->unknown)
 		touch_recent(a, e);
+	if (e)
+		pk_home_set_tile_unread(&a->ui->home, i, 0); /* visad = läst */
 }
 
 static void on_key(void *data, const char *utf8, uint32_t keysym)
@@ -856,6 +858,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->no_kbd = d->no_kbd;
 	e->autostart = d->autostart;
 	e->link = d->link;
+	e->quiet = d->quiet;
 	if (e->client)
 		pk_wl_set_mouse(a->wl, e->client, e->mouse);
 	if (same)

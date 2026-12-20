@@ -27,6 +27,7 @@
 #include "cgroup.h"
 #include "appwatch.h"
 #include "ctl.h"
+#include "ui_toast.h"
 #include "wake.h"
 #include "display.h"
 #include "logbuf.h"
@@ -84,7 +85,8 @@ struct shell {
 	uint64_t last_input; /* senaste tryck eller knapp: loggen väntar 200 ms efter den */
 	uint64_t flush_max;  /* längsta loggskrivning sedan mätraden; räknas inte i loopens varv */
 	struct pk_ctl ctl;   /* kontrollsocketen (pkctl) */
-	struct pk_wake wake; /* 'wake' från pkpush */
+	struct pk_wake wake; /* 'wake' från pkpush, 'open' från pkopen, 'notify' från pknotis */
+	struct pk_toast toast; /* notiserna överst (pknotis) */
 	int exit_status;     /* Starta om skalet: PK_POWER_RESTART_STATUS, annars 0 */
 	struct pk_appwatch aw; /* applistornas filer; fd -1 = läses bara vid start */
 	const char *apps, *app_cmd, *app_user; /* --apps, --app, --app-user: som vid start */
@@ -121,6 +123,8 @@ static void on_touch(void *data, const struct pk_touch_event *pev)
 	}
 	if (pk_volume_touch(&s->vol, ev, pk_now_us())) /* sedan volymlisten */
 		return;
+	if (pk_toast_touch(&s->toast, ev)) /* notiserna överst */
+		return;
 	if (pk_battery_touch(&s->bat, ev)) /* och batteriets notis */
 		return;
 	pk_app_touch(&s->app, ev); /* klienten, annars tangentbord och hem */
@@ -135,12 +139,13 @@ static void on_power_quit(void *data, int status)
 	s->loop.quit = true;
 }
 
-/* Skärmen vriden: volymlisten och notisen under textraden, strömmenyn mitt på. */
+/* Skärmen vriden: volymlisten och notisen under textraden, notiserna överst, strömmenyn mitt på. */
 static void on_rotated(void *data, const struct pk_metrics *m)
 {
 	struct shell *s = data;
 	int y = s->ui.home.line.y + s->ui.home.line.h;
 	if (pk_volbar_set_metrics(&s->vol.bar, m, y) || pk_note_set_metrics(&s->bat.note, m, y) ||
+	    pk_toast_set_metrics(&s->toast, m) ||
 	    pk_power_set_metrics(&s->power, m) || pk_wifimenu_set_metrics(&s->wmenu, m))
 		fprintf(stderr, "pekskal: volymlisten, notisen eller menyn kunde inte läggas ut (slut på minne)\n");
 }
@@ -213,6 +218,7 @@ static void on_vol_timer(void *data, int fd, short revents)
 		pk_audio_tick(&s->audio, pk_now_us());
 		pk_sleep_audio(&s->sleep, pk_audio_playing(&s->audio), pk_now_us());
 		pk_battery_tick(&s->bat, pk_now_us());
+		pk_toast_tick(&s->toast, pk_now_us());
 		if (s->wifi_fd >= 0)
 			pk_wifi_tick(&s->wifi, pk_now_us());
 		if (pk_orient_tick(&s->orient, pk_now_us()))
@@ -225,13 +231,14 @@ static uint64_t earliest(uint64_t a, uint64_t b)
 	return !a ? b : !b || a < b ? a : b;
 }
 
-/* Volymens, strömknappens, radens, ljudvaktens, batteriets, wifi-vaktens och accelerometerns nästa
+/* Volymens, strömknappens, radens, ljudvaktens, batteriets, notisernas, wifi-vaktens och accelerometerns nästa
  * tid på vfd; inget som väntar = ingen timer, så skalet sover. */
 static void arm_vol_timer(struct shell *s)
 {
 	uint64_t d = earliest(earliest(pk_volume_deadline(&s->vol), pk_power_deadline(&s->power)),
 			      earliest(pk_app_deadline(&s->app), pk_audio_deadline(&s->audio)));
 	d = earliest(d, pk_battery_deadline(&s->bat));
+	d = earliest(d, pk_toast_deadline(&s->toast));
 	d = earliest(d, pk_orient_deadline(&s->orient));
 	if (s->wifi_fd >= 0)
 		d = earliest(d, pk_wifi_deadline(&s->wifi));
@@ -625,12 +632,14 @@ static void on_audio_inotify(void *data, int fd, short revents)
 
 /* ---- Skärmen av: apparna fryses, suspend när inget spelar ---- */
 
-/* Skärmen släcks eller tänds: apparna fryses eller tinas, batteriets notis väntar till skärmen är på. */
+/* Skärmen släcks eller tänds: apparna fryses eller tinas, batteriets notis och notiserna överst
+ * väntar till skärmen är på. */
 static void sleep_freeze(void *data, bool frozen)
 {
 	struct shell *s = data;
 	pk_app_freeze(&s->app, frozen);
 	pk_battery_set_asleep(&s->bat, frozen, pk_now_us());
+	pk_toast_set_asleep(&s->toast, frozen, pk_now_us());
 	s->wifi.off = frozen;
 }
 
@@ -668,6 +677,14 @@ static const char *sleep_hold(void *data)
 static void wake_thaw(void *data, int app)
 {
 	pk_app_thaw(data, app);
+}
+
+/* Tryck på en notis överst: som ett tryck på appens ruta. */
+static void on_toast_tap(void *data, int app)
+{
+	struct shell *s = data;
+	if (s->app.cur != app && s->ui.home.on_app)
+		s->ui.home.on_app(s->ui.home.app_data, app);
 }
 
 /* xdg_activation_v1: en app vill visas (wake.h). */
@@ -1156,6 +1173,8 @@ int main(int argc, char **argv)
 		goto out;
 	if (pk_battery_init(&s.bat, &s.ui, PK_BAT_ROOT, stderr, pk_now_us()))
 		goto out;
+	pk_toast_init(&s.toast, &s.comp, s.ui.font, &s.ui.home.m);
+	pk_toast_set_on_tap(&s.toast, on_toast_tap, &s);
 	s.vfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	if (s.vfd < 0)
 		fprintf(stderr, "pekskal: timerfd för knapparna: %s\n", strerror(errno));
@@ -1235,7 +1254,8 @@ int main(int argc, char **argv)
 	if (pk_audio_watch(&s.audio, PK_AUDIO_SND_DIR) >= 0)
 		pk_loop_add(&s.loop, s.audio.ifd, on_audio_inotify, &s);
 	watch_apps(&s);
-	s.wake = (struct pk_wake){ .app = &s.app, .power = &s.power, .thaw = wake_thaw, .thaw_data = &s.app };
+	s.wake = (struct pk_wake){ .app = &s.app, .power = &s.power, .toast = &s.toast, .thaw = wake_thaw,
+				   .thaw_data = &s.app };
 	pk_wl_set_activate_cb(s.wl, on_activate, &s);
 	/* Utan kontrollsocket går skalet som vanligt. */
 	if (*ctl && !pk_ctl_init(&s.ctl, &s.loop, &s.app, &s.vol, on_ctl_touch, &s, stderr)) {
@@ -1278,6 +1298,8 @@ out:
 	pk_wl_destroy(s.wl);
 	pk_touch_close(&s.touch);
 	pk_display_close(s.disp);
+	if (s.toast.comp)
+		pk_toast_finish(&s.toast);
 	pk_ui_finish(&s.ui);
 	pk_comp_finish(&s.comp);
 	if (s.sfd >= 0)

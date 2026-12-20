@@ -29,7 +29,7 @@ static int usage(void)
 			"  shot [-ppm] [FIL]  tap [-app] X Y  drag X1 Y1 X2 Y2 MS  key TEXT  key-meta  vol N\n"
 			"  back  show NAMN  close NAMN  apps  state  power short|long  screen\n"
 			"  restart-shell  restart-audio  sleep-state  wifi-state  lab on|off|state  wake APPID [hög]\n"
-			"  rotate auto|0|90|180|270|state  open URL\n"
+			"  rotate auto|0|90|180|270|state  open URL  notify APP|RUBRIK|TEXT\n"
 			"key: \\n enter, \\b radera, \\{esc} \\{f5} \\{ctrl+f5} … till appen\n", PK_CTL_DEFAULT);
 	return 2;
 }
