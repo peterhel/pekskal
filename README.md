@@ -269,10 +269,10 @@ inte att ta den skriver skalet en rad på stderr och låter knappen vara. Kort t
 skärmen av (DPMS) eller på igen. Medan den är av målas och flippas inget, appernas
 frame-callbacks stryps som för dolda appar och tryck på pekskärmen kastas; volymknapparna
 fungerar. Långt tryck (700 ms, medan knappen hålls): en meny mitt på skärmen med Starta om skalet,
-Starta om, Stäng av, Starta om ljudet, Labbläge: på/av, Rotation: auto/låst, Notisljud: på/av och
-Avbryt (tänder först om skärmen var av). Labbläge, Rotation och Notisljud växlar läget (se ovan och
-nedan) och menyn står
-kvar med det nya; liggande blir knapparna lägre så att menyn ryms. Ett kort tryck
+Starta om, Stäng av, Starta om ljudet, Labbläge: på/av, Rotation: auto/låst, Notisljud: på/av,
+Batteriskydd: av/80 %/90 % och Avbryt (tänder först om skärmen var av). Labbläge, Rotation,
+Notisljud och Batteriskydd växlar läget (se ovan och nedan) och menyn står
+kvar med det nya; liggande blir knapparna lägre (och mellanrummen halva) så att menyn ryms. Ett kort tryck
 eller Avbryt stänger den. De tre första valen skickar close till apparna och väntar tills de gått
 (högst 2 s). Starta om och
 Stäng av kör sedan `systemctl reboot` respektive `systemctl poweroff` (fork + exec, utdata till

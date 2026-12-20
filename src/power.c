@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "audio.h"
+#include "battery.h"
 #include "chime.h"
 #include "font.h"
 #include "orient.h"
@@ -31,10 +32,15 @@
 
 static const char *const labels[PK_POWER_BUTTONS] = { "Starta om skalet", "Starta om", "Stäng av",
 							"Starta om ljudet", "Labbläge", "Rotation", "Notisljud",
-							"Avbryt" };
+							"Batteriskydd", "Avbryt" };
 static const char *const busy[PK_POWER_CANCEL] = { "Startar om skalet …", "Startar om …", "Stänger av …",
-						   "Startar om ljudet …", NULL, NULL, NULL };
-static const char *const verbs[PK_POWER_CANCEL] = { NULL, "reboot", "poweroff", NULL, NULL, NULL, NULL };
+						   "Startar om ljudet …", NULL, NULL, NULL, NULL };
+static const char *const verbs[PK_POWER_CANCEL] = { NULL, "reboot", "poweroff", NULL, NULL, NULL, NULL, NULL };
+
+static bool has_guard(const struct pk_power *p)
+{
+	return p->bat && p->bat->ctl[0];
+}
 
 static void draw(struct pk_power *p)
 {
@@ -51,15 +57,17 @@ static void draw(struct pk_power *p)
 		/* Valt: bara vad som händer, inga knappar. */
 		pk_font_draw_centered(p->font, p->text_px, fb, all, busy[p->chosen], TEXT_FG);
 	} else {
-		char lab[32], rot[32], chime[32];
+		char lab[32], rot[32], chime[32], guard[32];
 		snprintf(lab, sizeof(lab), "Labbläge: %s", !p->sleep ? "-" : p->sleep->lab ? "på" : "av");
 		snprintf(rot, sizeof(rot), "Rotation: %s", !p->orient ? "-" : p->orient->lock < 0 ? "auto" : "låst");
 		snprintf(chime, sizeof(chime), "Notisljud: %s", !p->chime ? "-" : p->chime->on ? "på" : "av");
+		snprintf(guard, sizeof(guard), "Batteriskydd: %s", !has_guard(p) ? "-" : p->bat->guard == 80 ? "80 %"
+								 : p->bat->guard == 90 ? "90 %" : "av");
 		for (int i = 0; i < PK_POWER_BUTTONS; i++) {
 			bool warn = i < PK_POWER_LAB;
 			pk_fb_fill(fb, p->btn[i], i == p->pressed ? BTN_DOWN : warn ? BTN_WARN : BTN_BG);
 			const char *text = i == PK_POWER_LAB ? lab : i == PK_POWER_ROT ? rot : i == PK_POWER_CHIME ? chime :
-					   labels[i];
+					   i == PK_POWER_GUARD ? guard : labels[i];
 			pk_font_draw_centered(p->font, p->text_px, fb, p->btn[i], text, TEXT_FG);
 		}
 	}
@@ -266,6 +274,13 @@ static void choose(struct pk_power *p, int i, uint64_t now_us)
 			draw(p);
 		return;
 	}
+	if (i == PK_POWER_GUARD) {
+		if (has_guard(p))
+			pk_power_set_guard(p, p->bat->guard == 0 ? 80 : p->bat->guard == 80 ? 90 : 0, now_us);
+		else
+			draw(p);
+		return;
+	}
 	if (i == PK_POWER_AUDIO) {
 		if (start_audio(p, now_us, false))
 			show_menu(p, false);
@@ -308,6 +323,16 @@ int pk_power_set_chime(struct pk_power *p, bool on)
 	if (!p->chime)
 		return -1;
 	int ret = pk_chime_set(p->chime, on);
+	if (p->menu && p->chosen < 0)
+		draw(p);
+	return ret;
+}
+
+int pk_power_set_guard(struct pk_power *p, int pct, uint64_t now_us)
+{
+	if (!has_guard(p))
+		return -1;
+	int ret = pk_battery_set_guard(p->bat, pct, now_us);
 	if (p->menu && p->chosen < 0)
 		draw(p);
 	return ret;
