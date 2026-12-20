@@ -13,6 +13,7 @@
 
 #include "linux-dmabuf-v1-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
+#include "viewporter-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
@@ -50,6 +51,8 @@ struct tc {
 	struct tc_dmabuf pending; /* create: ritas när created kommer */
 	struct zwp_text_input_manager_v3 *text_manager;
 	struct zwp_text_input_v3 *text;
+	struct wp_viewporter *viewporter;
+	struct wp_viewport *viewport[TC_WINDOWS];
 	/* tc_ring_*: buffertar som återanvänds, upptagna från attach tills release. */
 	struct ring {
 		struct tc *c;
@@ -420,6 +423,9 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 	} else if (!strcmp(iface, zwp_text_input_manager_v3_interface.name)) {
 		c->text_manager = wl_registry_bind(r, name, &zwp_text_input_manager_v3_interface, 1);
 		c->st->text_manager = true;
+	} else if (!strcmp(iface, wp_viewporter_interface.name)) {
+		c->viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
+		c->st->viewporter = true;
 	} else if (!strcmp(iface, wl_output_interface.name)) {
 		c->out = wl_registry_bind(r, name, &wl_output_interface, 3);
 		wl_output_add_listener(c->out, &out_listener, c);
@@ -968,4 +974,56 @@ uint32_t tc_protocol_error(struct tc *c, const char **iface)
 	uint32_t code = wl_display_get_protocol_error(c->dpy, &i, &id);
 	*iface = i ? i->name : NULL;
 	return code;
+}
+
+void tc_viewport(struct tc *c, double sx, double sy, double sw, double sh, int dw, int dh)
+{
+	struct wp_viewport **v = &c->viewport[c->cur];
+	if (!*v)
+		*v = wp_viewporter_get_viewport(c->viewporter, c->win[c->cur].surf);
+	wp_viewport_set_source(*v, wl_fixed_from_double(sx), wl_fixed_from_double(sy), wl_fixed_from_double(sw),
+			       wl_fixed_from_double(sh));
+	wp_viewport_set_destination(*v, dw, dh);
+}
+
+void tc_viewport_destroy(struct tc *c)
+{
+	if (c->viewport[c->cur])
+		wp_viewport_destroy(c->viewport[c->cur]);
+	c->viewport[c->cur] = NULL;
+}
+
+void tc_viewport_twice(struct tc *c)
+{
+	wp_viewporter_get_viewport(c->viewporter, c->win[c->cur].surf);
+	wp_viewporter_get_viewport(c->viewporter, c->win[c->cur].surf);
+}
+
+void tc_draw_pattern(struct tc *c, int w, int h, uint32_t base, int x, int y, int dw, int dh, bool surface_damage)
+{
+	int stride = w * 4, size = stride * h;
+	int fd = memfd_create("tc-pat", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, size))
+		abort();
+	uint32_t *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (px == MAP_FAILED)
+		abort();
+	for (int j = 0; j < h; j++)
+		for (int i = 0; i < w; i++)
+			px[j * w + i] = 0xff000000 | TC_PATTERN(base, i, j);
+	munmap(px, size);
+	struct wl_shm_pool *pool = wl_shm_create_pool(c->shm, fd, size);
+	struct wl_buffer *b = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_ARGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	wl_buffer_add_listener(b, &buf_listener, c);
+	c->last = b;
+	struct wl_surface *surf = c->win[c->cur].surf;
+	wl_surface_attach(surf, b, 0, 0);
+	if (surface_damage)
+		wl_surface_damage(surf, x, y, dw, dh);
+	else
+		wl_surface_damage_buffer(surf, x, y, dw, dh);
+	wl_callback_add_listener(wl_surface_frame(surf), &frame_listener, c);
+	wl_surface_commit(surf);
 }

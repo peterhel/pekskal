@@ -1589,6 +1589,102 @@ static void test_direct(void)
 	close_window(c);
 }
 
+/*
+ * wp_viewporter: en liggande app i helskärm skickar en buffert hälften så stor som appytan med
+ * målet = appytan. Bilden visas direkt och skalas upp 2x i vridningen; skadan i bufferten blir
+ * dubbelt så stor på skärmen; wl_surface.damage med viewport skadar allt; en källa (4x) och en
+ * kvot som inte är ett heltal; utan viewport är ytan buffertens storlek igen.
+ */
+static int vp_bad(int w, int h, uint32_t base, int sx, int sy, int sw, int sh, int x0, int y0, int x1, int y1)
+{
+	if (y1 > kbd_rect.y) /* tangentbordsytan (synlig i riggen) ligger över appens vänstra nederdel */
+		y1 = kbd_rect.y;
+	int bad = 0;
+	for (int y = y0; y < y1; y += 7)
+		for (int x = x0; x < x1; x += 5)
+			bad += rot_px(x, y) != TC_PATTERN(base, sx + (2 * x + 1) * sw / (2 * w), sy + (2 * y + 1) * sh / (2 * h));
+	return bad;
+}
+
+static void test_viewport(void)
+{
+	const struct pk_surface *app = &S.comp.surf[PK_SURF_APP];
+	struct tc_state st;
+	struct tc *c = connect_client(&st);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	pump(c, NULL);
+	CHECK(st.viewporter);
+	pk_comp_set_rot(&S.comp, 1);
+	const struct pk_rect land = { 0, 0, SCREEN_H, SCREEN_W };
+	const int W = land.w, H = land.h;
+	set_area(land);
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	CHECK(st.cfg_w == W && st.cfg_h == H);
+	tc_viewport(c, -1, -1, -1, -1, W, H);
+	tc_draw_pattern(c, W / 2, H / 2, 0x100000, 0, 0, W / 2, H / 2, false);
+	pump(c, NULL);
+	CHECK(app->visible);
+	CHECK(app->src != NULL && app->src->w == W / 2 && app->src->h == H / 2); /* direkt, skalas vid målningen */
+	CHECK_EQ(vp_bad(W, H, 0x100000, 0, 0, W / 2, H / 2, 0, 0, W, H), 0);
+	CHECK_EQ(rot_px(W - 1, H - 1), TC_PATTERN(0x100000, W / 2 - 1, H / 2 - 1));
+
+	/* Bara skadan (10, 10, 5, 5) i bufferten kopieras, och syns som (20, 20, 10, 10). */
+	tc_draw_pattern(c, W / 2, H / 2, 0x200000, 10, 10, 5, 5, false);
+	pump(c, NULL);
+	CHECK_EQ(vp_bad(W, H, 0x200000, 0, 0, W / 2, H / 2, 20, 20, 30, 30), 0);
+	CHECK_EQ(rot_px(30, 30), TC_PATTERN(0x100000, 15, 15));
+	CHECK_EQ(rot_px(19, 25), TC_PATTERN(0x100000, 9, 12));
+	/* wl_surface.damage (ytans koordinater) med viewport: hela bufferten. */
+	tc_draw_pattern(c, W / 2, H / 2, 0x300000, 0, 0, 2, 2, true);
+	pump(c, NULL);
+	CHECK_EQ(vp_bad(W, H, 0x300000, 0, 0, W / 2, H / 2, 0, 0, W, H), 0);
+
+	/* Pek är i ytans koordinater: appytans, oskalade. */
+	int n0 = st.ntouch;
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, 100, 60, 1000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	CHECK(st.ntouch > n0 && st.touch[n0].type == TC_DOWN && st.touch[n0].x == 100 && st.touch[n0].y == 60);
+
+	/* En källa (10, 20) W/8 x H/8 till hela appytan (4x), utan ny buffert: gäller vid commit. */
+	tc_viewport(c, 10, 20, W / 8, H / 8, W, H);
+	pump(c, NULL);
+	CHECK_EQ(rot_px(0, 0), TC_PATTERN(0x300000, 0, 0)); /* inte förrän commit */
+	tc_commit(c);
+	pump(c, NULL);
+	CHECK(app->src != NULL && app->src->w == W / 8);
+	CHECK_EQ(vp_bad(W, H, 0x300000, 10, 20, W / 8, H / 8, 0, 0, W, H), 0);
+	/* Ingen heltalskvot: 3/5 av appytan. */
+	tc_viewport(c, -1, -1, -1, -1, W, H);
+	tc_draw_pattern(c, W * 3 / 5, H * 3 / 5, 0x400000, 0, 0, W, H, false);
+	pump(c, NULL);
+	CHECK_EQ(vp_bad(W, H, 0x400000, 0, 0, W * 3 / 5, H * 3 / 5, 0, 0, W, H), 0);
+
+	/* Utan viewport: ytan är bufferten (3/5), inte direkt, svart utanför. */
+	tc_viewport_destroy(c);
+	tc_commit(c);
+	pump(c, NULL);
+	CHECK(app->src == NULL);
+	CHECK_EQ(rot_px(3, 5), TC_PATTERN(0x400000, 3, 5));
+	CHECK_EQ(rot_px(W - 10, 10), 0);
+	CHECK_EQ(tc_error(c), 0);
+
+	/* Två viewports för samma yta: protokollfel. */
+	tc_viewport_twice(c);
+	pump(c, NULL);
+	const char *iface = NULL;
+	CHECK_EQ(tc_protocol_error(c, &iface), 0); /* VIEWPORT_EXISTS */
+	CHECK(iface && !strcmp(iface, "wp_viewporter"));
+	close_window(c);
+	pk_comp_set_rot(&S.comp, 0);
+	set_area(app_rect);
+}
+
 /* Granskning av underytorna (261216-1101-3dk), ett test per punkt. */
 static void test_subsurface_review(void)
 {
@@ -5051,6 +5147,7 @@ int main(void)
 	test_subsurface();
 	test_subsurface_review();
 	test_direct();
+	test_viewport();
 	test_multi();
 	test_activation();
 	test_dmabuf();
