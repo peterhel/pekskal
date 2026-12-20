@@ -120,6 +120,26 @@ static void test_ctrl(void)
 	CHECK(!strcmp(num, "112"));
 	pt_ctrl_number("0123456789", num, 5);
 	CHECK(!strcmp(num, "0123"));
+
+	/* listcalls i baresip 1.1.0:s format, som det kommer genom JSON (radbrytningar → mellanslag). */
+	m = parse("{\"response\":true,\"ok\":true,\"data\":\"\\n--- Active calls (1) ---\\n> [line 1, id "
+		  "2371b1e0-5f2a]  0:00:00   INCOMING             sip:1000@192.0.2.7\\n\\n\",\"token\":\"listcalls\"}");
+	CHECK(m.kind == PT_MSG_RESPONSE && !strcmp(m.token, PT_TOK_LISTCALLS));
+	struct pt_call_info ci[PT_CALLS_MAX];
+	CHECK(pt_ctrl_calls(m.data, ci, PT_CALLS_MAX) == 1);
+	CHECK(!strcmp(ci[0].id, "2371b1e0-5f2a") && !strcmp(ci[0].state, "INCOMING") &&
+	      !strcmp(ci[0].peer, "sip:1000@192.0.2.7") && ci[0].secs == 0 && ci[0].current);
+	/* Två: ett pågående (on hold) och det aktuella som ringer; ett tredje får inte plats. */
+	const char *two = "\n--- Active calls (3) ---\n  [line 1, id a1]  1:02:03   ESTABLISHED  (on hold)  "
+			  "sip:0701@x\n> [line 2, id b2]  0:00:05   INCOMING             <sip:0709@y>\n"
+			  "  [line 3, id c3]  0:00:01   OUTGOING             sip:3@z\n\n";
+	CHECK(pt_ctrl_calls(two, ci, 2) == 3);
+	CHECK(!strcmp(ci[0].id, "a1") && !strcmp(ci[0].state, "ESTABLISHED") && ci[0].secs == 3723 &&
+	      !strcmp(ci[0].peer, "sip:0701@x") && !ci[0].current);
+	CHECK(!strcmp(ci[1].id, "b2") && !strcmp(ci[1].state, "INCOMING") && ci[1].secs == 5 &&
+	      !strcmp(ci[1].peer, "<sip:0709@y>") && ci[1].current);
+	CHECK(pt_ctrl_calls("\n--- Active calls (0) ---\n\n", ci, PT_CALLS_MAX) == 0);
+	CHECK(pt_ctrl_calls("", ci, PT_CALLS_MAX) == 0);
 }
 
 static struct pt_msg ev(const char *type, const char *id, const char *peer)
@@ -223,6 +243,72 @@ static void test_phone(void)
 	m = ev("CALL_INCOMING", "in3", "sip:1@x");
 	pt_phone_msg(&p, &m, 0);
 	CHECK(pt_phone_link(&p, false) && p.call == PT_C_IDLE && p.link == PT_L_DOWN && p.reg == PT_R_UNKNOWN);
+}
+
+/* Appen ansluter medan baresip redan har ett samtal: listcalls visar det. */
+static void test_listcalls(void)
+{
+	struct pt_phone p;
+	pt_phone_init(&p);
+	pt_phone_link(&p, true);
+	snprintf(p.dial, sizeof(p.dial), "55");
+	struct pt_msg m = resp(PT_TOK_LISTCALLS, true, "\n--- Active calls (0) ---\n\n");
+	CHECK(!pt_phone_msg(&p, &m, 0) && p.call == PT_C_IDLE && !p.others);
+
+	/* Det ringer redan: inkommande, svara utan id (bara ett samtal). */
+	m = resp(PT_TOK_LISTCALLS, true, "\n--- Active calls (1) ---\n> [line 1, id 2371b1e0-5f2a]  0:00:00   "
+					 "INCOMING             sip:1000@192.0.2.7\n\n");
+	CHECK(pt_phone_msg(&p, &m, 1000) && p.call == PT_C_INCOMING && !strcmp(p.id, "2371b1e0-5f2a") &&
+	      !strcmp(p.number, "1000") && !p.others && !strcmp(p.dial, "55"));
+	CHECK(pt_phone_target(&p) == NULL);
+	CHECK(!pt_phone_msg(&p, &m, 1000)); /* samma igen: ingen ändring */
+	m = ev("CALL_INCOMING", "2371b1e0-5f2a", "sip:1000@192.0.2.7");
+	CHECK(!pt_phone_msg(&p, &m, 1000) && !p.others); /* samma samtal som händelse */
+	pt_phone_answer(&p, 2000);
+	CHECK(p.call == PT_C_ACTIVE);
+	m = ev("CALL_CLOSED", "2371b1e0-5f2a", "");
+	CHECK(pt_phone_msg(&p, &m, 0) && p.call == PT_C_IDLE);
+
+	/* Ett pågående samtal: tiden från baresips, och ett inkommande som väntar: svara med id. */
+	m = resp(PT_TOK_LISTCALLS, true, "\n--- Active calls (2) ---\n  [line 1, id in9]  0:00:03   INCOMING  "
+					 "           sip:2@x\n> [line 2, id e1]  0:01:10   ESTABLISHED          "
+					 "sip:0701@x\n\n");
+	CHECK(pt_phone_msg(&p, &m, 100000) && p.call == PT_C_ACTIVE && !strcmp(p.id, "e1") && p.t0 == 30000 &&
+	      p.others == 1);
+	CHECK(pt_phone_target(&p) && !strcmp(pt_phone_target(&p), "e1"));
+	m = ev("CALL_CLOSED", "in9", "");
+	CHECK(!pt_phone_msg(&p, &m, 0) && p.others == 0 && p.call == PT_C_ACTIVE);
+	CHECK(pt_phone_target(&p) == NULL);
+	m = ev("CALL_INCOMING", "in10", "sip:3@x");
+	CHECK(!pt_phone_msg(&p, &m, 0) && p.others == 1); /* hålls av baresip */
+	m = ev("CALL_CLOSED", "e1", "");
+	CHECK(pt_phone_msg(&p, &m, 0) && p.call == PT_C_IDLE && p.others == 1);
+
+	/* Två inkommande: det aktuella ('>') visas, och accept får dess id. */
+	m = resp(PT_TOK_LISTCALLS, true, "  [line 1, id x1]  0:00:09   INCOMING   sip:1@x  > [line 2, id x2]  "
+					 "0:00:02   INCOMING   sip:2@x");
+	CHECK(pt_phone_msg(&p, &m, 0) && p.call == PT_C_INCOMING && !strcmp(p.id, "x2") && p.others == 1);
+	CHECK(pt_phone_target(&p) && !strcmp(pt_phone_target(&p), "x2"));
+	pt_phone_hangup(&p, "Avvisat");
+	m = ev("CALL_CLOSED", "x2", "");
+	CHECK(!pt_phone_msg(&p, &m, 0) && p.others == 1); /* det appen lade på: x1 väntar kvar */
+
+	/* Utgående som ringer hos den andra. */
+	m = resp(PT_TOK_LISTCALLS, true, "> [line 1, id u1]  0:00:04   RINGING   sip:0709@x");
+	CHECK(pt_phone_msg(&p, &m, 0) && p.call == PT_C_OUTGOING && p.remote_ringing && !strcmp(p.number, "0709"));
+	pt_phone_hangup(&p, "");
+
+	/* Appen har redan ringt upp (dial före svaret): listcalls ändrar inte samtalet. */
+	snprintf(p.dial, sizeof(p.dial), "071");
+	CHECK(pt_phone_dial(&p));
+	m = resp(PT_TOK_LISTCALLS, true, "> [line 1, id d1]  0:00:00   OUTGOING   sip:071@x");
+	CHECK(!pt_phone_msg(&p, &m, 0) && p.call == PT_C_OUTGOING && !p.id[0] && p.others == 0);
+	/* Svar med fel ändrar inget; förbindelsen bryts: räkningen nollas. */
+	m = resp(PT_TOK_LISTCALLS, false, "");
+	CHECK(!pt_phone_msg(&p, &m, 0));
+	p.others = 2;
+	pt_phone_link(&p, false);
+	CHECK(p.others == 0 && p.call == PT_C_IDLE);
 }
 
 static unsigned long sum(const struct pk_fb *fb, struct pk_rect r)
@@ -390,6 +476,7 @@ int main(void)
 	test_netstr();
 	test_ctrl();
 	test_phone();
+	test_listcalls();
 	test_ui();
 	test_ring();
 	printf("test_telefon: %d kontroller, %d fel\n", checks, failed);

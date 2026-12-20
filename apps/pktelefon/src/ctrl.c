@@ -1,5 +1,6 @@
 #include "ctrl.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,6 +93,57 @@ char *pt_ctrl_cmd(const char *cmd, const char *params, const char *token, size_t
 	char *out = pt_ns_encode(js, jn, len);
 	free(js);
 	return out;
+}
+
+/* Ett ord (utan blanktecken) från *s till w (n byte); *s flyttas förbi det. 0 om inget ord före end. */
+static size_t word(const char **s, const char *end, char *w, size_t n)
+{
+	const char *p = *s;
+	while (p < end && isspace((unsigned char)*p))
+		p++;
+	const char *q = p;
+	while (q < end && !isspace((unsigned char)*q))
+		q++;
+	size_t len = q - p < (ptrdiff_t)n ? (size_t)(q - p) : n - 1;
+	memcpy(w, p, len);
+	w[len] = 0;
+	*s = q;
+	return q - p;
+}
+
+int pt_ctrl_calls(const char *data, struct pt_call_info *out, int max)
+{
+	static const char tag[] = "[line ";
+	int n = 0;
+	for (const char *p = strstr(data, tag); p; n++) {
+		const char *next = strstr(p + 1, tag), *end = next ? next : p + strlen(p);
+		const char *close = memchr(p, ']', end - p), *id = strstr(p, " id ");
+		if (n < max) {
+			struct pt_call_info *c = &out[n];
+			*c = (struct pt_call_info){ 0 };
+			const char *b = p;
+			while (b > data && isspace((unsigned char)b[-1]))
+				b--;
+			c->current = b > data && b[-1] == '>';
+			if (close && id && id < close) {
+				id += 4;
+				snprintf(c->id, sizeof(c->id), "%.*s", (int)(close - id), id);
+			}
+			/* Efter ']': tiden, tillståndet, och sist adressen (före den kan "(on hold)" stå). */
+			const char *s = close ? close + 1 : end;
+			char w[128], dur[24] = "";
+			word(&s, end, dur, sizeof(dur));
+			word(&s, end, c->state, sizeof(c->state));
+			while (word(&s, end, w, sizeof(w)))
+				if (strchr(w, ':'))
+					snprintf(c->peer, sizeof(c->peer), "%s", w);
+			long h = 0, m = 0, sec = 0;
+			int k = sscanf(dur, "%ld:%ld:%ld", &h, &m, &sec);
+			c->secs = k == 3 ? h * 3600 + m * 60 + sec : k == 2 ? h * 60 + m : 0;
+		}
+		p = next;
+	}
+	return n;
 }
 
 void pt_ctrl_number(const char *uri, char *out, size_t n)

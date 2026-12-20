@@ -6,9 +6,9 @@
  *   händelse: {"event":true,"class":"call","type":"CALL_INCOMING","id":"…",
  *              "peeruri":"sip:0701234567@…","peerdisplayname":"…","param":"…"}
  *
- * Kommandona appen använder: dial NUMMER, accept, hangup, sndcode TECKEN (DTMF), mute (växlar
- * mikrofonen för samtalet). Här tolkas meddelandena till en struct och kommandona byggs; själva
- * förbindelsen sköts av bclient.c.
+ * Kommandona appen använder: dial NUMMER, accept [ID], hangup [ID], sndcode TECKEN (DTMF), mute
+ * (växlar mikrofonen för samtalet), reginfo och listcalls (samtalen som redan finns). Här tolkas
+ * meddelandena till en struct och kommandona byggs; själva förbindelsen sköts av bclient.c.
  */
 #ifndef PT_CTRL_H
 #define PT_CTRL_H
@@ -41,7 +41,7 @@ struct pt_msg {
 	char name[96];     /* peerdisplayname */
 	char param[160];   /* händelsens param (CALL_CLOSED: orsaken) */
 	bool ok;           /* svar */
-	char data[256];    /* svarets data (kortad) */
+	char data[1024];   /* svarets data (kortad) */
 	char token[32];
 };
 
@@ -49,9 +49,29 @@ struct pt_msg {
 #define PT_TOK_DIAL "dial"
 #define PT_TOK_MUTE "mute"
 #define PT_TOK_REGINFO "reginfo"
+#define PT_TOK_LISTCALLS "listcalls"
 
+/*
+ * Ett samtal ur svaret på listcalls. baresip 1.1.0 skriver
+ *
+ *   \n--- Active calls (1) ---\n> [line 1, id 2371b1e0-…]  0:00:00   INCOMING             sip:1000@…\n\n
+ *
+ * ('>' före det aktuella samtalet; tillstånden INCOMING, OUTGOING, RINGING, EARLY, ESTABLISHED, …).
+ * Radbrytningarna har blivit mellanslag i data (json.h), så posterna letas upp på "[line ".
+ */
+struct pt_call_info {
+	char id[96];
+	char state[16];
+	char peer[128];
+	long secs;    /* samtalets tid */
+	bool current; /* '>' */
+};
+
+#define PT_CALLS_MAX 4
 /* Tolka ett meddelande (JSON, n byte). -1 om det inte är JSON eller inte ett objekt. */
 int pt_ctrl_parse(const char *json, size_t n, struct pt_msg *m);
+/* Samtalen i listcalls-svaret data, högst max till out. Antalet samtal (kan vara fler än max). */
+int pt_ctrl_calls(const char *data, struct pt_call_info *out, int max);
 /* Händelsetypens namn till enum. */
 enum pt_ev pt_ctrl_ev(const char *type);
 /*
