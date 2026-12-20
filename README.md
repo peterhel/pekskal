@@ -50,7 +50,7 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus][|bakgrund][|vaken][|väck][|utantgb][|autostart][|länk][|tyst][|icon=VÄRDE][|kat=TEXT][|push=APPID]
+    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus[=drag|=höjd|=MM]][|bakgrund][|vaken][|väck][|utantgb][|autostart][|länk][|tyst][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
     Webb|/home/phablet/webb/pkwebb.sh %u|länk|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
@@ -195,10 +195,23 @@ Sätet har `wl_pointer` för toolkits som kräver den. En app utan `wl_touch` me
 får ett finger i taget som vänster musknapp: enter, knapp ned, motion, knapp upp, leave.
 
 `|mus` är för appar som vill ha en mus (ScummVM): sätet annonserar då ingen `wl_touch` till appen,
-och ett finger i taget blir pekaren. Ett kort tryck är ett vänsterklick där fingret gick ned (det
-får darra mindre än 3 mm), ett tryck som ligger still i 500 ms ett högerklick (direkt, medan
-fingret ligger kvar), och ett som rör sig 3 mm ett drag med vänster knapp nere. Ändras flaggan i
-listan gäller det direkt, även för en app som kör.
+och fingret blir pekaren, så att man kan peka på saker utan att klicka (läsa namn i peka-och-klicka-
+spel):
+
+- svep med ett finger flyttar bara pekaren (ingen knapp), och pekaren står kvar där när fingret
+  lyfts; ett svep klickar inte;
+- ett kort tryck (under 300 ms, darrar mindre än 3 mm) är ett vänsterklick: pekaren flyttas först
+  dit (motion) och sedan kommer knappen, så att spelet hinner visa vad som är där;
+- ett tryck som ligger still i 500 ms är ett högerklick (direkt, medan fingret ligger kvar);
+- två fingrar: ett tryck är ett högerklick (när det första fingret lyfts), ett svep ett drag med
+  vänster knapp nere, med pekaren efter det första fingret, tills ett av dem lyfts.
+
+`|mus=höjd` (10 mm) eller `|mus=MM` (0–40) lägger pekaren så många mm ovanför fingret, så att
+fingret inte skymmer det man pekar på; ett tryck klickar där pekaren är. `|mus=drag` är det gamla
+läget: ett kort tryck är ett vänsterklick där fingret gick ned, 500 ms ett högerklick och ett
+finger som rör sig 3 mm ett drag med vänster knapp nere, med enter och leave runt varje tryck.
+Ändras flaggan i listan gäller det direkt, även för en app som kör. Appar utan `|mus` påverkas
+inte.
 
 GPU-renderade appar (EGL/Mesa) får `zwp_linux_dmabuf_v1` version 4 med kortets renderingsnod som
 main_device: bara XRGB8888, ARGB8888, XBGR8888 och ABGR8888 med modifier LINEAR. Ingen scanout:
