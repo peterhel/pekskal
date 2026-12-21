@@ -934,6 +934,7 @@ static void surface_set_int(struct wl_client *c, struct wl_resource *r, int32_t 
  * commit, och om viewporten ändrats i den. */
 static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *b, struct pk_rect before, bool resized)
 {
+	uint64_t t0 = pk_now_us();
 	struct cl *cl = s->cl;
 	bool had = s->has_content;
 	int old_w = s->w, old_h = s->h;
@@ -977,8 +978,10 @@ static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *
 		}
 	}
 	update_mapped(cl);
-	if (b && s->has_content && shown(wl, s) && wl->commit_cb)
-		wl->commit_cb(wl->commit_data, pk_now_us());
+	if (b && s->has_content && shown(wl, s) && wl->commit_cb) {
+		uint64_t t1 = pk_now_us();
+		wl->commit_cb(wl->commit_data, t1, t1 - t0);
+	}
 }
 
 static void surface_commit(struct wl_client *c, struct wl_resource *r)

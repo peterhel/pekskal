@@ -96,6 +96,7 @@
 #include "applist.h"
 #include "cgroup.h"
 #include "recent.h"
+#include "repaint.h"
 #include "timelog.h"
 #include "ui_bar.h"
 #include "ui_load.h"
@@ -162,6 +163,7 @@ struct pk_app {
 	struct pk_ui *ui;
 	struct pk_wl *wl;
 	struct pk_timelog *log; /* NULL = ingen loggning */
+	struct pk_repaint *rp;  /* får den visade appens commits (fönstret, statistiken); NULL = ingen */
 	struct pk_app_entry e[PK_APP_MAX]; /* index = rutans index */
 	int dev_rot;              /* plattans läge (pk_app_set_device_rot), kvartsvarv 0..3 */
 	int last_land, last_port; /* senaste liggande (1, 3) och stående (0, 2) läge */

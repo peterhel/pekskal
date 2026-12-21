@@ -80,8 +80,9 @@ typedef bool (*pk_wl_activate_cb)(void *data, struct wl_client *c, bool trusted,
  */
 enum pk_wl_text { PK_WL_TEXT_NEW, PK_WL_TEXT_ON, PK_WL_TEXT_OFF };
 typedef void (*pk_wl_text_cb)(void *data, struct wl_client *c, enum pk_wl_text ev, uint32_t purpose);
-/* Klientens fönster fick en ny bild i appytan (t_us = CLOCK_MONOTONIC). */
-typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us);
+/* Klientens fönster fick en ny bild i appytan (t_us = CLOCK_MONOTONIC, när den var kopierad;
+ * cost_us = commitens tid i loopen, mest kopian). */
+typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us, uint64_t cost_us);
 
 /*
  * Starta servern. Appytan i comp ska vara allokerad; dess storlek blir toplevelns.
