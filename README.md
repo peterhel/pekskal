@@ -272,6 +272,29 @@ På värden är målningen densamma som förut, 0,24–0,27 ms (kachat minne, d�
 plattan väntas den gå från 8,6 ms till ungefär vad 4 MB i följd till WC-minne kostar, uppskattat
 2–4 ms, och då 60 bilder/s med `skala=2`; inte mätt än. Mät med bänken och kortet ovan.
 
+Profilerat på plattan (perf, 2026-12-21): schedutil klockar ner skalets korta målningsskurar, så
+samma blit tog 9–10 ms i stället för 5,5 ms. Skalets tråd får därför `uclamp_min` 1024 (full
+frekvens när den kör; `sched_setattr`, kräver `CONFIG_UCLAMP_TASK`), satt för hand gav det 5,5–5,7 ms
+och lägre CPU (~36 % i stället för ~46 %). Med skärmen av sätts den till 0 så att vilan inte kostar
+batteri, och apparna det startar får 0 (ärvs inte). Går det inte loggas felet en gång och skalet går
+ändå. Bänken sätter den som skalet; ett sjunde argument väljer värdet (`0` för att jämföra, `-` =
+rör inte; sjätte argumentet `-` = inget kort): `build/bench_scanout 600 1 0 kall 2 /dev/dri/card1 0`.
+
+Två saker i själva målningen från samma profil: uppskalningen räknade källans index med en division
+(`(v0 + i) / k`, en `idiv` per fyra källpunkter, ~25 cykler på Silvermont; ungefär en fjärdedel av
+målningen) och räknar nu stegvis. Och vid udda kvartsvarv lästes källan en kolumn i taget: 400
+punkter i var sin cachelinje (25,6 kB, mer än Silvermonts L1 på 24 kB), så nästa kolumn fick läsa
+samma linjer från L2 igen. Nu läses alla 16 kolumner i en cachelinje på en gång till ett block
+(16 x 2064 punkter, en cachelinje extra per kolumn så att de inte hamnar i samma cache-set; utan den
+blev det dubbelt så långsamt), och de följande panelraderna tar sin kolumn ur blocket.
+
+På värden (`build/bench_scanout 2000 Q 0 kall 2`, 2026-12-21, kall källa, kachat minne): rak 2x
+0,085 → 0,05 ms av divisionen; vriden 2x (q = 1 och 3) 0,24 → 0,19 ms av divisionen och → 0,15 ms
+av blocken. `uclamp_min` syns inte på värden (bänken går i 100 % och governorn är redan uppe). På
+plattan väntas uclamp ta målningen från 9–10 ms till ~5,5 ms, divisionen ungefär en fjärdedel av det
+som är kvar, och blocken mer än på värden (L1 24 kB mot 48 kB, L2 delad mellan två kärnor); inte mätt
+än. Icke-heltalsskalor (t.ex. `skala=3` på 1280x800, 800 / 3) läser fortfarande en kolumn i taget.
+
 Den längsta målningen (15,7 ms, nästan två snitt) har ingen allokering eller loggning i sig: loggen
 går till minnet och töms först när loopen är ledig, och `pk_comp_paint` allokerar inget. En skada som
 täcker tidigare skador ersätter dem nu, så att samma yta inte målas två gånger i en målning (en liten
@@ -463,8 +486,9 @@ loggraden kommer bara vid första försöket. Bara hållare av det kort som ladd
 pkspelare bara om den kör som appanvändaren. Modulen som laddas om måste heta `snd_sof_*` eller
 `snd_intel_sst*`, annars används standardmodulen.
 
-Under last (tar/gzip mot eMMC, swap) ska skalet inte stanna: det går med nice `--nice` (-10) och
-ioprio best-effort 0, och apparna det startar får nice 0 och vanlig ioprio. Efter start låses
+Under last (tar/gzip mot eMMC, swap) ska skalet inte stanna: det går med nice `--nice` (-10),
+ioprio best-effort 0 och `uclamp_min` 1024 (0 med skärmen av, se målningen ovan), och apparna det
+startar får nice 0, vanlig ioprio och `uclamp_min` 0. Efter start låses
 skalets minne (`mlockall`, antalet MB loggas) och egna ytor som skapas senare låses var för sig;
 klienternas shm låses inte. stderr och `--log` samlas i minnet och skrivs högst var 5:e s, bara
 när loopen är ledig efter en flip; blir bufferten full slängs de äldsta raderna och antalet
