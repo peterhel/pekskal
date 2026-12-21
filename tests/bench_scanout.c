@@ -2,8 +2,8 @@
  * Mätbänk för en app i helskärm: en liggande app (1280x800 dmabuf, hela bilden skadad varje bild,
  * som RetroArch) på den stående panelen (800x1280), vriden ett kvartsvarv. Klient och skal går i
  * samma tråd och headless-skärmen flippar direkt, så det som mäts är skalets tid per bild: commit
- * (bufferten in i ytan) och målning (vriden till backbufferten). Rör inga enheter, så den kan köras
- * på plattan också; där är backbufferten ändå vanligt minne och inte en dumb buffer (WC).
+ * (bufferten in i ytan) och målning (vriden till backbufferten). Rör inga enheter utan kort (sist
+ * på raden, se nedan), och backbufferten är då vanligt minne och inte en dumb buffer (WC).
  *
  * Källan är kall som standard: klienten tömmer de skrivna raderna ur cachen (clflush) innan den
  * committar, som när GPU:n har skrivit bilden och i915 (Baytrail, utan LLC) tömt cachen vid
@@ -14,15 +14,24 @@
  * Med skala N (som '|skala=N' i applistan) skickar klienten en N gånger mindre buffert (640x400 vid
  * 2), som skalet skalar upp i vridningen: kopian blir N² gånger mindre, målningen skriver lika mycket.
  *
+ * Med ett DRM-kort (t.ex. /dev/dri/card1 på plattan) målar skalet i två riktiga dumb buffers i
+ * stället för i vanligt minne: på i915 är de write-combined, som skalets backbuffert. Dumb buffers
+ * kräver inte DRM-master, så lightdm kan få vara kvar (bänken flippar inte till skärmen, ingen
+ * modeset). Utan kort går WC inte att få: på värden mäts bara kachat minne.
+ *
  *   bench_scanout [bilder (600)] [kvartsvarv (1)] [skadade rader (alla)] [kall|varm (kall)] [skala (1)]
+ *                 [kort (inget)]
  */
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
+#include <xf86drm.h>
 
 #include "display.h"
 #include "repaint.h"
@@ -88,6 +97,24 @@ static void flush(const void *p, size_t n)
 	__builtin_ia32_mfence();
 }
 
+/* En dumb buffer w x h på kortet fd, mappad (WC på i915). 0 vid lyckat. */
+static int dumb(int fd, int w, int h, struct pk_fb *fb, size_t *size)
+{
+	struct drm_mode_create_dumb cd = { .width = w, .height = h, .bpp = 32 };
+	if (drmIoctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd))
+		return -1;
+	struct drm_mode_map_dumb md = { .handle = cd.handle };
+	if (drmIoctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &md))
+		return -1;
+	void *p = mmap(NULL, cd.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, md.offset);
+	if (p == MAP_FAILED)
+		return -1;
+	memset(p, 0, cd.size);
+	*fb = (struct pk_fb){ p, w, h, cd.pitch / 4 };
+	*size = cd.size;
+	return 0;
+}
+
 static double cpu_s(void)
 {
 	struct rusage ru;
@@ -100,6 +127,20 @@ int main(int argc, char **argv)
 	int frames = argc > 1 ? atoi(argv[1]) : 600, q = argc > 2 ? atoi(argv[2]) & 3 : 1;
 	disp = pk_display_open_headless(PANEL_W, PANEL_H);
 	pk_display_set_flip_cb(disp, on_flip, NULL);
+	/* Med kort: headless-skärmens två buffertar byts mot dumb buffers (tillbaka före stängningen). */
+	struct pk_fb mem[2] = { *pk_display_back(disp), *pk_display_front(disp) }, dumbfb[2];
+	size_t dumbfb_size[2];
+	const char *card = argc > 6 ? argv[6] : NULL;
+	if (card) {
+		int fd = open(card, O_RDWR | O_CLOEXEC);
+		if (fd < 0 || dumb(fd, PANEL_W, PANEL_H, &dumbfb[0], &dumbfb_size[0]) ||
+		    dumb(fd, PANEL_W, PANEL_H, &dumbfb[1], &dumbfb_size[1])) {
+			perror(card);
+			return 1;
+		}
+		*pk_display_back(disp) = dumbfb[0];
+		*pk_display_front(disp) = dumbfb[1];
+	}
 	pk_comp_init(&comp, PANEL_W, PANEL_H);
 	pk_comp_set_rot(&comp, q);
 	int scale = argc > 5 ? atoi(argv[5]) : 1;
@@ -203,8 +244,9 @@ int main(int argc, char **argv)
 	printf("bench_scanout: %d bilder %dx%d", n, W, H);
 	if (scale > 1)
 		printf(" uppskalade %dx till %dx%d", scale, AW, AH);
-	printf(", %d rader skadade, vridning %d, %s källa%s\n", rows, q, cold ? "kall" : "varm",
-	       comp.surf[PK_SURF_APP].src ? ", appens bild visas direkt" : "");
+	printf(", %d rader skadade, vridning %d, %s källa%s, %s\n", rows, q, cold ? "kall" : "varm",
+	       comp.surf[PK_SURF_APP].src ? ", appens bild visas direkt" : "",
+	       card ? "dumb buffers (WC)" : "backbuffert i vanligt minne");
 	printf("  commit   snitt %.3f ms, längst %.3f ms\n", c_ms, max_c / 1000.0);
 	printf("  målning  snitt %.3f ms, längst %.3f ms (%d målade)\n", p_ms, max_p / 1000.0, painted);
 	printf("  skalet   %.3f ms per bild: högst %.0f bilder/s, %.0f %% av en kärna vid 60 bilder/s\n", c_ms + p_ms,
@@ -223,6 +265,12 @@ int main(int argc, char **argv)
 	tc_disconnect(c);
 	pk_wl_destroy(wl);
 	pk_comp_finish(&comp);
+	if (card) { /* front och back kan ha bytt plats; för free spelar ordningen ingen roll */
+		*pk_display_back(disp) = mem[0];
+		*pk_display_front(disp) = mem[1];
+		munmap(dumbfb[0].px, dumbfb_size[0]);
+		munmap(dumbfb[1].px, dumbfb_size[1]);
+	}
 	pk_display_close(disp);
 	return 0;
 }

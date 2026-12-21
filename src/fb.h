@@ -50,7 +50,8 @@ void pk_fb_blit_turn(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src,
  * Som pk_fb_blit_turn, men källan är src uppskalad (eller nedskalad) till sw x sh med närmaste
  * granne, och sr är en rektangel i den skalade bilden. Den skalade bildens (x, y) är src:s
  * ((2x + 1) * src->w / (2 * sw), samma för y); vid heltalsskala k alltså (x / k, y / k).
- * Heltalsskala 2, 3 och 4 på bredden går med SSE2. Ingen klippning.
+ * dst skrivs rad för rad förbi cachen (streaming stores, för en write-combined dumb buffer), och
+ * heltalsskala 2, 3 och 4 längs dst-raden går med SSE2. Ingen klippning.
  */
 void pk_fb_blit_turn_scaled(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, int sw, int sh,
 			    struct pk_rect sr, int q);

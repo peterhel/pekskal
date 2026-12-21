@@ -235,13 +235,16 @@ målningen, med SSE2. `make bench` kör `build/bench_scanout`: en liggande app 1
 helskärm, och skalets tid per bild för commit och målning. Bilden är kall som standard (tömd ur
 cachen, som efter GPU:n), `varm` som fjärde argument låter den ligga kvar, och ett femte argument N
 kör appen med `skala=N`. Raden `repaint-fönster` är fönstret skalet skulle välja av de uppmätta
-målningarna. Den rör inga enheter och kan köras på plattan; värden (stor cache, bra förhämtning)
-visar inte skillnaden.
+målningarna. Utan sjätte argument rör den inga enheter och kan köras på plattan; värden (stor cache,
+bra förhämtning) visar inte skillnaden. Med ett DRM-kort som sjätte argument
+(`build/bench_scanout 600 1 0 kall 2 /dev/dri/card1`) målar den i två riktiga dumb buffers i stället
+för i vanligt minne, alltså write-combined som skalets backbuffert. Dumb buffers kräver inte
+DRM-master: lightdm får vara kvar, bänken flippar inte till skärmen. På värden går WC inte att få
+utan /dev/dri, som tester och bänk inte rör där.
 
 `wp_viewporter` (version 1) finns: en klient får skicka en mindre buffert än ytan (`set_destination`
 = ytans storlek, `set_source` för en del av bufferten, avrundad till hela bildpunkter). Bilden
-skalas med närmaste granne när den ritas; i helskärm direkt i vridningen, 2x, 3x och 4x med SSE2
-(en ruta om 64 x 64 skalas upp i L1 och vrids sedan som vanligt). `wl_surface.damage` på en yta med
+skalas med närmaste granne när den ritas; i helskärm direkt i vridningen, 2x, 3x och 4x med SSE2. `wl_surface.damage` på en yta med
 viewport skadar hela bufferten, `damage_buffer` bara det skadade. `wp_fractional_scale_v1` annonseras
 inte. `skala=N` ovan gör samma sak för appar som inte använder viewporter.
 
@@ -250,7 +253,30 @@ På värden (`build/bench_scanout 600 1 0 kall N`, 2026-12-21): utan skala commi
 1280x800 med RetroArch 7,5 ms kopia och 7,6 ms målning (30,7 bilder/s, 77 av 100 missade vblank);
 med `skala=2` väntas kopian bli ungefär en fjärdedel (~2 ms) och målningen ungefär densamma (den
 skriver lika många bildpunkter), och med det anpassade fönstret (8–9 ms) hinner målningen till sin
-vblank. Inte mätt på plattan än.
+vblank. Mätt på plattan (RetroArch NES, `skala=2`): kopian 1,7 ms, men målningen 8,6 ms i snitt och
+15,7 ms som längst, fönstret 10,8 ms, 44,7 bilder/s och 34 av 100 missade vblank.
+
+Målningen är då flaskhalsen, och det är backbufferten som kostar: en dumb buffer på i915 är
+write-combined. Där kostar varje läsning en tur till minnet, och skrivningar töms i hela 64-byte
+linjer bara när de kommer i ordning; skrivningar som hoppar mellan rader eller lämnar halva linjer
+töms i små bitar. Den uppskalade vridningen skriver därför dst rad för rad i panelens ordning: varje
+panelrad byggs först i en kachad rad (3,2 kB, i L1) och strömmas sedan ut med `movntdq` i hela
+16-byte block i följd, och `sfence` sist. Vridningen sker i läsningen: en panelrad är en kolumn i den
+lilla, kachade appbilden (640x400, 1 MB), och vid skala k är k panelrader lika, så raden byggs en gång
+och strömmas k gånger. Ingenting läses ur backbufferten. Förut skalades rutor om 64 x 64 upp i L1 och
+vreds 4 x 4 åt gången, vilket skrev 16 byte i fyra rader i taget. Att måla allt i en kachad
+mellanbuffert och sedan kopiera den sekventiellt ger samma skrivmönster men kostar 4 MB till
+(målet är under 40 MB) och ett pass till genom minnet; en rad räcker.
+
+På värden är målningen densamma som förut, 0,24–0,27 ms (kachat minne, där WC inte finns). På
+plattan väntas den gå från 8,6 ms till ungefär vad 4 MB i följd till WC-minne kostar, uppskattat
+2–4 ms, och då 60 bilder/s med `skala=2`; inte mätt än. Mät med bänken och kortet ovan.
+
+Den längsta målningen (15,7 ms, nästan två snitt) har ingen allokering eller loggning i sig: loggen
+går till minnet och töms först när loopen är ledig, och `pk_comp_paint` allokerar inget. En skada som
+täcker tidigare skador ersätter dem nu, så att samma yta inte målas två gånger i en målning (en liten
+skada före en helskärmsskada målades förut också). Det som återstår att utesluta på plattan är att
+skalet trängs undan av RetroArchs trådar eller väntar på minnesbussen.
 
 Volym: skalet läser mixern direkt (`/dev/snd/controlC<N>` för kortet `--card-id`, utan
 libasound) och styr en Master, gemensam för högtalare och hörlurar: `--master ELEMENT`, annars det
