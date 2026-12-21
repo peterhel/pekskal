@@ -26,6 +26,7 @@
 #include "orient.h"
 #include "power.h"
 #include "powerkey.h"
+#include "prio.h"
 #include "sleep.h"
 #include "surface.h"
 #include "ui_shell.h"
@@ -243,10 +244,13 @@ static void test_screen(void)
 	pk_surface_damage(&S.comp, PK_SURF_BG, (struct pk_rect){ 0, 0, 10, 10 });
 	pk_comp_paint(&S.comp, pk_display_back(S.disp));
 	S.disp->pending = true; /* headless flippar direkt; här är en på väg */
+	bool uclamp = !pk_prio_uclamp(PK_PRIO_UCLAMP_MIN, NULL);
 	key(1, t);
 	CHECK(pk_power_screen_on(&S.power));
 	key(0, t + 100 * MS);
 	CHECK(!pk_power_screen_on(&S.power));
+	if (uclamp) /* skalet går inte på full frekvens i vilan */
+		CHECK_EQ(pk_prio_uclamp_get(), 0);
 	frame(t + 101 * MS);
 	CHECK(pk_display_on(S.disp));
 	pk_display_flip_done(S.disp, t + 110 * MS);
@@ -274,6 +278,8 @@ static void test_screen(void)
 	pk_power_action(&S.power, PK_POWER_SHORT, t + 500 * MS);
 	CHECK(pk_power_screen_on(&S.power));
 	CHECK(pk_display_on(S.disp));
+	if (uclamp)
+		CHECK_EQ(pk_prio_uclamp_get(), PK_PRIO_UCLAMP_MIN);
 	CHECK(pk_comp_has_damage(&S.comp));
 	frame(t + 501 * MS);
 	CHECK_EQ(S.flips, flips + 1);

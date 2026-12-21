@@ -19,8 +19,11 @@
  * kräver inte DRM-master, så lightdm kan få vara kvar (bänken flippar inte till skärmen, ingen
  * modeset). Utan kort går WC inte att få: på värden mäts bara kachat minne.
  *
+ * uclamp_min sätts som i skalet (pk_prio_raise, 1024 = full frekvens när tråden kör). Med 0 klockar
+ * schedutil ner de korta målningsskurarna; "-" lämnar den orörd. Klient och skal är samma tråd här.
+ *
  *   bench_scanout [bilder (600)] [kvartsvarv (1)] [skadade rader (alla)] [kall|varm (kall)] [skala (1)]
- *                 [kort (inget)]
+ *                 [kort (inget, "-")] [uclamp_min (1024)]
  */
 #include <fcntl.h>
 #include <stdio.h>
@@ -34,6 +37,7 @@
 #include <xf86drm.h>
 
 #include "display.h"
+#include "prio.h"
 #include "repaint.h"
 #include "surface.h"
 #include "timelog.h"
@@ -130,7 +134,9 @@ int main(int argc, char **argv)
 	/* Med kort: headless-skärmens två buffertar byts mot dumb buffers (tillbaka före stängningen). */
 	struct pk_fb mem[2] = { *pk_display_back(disp), *pk_display_front(disp) }, dumbfb[2];
 	size_t dumbfb_size[2];
-	const char *card = argc > 6 ? argv[6] : NULL;
+	const char *card = argc > 6 && strcmp(argv[6], "-") ? argv[6] : NULL;
+	const char *uc = argc > 7 ? argv[7] : "1024";
+	int uclamp = strcmp(uc, "-") ? atoi(uc) : -1, uc_err = uclamp >= 0 ? pk_prio_uclamp(uclamp, NULL) : 0;
 	if (card) {
 		int fd = open(card, O_RDWR | O_CLOEXEC);
 		if (fd < 0 || dumb(fd, PANEL_W, PANEL_H, &dumbfb[0], &dumbfb_size[0]) ||
@@ -247,6 +253,12 @@ int main(int argc, char **argv)
 	printf(", %d rader skadade, vridning %d, %s källa%s, %s\n", rows, q, cold ? "kall" : "varm",
 	       comp.surf[PK_SURF_APP].src ? ", appens bild visas direkt" : "",
 	       card ? "dumb buffers (WC)" : "backbuffert i vanligt minne");
+	if (uclamp < 0)
+		printf("  uclamp_min orörd (%d)\n", pk_prio_uclamp_get());
+	else if (uc_err)
+		printf("  uclamp_min %d gick inte: %s\n", uclamp, strerror(-uc_err));
+	else
+		printf("  uclamp_min %d\n", uclamp);
 	printf("  commit   snitt %.3f ms, längst %.3f ms\n", c_ms, max_c / 1000.0);
 	printf("  målning  snitt %.3f ms, längst %.3f ms (%d målade)\n", p_ms, max_p / 1000.0, painted);
 	printf("  skalet   %.3f ms per bild: högst %.0f bilder/s, %.0f %% av en kärna vid 60 bilder/s\n", c_ms + p_ms,
