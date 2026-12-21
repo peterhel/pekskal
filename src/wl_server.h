@@ -4,8 +4,9 @@
  * (MAXIMIZED, eller FULLSCREEN efter set_fullscreen), zwp_text_input_v3 (pk_wl_set_text_cb),
  * wl_seat med wl_touch, wl_keyboard och wl_pointer (bara för klienter utan wl_touch: ett finger
  * blir vänster musknapp, med enter före och leave efter varje tryck; i musläge, pk_wl_set_mouse,
- * en pekare som svävar, klick, högerklick och drag), xdg_activation_v1 (pk_wl_set_activate_cb) och zwp_linux_dmabuf_v1
- * om pk_wl_enable_dmabuf (wl_dmabuf.h).
+ * en pekare som svävar, klick, högerklick och drag), xdg_activation_v1 (pk_wl_set_activate_cb), wp_viewporter (en
+ * mindre buffert skalas upp till ytans storlek, pk_wl_set_scale gör samma för en hel klient) och
+ * zwp_linux_dmabuf_v1 om pk_wl_enable_dmabuf (wl_dmabuf.h).
  *
  * Servern vet inget om vridning: skärmen vrids i kompositorn (surface.h), och den visade klienten
  * får appytans storlek, liggande eller stående, och pek i appytans koordinater. En dold klient
@@ -177,6 +178,14 @@ void pk_wl_configure(struct pk_wl *wl);
  * PK_WL_SLOP_MM ett drag med vänster knapp nere. Enter och leave runt varje tryck som annars.
  */
 void pk_wl_set_mouse(struct pk_wl *wl, struct wl_client *c, enum pk_mouse mode, int lift_mm);
+/*
+ * Klienten c i skala n ('|skala=N' i applistan, 1..PK_WL_SCALE_MAX): den får configure och
+ * wl_output i appytans storlek delad med n (avrundat nedåt), dess bild skalas upp n gånger med
+ * närmaste granne (i helskärm direkt i vridningen, som med wp_viewporter) och pek kommer i dess
+ * koordinater, delade med n. Gäller direkt, också för en klient som kör.
+ */
+#define PK_WL_SCALE_MAX 4
+void pk_wl_set_scale(struct pk_wl *wl, struct wl_client *c, int n);
 
 /*
  * Pek i skärmkoordinater. true = händelsen gick till klienten och skalet ska låta bli den.

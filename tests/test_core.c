@@ -218,6 +218,51 @@ static void test_blit_rot(void)
 	}
 }
 
+/* Uppskalning med vridning mot referensen: den skalade bilden uträknad punkt för punkt och sedan
+ * vriden med pk_fb_blit_turn. Heltalsskalor (SSE2-vägen), andra kvoter och nedskalning, rektanglar
+ * som inte ligger på skalan, SSE-blocken eller rutorna. */
+static void test_blit_scaled(void)
+{
+	enum { SW = 37, SH = 23, MAX = 200 };
+	static uint32_t sp[SW * SH], big[MAX * MAX], got[MAX * MAX], want[MAX * MAX];
+	for (int y = 0; y < SH; y++)
+		for (int x = 0; x < SW; x++)
+			sp[y * SW + x] = (uint32_t)(y << 12 | x);
+	/* Källan är en del av en större bild (stride större än bredden), som en viewports källa. */
+	struct pk_fb src = { sp + SW + 2, SW - 3, SH - 2, SW };
+	static const int sizes[][2] = { { 2, 2 }, { 3, 3 }, { 4, 4 }, { 2, 3 }, { 5, 5 }, { 0, 0 }, { -1, -1 } };
+	static const struct pk_rect rs[] = { { 0, 0, 1000, 1000 }, { 1, 3, 37, 29 }, { 5, 7, 1, 1 }, { 3, 0, 70, 33 },
+					     { 9, 11, 5, 40 } };
+	int bad = 0, n = 0;
+	for (int si = 0; si < (int)(sizeof(sizes) / sizeof(sizes[0])); si++) {
+		/* 0: 100 x 61 (ingen heltalskvot), -1: nedskalad till 20 x 13. */
+		int sw = sizes[si][0] > 0 ? src.w * sizes[si][0] : sizes[si][0] == 0 ? 100 : 20;
+		int sh = sizes[si][1] > 0 ? src.h * sizes[si][1] : sizes[si][1] == 0 ? 61 : 13;
+		struct pk_fb S = { big, sw, sh, MAX };
+		for (int y = 0; y < sh; y++)
+			for (int x = 0; x < sw; x++)
+				big[y * MAX + x] = *pk_fb_at(&src, (2 * x + 1) * src.w / (2 * sw), (2 * y + 1) * src.h / (2 * sh));
+		for (int ri = 0; ri < (int)(sizeof(rs) / sizeof(rs[0])); ri++) {
+			struct pk_rect sr = pk_rect_intersect(rs[ri], (struct pk_rect){ 0, 0, sw, sh });
+			for (int q = 0; q < 4; q++) {
+				struct pk_fb g = { got, MAX, MAX, MAX }, w = { want, MAX, MAX, MAX };
+				pk_fb_fill(&g, (struct pk_rect){ 0, 0, MAX, MAX }, 0xffffffff);
+				pk_fb_fill(&w, (struct pk_rect){ 0, 0, MAX, MAX }, 0xffffffff);
+				pk_fb_blit_turn_scaled(&g, 3, 1, &src, sw, sh, sr, q);
+				pk_fb_blit_turn(&w, 3, 1, &S, sr, q);
+				bad += memcmp(got, want, sizeof(got)) != 0;
+				n++;
+			}
+		}
+	}
+	CHECK_EQ(bad, 0);
+	CHECK_EQ(n, 7 * 5 * 4);
+	/* Samma storlek: som pk_fb_blit_turn. Heltalsskala k: (x / k, y / k). */
+	struct pk_fb g = { got, MAX, MAX, MAX };
+	pk_fb_blit_turn_scaled(&g, 0, 0, &src, src.w * 2, src.h * 2, (struct pk_rect){ 0, 0, 8, 8 }, 0);
+	CHECK_EQ(got[5 * MAX + 7], *pk_fb_at(&src, 3, 2));
+}
+
 /*
  * Vriden skärm i alla fyra lägen: ytor och skador i skärmens koordinater, bilden vriden till
  * panelen, punkter och rektanglar fram och tillbaka.
@@ -301,6 +346,26 @@ static void test_comp_rot(void)
 		CHECK_EQ(*pk_fb_at(&all, px, py), 0x123456);
 		pk_comp_to_phys(&c, c.w - 1, c.h - 1, &px, &py);
 		CHECK_EQ(*pk_fb_at(&all, px, py), (uint32_t)((c.h - 1) << 12 | (c.w - 1)));
+		/* En hälften så stor bild i appytan skalas upp 2x när den målas, i alla vridningar. */
+		static uint32_t hp[8 * 12];
+		struct pk_fb half = { hp, 8, 12, 8 };
+		for (int y = 0; y < 12; y++)
+			for (int x = 0; x < 8; x++)
+				hp[y * 8 + x] = 0x400000 | (uint32_t)(y << 8 | x);
+		pk_surface_set_src(&c, PK_SURF_APP, &half);
+		pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 0, 0, 16, 24 });
+		pk_comp_paint(&c, &scr);
+		bad = 0;
+		for (int y = 0; y < 24; y++) {
+			for (int x = 0; x < 16; x++) {
+				pk_comp_to_phys(&c, 4 + x, 6 + y, &px, &py);
+				bad += *pk_fb_at(&scr, px, py) != (0x400000 | (uint32_t)(y / 2 << 8 | x / 2));
+			}
+		}
+		CHECK_EQ(bad, 0);
+		pk_surface_set_src(&c, PK_SURF_APP, NULL);
+		pk_surface_damage(&c, PK_SURF_APP, (struct pk_rect){ 0, 0, 16, 24 });
+		pk_comp_paint(&c, &scr);
 		/* Tillbaka till stående: allt skadat igen, i båda buffertarna. */
 		pk_comp_set_rot(&c, 0);
 		CHECK(c.w == W && c.h == H && (q == 0 || (c.cur.n == 1 && c.prev.n == 0)));
@@ -1057,6 +1122,52 @@ static void test_repaint(void)
 	pk_repaint_init(&r, 0, NULL);
 	pk_repaint_flip(&r, t0);
 	CHECK_EQ(pk_repaint_delay(&r, t0 + 1000), 0);
+	/* Fast fönster rörs inte av målningstiden. */
+	pk_repaint_init(&r, 6, NULL);
+	pk_repaint_paint_time(&r, 9000);
+	CHECK_EQ(r.window_us, 6000);
+
+	/* Anpassat: 6 ms tills något målats, sedan p90 + 1 ms inom 4..12 ms. */
+	pk_repaint_init(&r, PK_REPAINT_AUTO, NULL);
+	CHECK_EQ(r.window_us, PK_REPAINT_DEFAULT_MS * 1000);
+	pk_repaint_paint_time(&r, 1000);
+	CHECK_EQ(r.window_us, 4000); /* golvet */
+	/* Helskärmsappen: 7,6 ms per målning ger 8,6 ms, och målningen startar i tid. */
+	for (int i = 0; i < PK_REPAINT_HIST; i++)
+		pk_repaint_paint_time(&r, 7600);
+	CHECK_EQ(r.window_us, 8600);
+	pk_repaint_flip(&r, t0);
+	CHECK_EQ(pk_repaint_delay(&r, t0 + 1000), p - 8600 - 1000);
+	/* p90: tre långa av 32 räknas inte, fyra gör det. */
+	for (int i = 0; i < PK_REPAINT_HIST; i++)
+		pk_repaint_paint_time(&r, i >= PK_REPAINT_HIST - 3 ? 10000 : 2000);
+	CHECK_EQ(r.window_us, 4000);
+	pk_repaint_paint_time(&r, 10000); /* skriver över den äldsta, en kort */
+	CHECK_EQ(r.window_us, 11000);
+	/* Taket. */
+	for (int i = 0; i < PK_REPAINT_HIST; i++)
+		pk_repaint_paint_time(&r, 30000);
+	CHECK_EQ(r.window_us, 12000);
+	/* Gamla långa målningar glöms: bara de 32 senaste räknas. */
+	for (int i = 0; i < PK_REPAINT_HIST; i++)
+		pk_repaint_paint_time(&r, 3500);
+	CHECK_EQ(r.window_us, 4500);
+	/* Statistikraden säger fönstret och att det är anpassat. */
+	buf = NULL;
+	f = open_memstream(&buf, &len);
+	pk_repaint_init(&r, PK_REPAINT_AUTO, f);
+	t = t0;
+	pk_repaint_flip(&r, t);
+	for (int i = 0; i < 100; i++) {
+		pk_repaint_painted(&r, t + 1000);
+		pk_repaint_paint_time(&r, 7600);
+		t += p;
+		pk_repaint_flip(&r, t);
+	}
+	fflush(f);
+	CHECK(buf && strstr(buf, "fönster 8.6 ms anpassat"));
+	fclose(f);
+	free(buf);
 }
 
 /* Minsta PNG-läsaren: egna CRC32 och Adler32 (bit för bit), bara okomprimerade block. */
@@ -1397,6 +1508,7 @@ int main(void)
 	test_rects();
 	test_composition();
 	test_blit_rot();
+	test_blit_scaled();
 	test_comp_rot();
 	test_surface_lock();
 	test_evdev();

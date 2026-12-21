@@ -70,6 +70,8 @@
  *   tryck = vänsterklick, långt tryck eller två fingrar = högerklick, svep med två fingrar =
  *   drag; med '|mus=drag' som förr (svep = drag med vänster nere). Ändras flaggan i listan
  *   gäller det direkt;
+ * - en app med '|skala=N' får en appyta N gånger mindre och dess bild skalas upp N gånger
+ *   (pk_wl_set_scale); ändras flaggan i listan gäller det direkt;
  * - när en app med '|ljud' startas (inte när en som redan kör visas) får pkspelare 'release' på
  *   audio_sock: den släpper ljudkortet och avslutar sig, så att libmpv och ffmpeg (~54 MB) går
  *   tillbaka. Skalet väntar inte på svaret; ett fel (ingen pkspelare) blir en rad på stderr;
@@ -130,6 +132,7 @@ struct pk_app_entry {
 	bool audio;               /* '|ljud' i applistan */
 	uint8_t mouse;            /* '|mus' i applistan: enum pk_mouse */
 	uint8_t mouse_mm;         /* '|mus=höjd', '|mus=N': pekaren så här högt ovanför fingret */
+	int scale;                /* '|skala=N' i applistan, 0 = ingen */
 	bool background;          /* '|bakgrund' i applistan: fryses inte när skärmen släcks */
 	bool awake;               /* '|vaken' i applistan: ingen suspend medan den kör */
 	bool wake;                /* '|väck' i applistan: får visa sig utan giltig token (wake.h) */

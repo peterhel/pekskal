@@ -198,7 +198,8 @@ static void paint_rect(const struct pk_comp *c, struct pk_fb *dst, struct pk_rec
 		if (pk_rect_empty(o))
 			continue;
 		struct pk_rect p = pk_comp_rect_to_phys(c, o);
-		pk_fb_blit_turn(dst, p.x, p.y, s->src ? s->src : &s->fb, (struct pk_rect){ o.x - s->rect.x, o.y - s->rect.y, o.w, o.h }, c->rot);
+		pk_fb_blit_turn_scaled(dst, p.x, p.y, s->src ? s->src : &s->fb, s->rect.w, s->rect.h,
+				       (struct pk_rect){ o.x - s->rect.x, o.y - s->rect.y, o.w, o.h }, c->rot);
 	}
 }
 

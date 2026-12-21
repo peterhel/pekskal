@@ -75,9 +75,10 @@ void pk_surface_to_screen(const struct pk_surface *s, int sx, int sy, int *x, in
 /* Ytans buffert att rita i. Säg till med pk_surface_damage efteråt. */
 struct pk_fb *pk_surface_fb(struct pk_comp *c, enum pk_surface_id id);
 /*
- * Visa src i stället för ytans egen buffert (NULL = den egna igen), utan kopia: src ska vara lika
- * stor som ytan och leva så länge den är satt. Ingenting skadas; säg till med pk_surface_damage.
- * pk_surface_alloc och pk_surface_free tar bort den.
+ * Visa src i stället för ytans egen buffert (NULL = den egna igen), utan kopia: src ska leva så
+ * länge den är satt. Är den inte lika stor som ytan skalas den till ytans storlek med närmaste
+ * granne när den målas (pk_fb_blit_turn_scaled), i samma pass som vridningen. Ingenting skadas;
+ * säg till med pk_surface_damage. pk_surface_alloc och pk_surface_free tar bort den.
  */
 void pk_surface_set_src(struct pk_comp *c, enum pk_surface_id id, const struct pk_fb *src);
 /* Markera r (i ytans koordinater) som ändrad. */

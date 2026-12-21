@@ -57,7 +57,7 @@ static bool add(struct pk_applist *l, const struct pk_app_def *d)
 	return true;
 }
 
-#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, mus=…, bakgrund, vaken, väck, utantgb, autostart, länk, tyst, icon=…, kat=… eller push=…"
+#define BAD_FIELD "fälten efter kommandot ska vara #rrggbb, landscape, stående, ljud, mus, mus=…, bakgrund, vaken, väck, utantgb, autostart, länk, tyst, icon=…, kat=…, skala=… eller push=…"
 
 /* En rad (utan radslut). NULL = godtagen eller tyst överhoppad, annars orsaken. */
 static const char *parse_line(struct pk_applist *l, const char *s, const char *e, int *added)
@@ -81,7 +81,7 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 	if (!d.cmd[0])
 		return "tomt kommando";
 	/* Resten: fält med '|' emellan, en färg, 'landscape', 'stående', 'ljud', 'mus' ('mus=drag', 'mus=höjd', 'mus=N'), 'bakgrund', 'vaken', 'väck', 'utantgb', 'autostart', 'länk', 'tyst', 'icon=VÄRDE',
-	 * 'kat=TEXT' och 'push=APPID' i valfri ordning. */
+	 * 'kat=TEXT', 'skala=N' och 'push=APPID' i valfri ordning. */
 	for (const char *f = bar2; f;) {
 		const char *next = memchr(f + 1, '|', e - f - 1);
 		char opt[PK_APP_ICON_MAX + 8];
@@ -132,6 +132,10 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 				return "för lång kategori";
 			if (!d.cat[0])
 				return "tom kategori (kat=)";
+		} else if (!strncmp(opt, "skala=", 6)) {
+			if (opt[6] < '1' || opt[6] > '4' || opt[7])
+				return "skala= ska vara 1, 2, 3 eller 4";
+			d.scale = opt[6] - '0';
 		} else if (!strncmp(opt, "push=", 5)) {
 			if (!copy_trimmed(d.push, sizeof(d.push), opt + 5, opt + strlen(opt)) || !push_id_ok(d.push))
 				return "push= ska vara 1-63 tecken A-Z a-z 0-9 . _ -";

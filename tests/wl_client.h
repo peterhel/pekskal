@@ -65,6 +65,7 @@ struct tc_state {
 	/* zwp_text_input_v3 */
 	bool text_manager;            /* zwp_text_input_manager_v3 bunden */
 	int text_enters, text_leaves; /* textfältets enter och leave */
+	bool viewporter;              /* wp_viewporter bunden */
 };
 
 /* En dmabuf-buffert ur en memfd. Nollor ger standard: XRGB8888, LINEAR, stride w*4, offset 0,
@@ -167,6 +168,16 @@ uint32_t *tc_ring_next(struct tc *c);
 void tc_ring_commit(struct tc *c, int dx, int dy, int dw, int dh);
 /* Antal buffertar i ringen som servern inte släppt. */
 int tc_ring_busy(struct tc *c);
+/* wp_viewport för fönstret (skapas första gången): källa (sx, sy, sw, sh; -1 = ingen) och mål
+ * (dw x dh; -1 = inget). Gäller från nästa commit. */
+void tc_viewport(struct tc *c, double sx, double sy, double sw, double sh, int dw, int dh);
+void tc_viewport_destroy(struct tc *c);
+/* Två viewports för fönstret (protokollfel). */
+void tc_viewport_twice(struct tc *c);
+/* Ny shm-buffert w x h där (i, j) är TC_PATTERN(base, i, j); skadat (x, y, dw, dh) med
+ * damage_buffer, eller wl_surface.damage (ytans koordinater) om surface_damage; frame, commit. */
+#define TC_PATTERN(base, i, j) (((base) + ((uint32_t)(j) << 12 | (uint32_t)(i))) & 0xffffff)
+void tc_draw_pattern(struct tc *c, int w, int h, uint32_t base, int x, int y, int dw, int dh, bool surface_damage);
 /* Protokollfelets kod och gränssnitt (NULL om inget). */
 uint32_t tc_protocol_error(struct tc *c, const char **iface);
 

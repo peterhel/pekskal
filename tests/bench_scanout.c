@@ -11,7 +11,10 @@
  * syns. Själva tömningen räknas inte (i915 gör den ändå, i båda vägarna). "varm" låter bilden ligga
  * kvar i cachen (som förut). Riktigt okachat eller WC-minne går inte att få utan /dev/dri.
  *
- *   bench_scanout [bilder (600)] [kvartsvarv (1)] [skadade rader (alla)] [kall|varm (kall)]
+ * Med skala N (som '|skala=N' i applistan) skickar klienten en N gånger mindre buffert (640x400 vid
+ * 2), som skalet skalar upp i vridningen: kopian blir N² gånger mindre, målningen skriver lika mycket.
+ *
+ *   bench_scanout [bilder (600)] [kvartsvarv (1)] [skadade rader (alla)] [kall|varm (kall)] [skala (1)]
  */
 #include <stdio.h>
 #include <string.h>
@@ -22,6 +25,7 @@
 #include <unistd.h>
 
 #include "display.h"
+#include "repaint.h"
 #include "surface.h"
 #include "timelog.h"
 #include "wl_client.h"
@@ -98,14 +102,17 @@ int main(int argc, char **argv)
 	pk_display_set_flip_cb(disp, on_flip, NULL);
 	pk_comp_init(&comp, PANEL_W, PANEL_H);
 	pk_comp_set_rot(&comp, q);
-	const int W = comp.w, H = comp.h;
+	int scale = argc > 5 ? atoi(argv[5]) : 1;
+	if (scale < 1 || scale > PK_WL_SCALE_MAX)
+		scale = 1;
+	const int AW = comp.w, AH = comp.h, W = AW / scale, H = AH / scale; /* appytan, klientens buffert */
 	int rows = argc > 3 ? atoi(argv[3]) : H;
 	if (rows < 1 || rows > H)
 		rows = H;
 	bool cold = !(argc > 4 && !strcmp(argv[4], "varm"));
-	pk_surface_alloc(&comp, PK_SURF_BG, 0, 0, W, H);
+	pk_surface_alloc(&comp, PK_SURF_BG, 0, 0, AW, AH);
 	pk_surface_set_visible(&comp, PK_SURF_BG, true);
-	pk_surface_alloc(&comp, PK_SURF_APP, 0, 0, W, H);
+	pk_surface_alloc(&comp, PK_SURF_APP, 0, 0, AW, AH);
 	wl = pk_wl_create(&comp, disp, 136, 217);
 	if (!wl)
 		return 1;
@@ -120,6 +127,7 @@ int main(int argc, char **argv)
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv))
 		return 1;
 	struct wl_client *wc = pk_wl_add_client_fd(wl, sv[0]);
+	pk_wl_set_scale(wl, wc, scale);
 	pk_wl_show(wl, wc);
 	struct tc_state st = { 0 };
 	struct tc *c = tc_connect_fd(sv[1], &st);
@@ -129,11 +137,14 @@ int main(int argc, char **argv)
 	tc_make_toplevel(c);
 	for (int i = 0; i < 20 && !st.configures; i++)
 		step(c, &cu, &pu);
-	if (!st.globals || !st.dmabuf_version || tc_ring_create(c, W, H)) {
+	if (!st.globals || !st.dmabuf_version || st.cfg_w != W || st.cfg_h != H || tc_ring_create(c, W, H)) {
 		fprintf(stderr, "bench_scanout: klienten kom inte igång\n");
 		return 1;
 	}
 
+	/* Repaint-fönstret skalet skulle välja av de här målningstiderna (anpassat, som standard). */
+	struct pk_repaint rp;
+	pk_repaint_init(&rp, PK_REPAINT_AUTO, NULL);
 	uint64_t sum_c = 0, sum_p = 0, max_c = 0, max_p = 0;
 	int n = 0, painted = 0, stalls = 0;
 	const int warm = 30;
@@ -164,6 +175,8 @@ int main(int argc, char **argv)
 			continue;
 		n++;
 		painted += pu > 0;
+		if (pu)
+			pk_repaint_paint_time(&rp, pu);
 		sum_c += cu;
 		sum_p += pu;
 		max_c = cu > max_c ? cu : max_c;
@@ -187,12 +200,16 @@ int main(int argc, char **argv)
 	pk_comp_to_phys(&comp, 0, 0, &x, &y);
 	uint32_t got = *pk_fb_at(pk_display_front(disp), x, y) & 0xffffff;
 	double c_ms = sum_c / 1000.0 / n, p_ms = sum_p / 1000.0 / n;
-	printf("bench_scanout: %d bilder %dx%d, %d rader skadade, vridning %d, %s källa%s\n", n, W, H, rows, q,
-	       cold ? "kall" : "varm", comp.surf[PK_SURF_APP].src ? ", appens bild visas direkt" : "");
+	printf("bench_scanout: %d bilder %dx%d", n, W, H);
+	if (scale > 1)
+		printf(" uppskalade %dx till %dx%d", scale, AW, AH);
+	printf(", %d rader skadade, vridning %d, %s källa%s\n", rows, q, cold ? "kall" : "varm",
+	       comp.surf[PK_SURF_APP].src ? ", appens bild visas direkt" : "");
 	printf("  commit   snitt %.3f ms, längst %.3f ms\n", c_ms, max_c / 1000.0);
 	printf("  målning  snitt %.3f ms, längst %.3f ms (%d målade)\n", p_ms, max_p / 1000.0, painted);
 	printf("  skalet   %.3f ms per bild: högst %.0f bilder/s, %.0f %% av en kärna vid 60 bilder/s\n", c_ms + p_ms,
 	       1000.0 / (c_ms + p_ms), (c_ms + p_ms) * 60 / 10);
+	printf("  repaint-fönster (anpassat) %.1f ms: målningen startar så långt före vblank\n", rp.window_us / 1000.0);
 	printf("  processen (klient + skal) %.0f %% cpu, %.0f bilder/s\n", 100 * cpu / wall, n / wall);
 	printf("  utan ny bild: %d målningar på 60 commits\n", idle_paints);
 	if (idle_paints) {

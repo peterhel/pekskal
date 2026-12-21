@@ -30,7 +30,7 @@ Kräver libdrm, freetype2 och libwayland-server (dev-paketen) samt wayland-scann
 Stoppa det som äger skärmen (t.ex. `systemctl stop lightdm`) och kör som root:
 
     ./pekskal [--card /dev/dri/card1] [--input /dev/input/event0] [--mm BxH]
-              [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms 6] [--log FIL]
+              [--apps FIL] [--app foot] [--app-user phablet] [--repaint-ms auto] [--log FIL]
               [--card-id rt5640] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose] [--nice -10]
               [--ctl /run/pekskal/ctl] [--wake-sock /run/pekskal-wake.sock] [--power DEV] [--cgroup KATALOG]
               [--sleep-governor powersave] [--suspend-s 120] [--no-inhibit]
@@ -50,10 +50,11 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus[=drag|=höjd|=MM]][|bakgrund][|vaken][|väck][|utantgb][|autostart][|länk][|tyst][|icon=VÄRDE][|kat=TEXT][|push=APPID]
+    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus[=drag|=höjd|=MM]][|bakgrund][|vaken][|väck][|utantgb][|autostart][|länk][|tyst][|skala=N][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
     Webb|/home/phablet/webb/pkwebb.sh %u|länk|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
+    Retro|retroarch|landscape|ljud|skala=2
     Chatt|chatt|push=org.example.chatt
     Telefon|pktelefon|bakgrund|vaken|väck|autostart
     Karta|campeur|utantgb
@@ -72,6 +73,13 @@ fryses när skärmen släcks som andra appar om den inte också har `bakgrund`.
 (`wake APPID`), eller startar den om den inte kör.
 
 `tyst` stänger av notiserna överst för appen; rutans räknare gäller ändå (se *Notiser* nedan).
+
+`skala=N` (2, 3 eller 4) ger appen en N gånger mindre appyta: configure och `wl_output` säger
+640x400 för en liggande app med `skala=2`. Skalet skalar upp bilden N gånger med närmaste granne
+(i helskärm i samma pass som vridningen), och pek kommer i appens koordinater, delade med N. För
+spel som ändå ritar få bildpunkter (RetroArch): bufferten som kopieras vid varje bild blir N² gånger
+mindre. Går appytan inte jämnt upp (1280/3) blir det svart i kanten. Ändras flaggan gäller det
+direkt.
 
 En app som kör men inte visas kan be att få visas med `xdg_activation_v1` (Linphone gör det när
 ett samtal kommer). Skalet visar den om tokenen är giltig, alltså utdelad till den app som då
@@ -225,8 +233,24 @@ Fyller appens fönster appytan ensamt (ingen underyta, samma storlek, som en app
 dess bild direkt och kopieras inte en gång till till appytan; vridningen görs i samma steg som
 målningen, med SSE2. `make bench` kör `build/bench_scanout`: en liggande app 1280x800 (dmabuf) i
 helskärm, och skalets tid per bild för commit och målning. Bilden är kall som standard (tömd ur
-cachen, som efter GPU:n), `varm` som fjärde argument låter den ligga kvar. Den rör inga enheter
-och kan köras på plattan; värden (stor cache, bra förhämtning) visar inte skillnaden.
+cachen, som efter GPU:n), `varm` som fjärde argument låter den ligga kvar, och ett femte argument N
+kör appen med `skala=N`. Raden `repaint-fönster` är fönstret skalet skulle välja av de uppmätta
+målningarna. Den rör inga enheter och kan köras på plattan; värden (stor cache, bra förhämtning)
+visar inte skillnaden.
+
+`wp_viewporter` (version 1) finns: en klient får skicka en mindre buffert än ytan (`set_destination`
+= ytans storlek, `set_source` för en del av bufferten, avrundad till hela bildpunkter). Bilden
+skalas med närmaste granne när den ritas; i helskärm direkt i vridningen, 2x, 3x och 4x med SSE2
+(en ruta om 64 x 64 skalas upp i L1 och vrids sedan som vanligt). `wl_surface.damage` på en yta med
+viewport skadar hela bufferten, `damage_buffer` bara det skadade. `wp_fractional_scale_v1` annonseras
+inte. `skala=N` ovan gör samma sak för appar som inte använder viewporter.
+
+På värden (`build/bench_scanout 600 1 0 kall N`, 2026-12-21): utan skala commit 0,28 ms och målning
+0,20 ms per bild; med `skala=2` (640x400) commit 0,07 ms och målning 0,27 ms. På plattan var det
+1280x800 med RetroArch 7,5 ms kopia och 7,6 ms målning (30,7 bilder/s, 77 av 100 missade vblank);
+med `skala=2` väntas kopian bli ungefär en fjärdedel (~2 ms) och målningen ungefär densamma (den
+skriver lika många bildpunkter), och med det anpassade fönstret (8–9 ms) hinner målningen till sin
+vblank. Inte mätt på plattan än.
 
 Volym: skalet läser mixern direkt (`/dev/snd/controlC<N>` för kortet `--card-id`, utan
 libasound) och styr en Master, gemensam för högtalare och hörlurar: `--master ELEMENT`, annars det
@@ -420,9 +444,15 @@ klienternas shm låses inte. stderr och `--log` samlas i minnet och skrivs högs
 när loopen är ledig efter en flip; blir bufferten full slängs de äldsta raderna och antalet
 loggas. Tidsloggen får en rad per 100 bildrutor med längsta varvet i loopen (från poll-retur till
 nästa poll), med `--verbose` även på stderr.
+Det som skadas målas inte direkt utan i ett repaint-fönster före nästa vblank, så att klientens
+commit efter ett tryck hinner med i samma flip. Fönstret följer målningstiden (`--repaint-ms auto`,
+standard): p90 av de 32 senaste målningarna plus 1 ms, inom 4–12 ms (6 ms tills något målats).
+En app i helskärm som målas på 7,6 ms får alltså 8,6 ms och hinner till sin vblank; hemmet
+(snabba målningar) får 4 ms. dmabuf-kopian vid commit räknas inte in: den görs när klienten
+committar, utanför fönstret. `--repaint-ms N` ger ett fast fönster på N ms, 0 målar direkt.
 Per 100 målade bildrutor skriver skalet också en `repaint:`-rad på stderr: hur många som missade
-sin vblank, bilder/s över de 100 (pauser inräknade) och målningstiden till backbufferten (snitt och
-längsta).
+sin vblank, fönstret, bilder/s över de 100 (pauser inräknade) och målningstiden till backbufferten
+(snitt och längsta).
 
 
 ### Starta vid uppstart
