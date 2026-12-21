@@ -531,8 +531,9 @@ efter vblank. Flippen låg då kvar en period, nästa commit kom åter strax fö
 med 250 us mellanrum, kopian 1,8 ms och målningen 2,8–3,8 ms) gav 45 bilder/s när commiten kom
 4,7 ms före vblank; med kopian i fönstret 60 bilder/s i alla faser. Med `video_vsync=true` fick
 RetroArch sin done vid flippen och hade ~9 ms (perioden minus fönster och kopia) till nästa
-fönster; i simuleringen tappade en klient som behövde 10 ms från done till commit var tredje bild.
-Med done vid målningen och kopian i fönstret räcker ~12 ms. Inte mätt på plattan än: kör bänken i
+fönster; i samma simulering (med vsync-klienten, inte i testerna) tappade en klient som behövde
+10–13 ms från done till commit var tredje bild. Med done vid målningen och kopian i fönstret räcker
+upp till ~12 ms. Inte mätt på plattan än: kör bänken i
 takt (nedan) och titta på `repaint:`-raderna med RetroArch.
 
 
