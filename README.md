@@ -280,6 +280,16 @@ batteri, och apparna det startar får 0 (ärvs inte). Går det inte loggas felet
 ändå. Bänken sätter den som skalet; ett sjunde argument väljer värdet (`0` för att jämföra, `-` =
 rör inte; sjätte argumentet `-` = inget kort): `build/bench_scanout 600 1 0 kall 2 /dev/dri/card1 0`.
 
+Sist kör bänken i takt (åttonde argumentet, antal bilder, 600; 0 hoppar över): skärmen får en vblank
+var 16,7 ms och flippen landar vid den första efter målningen, skalet målar i repaint-fönstret som
+main (anpassat, med kopian, callbacks vid målningen), och en klient i egen tråd ritar nästa bild i
+förväg och committar i NES-takt, 60,0988 Hz. Fasen vandrar då 28 us per bild, ett varv på 600, så
+alla lägen i perioden provas. Skalets `repaint:`-rader skrivs var 100:e bild och sist hur många
+commits som blev flippar; takten själv tappar en bild på 600. Bänken avslutar med 1 om någon
+missade sin vblank eller fler tappades. På värden (`build/bench_scanout 600 1 0 kall 2`,
+2026-12-21): 600 commits, 599 flippar, 0 missade, start efter fönstret 0,05 ms i snitt. På plattan:
+`build/bench_scanout 600 1 0 kall 2 /dev/dri/card1`.
+
 Två saker i själva målningen från samma profil: uppskalningen räknade källans index med en division
 (`(v0 + i) / k`, en `idiv` per fyra källpunkter, ~25 cykler på Silvermont; ungefär en fjärdedel av
 målningen) och räknar nu stegvis. Och vid udda kvartsvarv lästes källan en kolumn i taget: 400
@@ -498,11 +508,32 @@ Det som skadas målas inte direkt utan i ett repaint-fönster före nästa vblan
 commit efter ett tryck hinner med i samma flip. Fönstret följer målningstiden (`--repaint-ms auto`,
 standard): p90 av de 32 senaste målningarna plus 1 ms, inom 4–12 ms (6 ms tills något målats).
 En app i helskärm som målas på 7,6 ms får alltså 8,6 ms och hinner till sin vblank; hemmet
-(snabba målningar) får 4 ms. dmabuf-kopian vid commit räknas inte in: den görs när klienten
-committar, utanför fönstret. `--repaint-ms N` ger ett fast fönster på N ms, 0 målar direkt.
+(snabba målningar) får 4 ms. Varje målning räknas med den längsta commit (dmabuf-kopian) sedan
+förra målningen: kopian görs i loopen när klienten committar, och kommer commiten strax före
+fönstret skjuter den målningen lika mycket. `--repaint-ms N` ger ett fast fönster på N ms, 0 målar
+direkt. Frame-callbacks skickas när skalet har målat (flippen begärd), inte när flippen landar,
+som i weston: en klient med vsync har då tiden till nästa målning och inte bara till nästa fönster.
+Det som committas medan flippen är på väg får sin callback vid nästa målning.
+
 Per 100 målade bildrutor skriver skalet också en `repaint:`-rad på stderr: hur många som missade
-sin vblank, fönstret, bilder/s över de 100 (pauser inräknade) och målningstiden till backbufferten
-(snitt och längsta).
+sin vblank (flippen landade senare än den vblank som låg närmast efter målningens start), fönstret,
+bilder/s över de 100 (pauser inräknade) och målningstiden till backbufferten (snitt och längsta).
+Har appen committat kommer en rad till: antalet commits, hur många som skrevs över innan de målats,
+hur många som kom medan en flip var på väg, var i perioden de kom (0–4, 4–8, 8–12 och 12– ms före
+nästa vblank), tiden från commit till flippen som visade den, och hur sent målningen startade
+efter att fönstret öppnat (snitt och längsta).
+
+Varför RetroArch missade vblank fast målningen rymdes (2026-12-21, NES med `skala=2`: målning
+2,8 ms, fönster 4,3 ms, kopian 1,8 ms, 31 av 100 missade och 44 bilder/s med `video_vsync=false`):
+en commit som kom upp till kopians längd före fönstret kopierades först, och målningen blev klar
+efter vblank. Flippen låg då kvar en period, nästa commit kom åter strax före fönstret och skrev
+över bilden som väntade, och så varannan bild. En simulering av loopen (i `make test`, alla faser
+med 250 us mellanrum, kopian 1,8 ms och målningen 2,8–3,8 ms) gav 45 bilder/s när commiten kom
+4,7 ms före vblank; med kopian i fönstret 60 bilder/s i alla faser. Med `video_vsync=true` fick
+RetroArch sin done vid flippen och hade ~9 ms (perioden minus fönster och kopia) till nästa
+fönster; i simuleringen tappade en klient som behövde 10 ms från done till commit var tredje bild.
+Med done vid målningen och kopian i fönstret räcker ~12 ms. Inte mätt på plattan än: kör bänken i
+takt (nedan) och titta på `repaint:`-raderna med RetroArch.
 
 
 ### Starta vid uppstart
