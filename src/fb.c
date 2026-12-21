@@ -183,16 +183,22 @@ static int scale_map(int v, int sn, int dn)
 	return (int)((2 * (int64_t)v + 1) * sn / (2 * (int64_t)dn));
 }
 
-/* t[i] = s[(v0 + i) / k] för i < n. 2x, 3x och 4x med SSE2: fyra källpunkter blir k vektorer. */
+/* t[i] = s[(v0 + i) / k] för i < n. 2x, 3x och 4x med SSE2: fyra källpunkter blir k vektorer. Ingen
+ * division per bildpunkt (en idiv är ~25 cykler på Silvermont): källans index räknas upp stegvis. */
 static void scale_row_int(uint32_t *t, const uint32_t *s, int v0, int n, int k)
 {
 	int i = 0;
+	s += v0 / k;
+	int r = v0 % k; /* t[i] är den r:te kopian av *s */
+	for (; i < n && r; i++) {
+		t[i] = *s;
+		if (++r == k)
+			r = 0, s++;
+	}
 #ifdef __SSE2__
 	if (k >= 2 && k <= 4) {
-		for (; i < n && (v0 + i) % k; i++)
-			t[i] = s[(v0 + i) / k];
-		for (; i + 4 * k <= n; i += 4 * k) {
-			__m128i a = load4(s + (v0 + i) / k);
+		for (; i + 4 * k <= n; i += 4 * k, s += 4) {
+			__m128i a = load4(s);
 			__m128i *d = (__m128i *)(t + i);
 			switch (k) {
 			case 2:
@@ -214,8 +220,11 @@ static void scale_row_int(uint32_t *t, const uint32_t *s, int v0, int n, int k)
 		}
 	}
 #endif
-	for (; i < n; i++)
-		t[i] = s[(v0 + i) / k];
+	for (; i < n; i++) {
+		t[i] = *s;
+		if (++r == k)
+			r = 0, s++;
+	}
 }
 
 /* Skriv n bildpunkter ur t till d förbi cachen. Följs av en sfence innan någon annan läser d. */
