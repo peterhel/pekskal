@@ -18,6 +18,7 @@
 #include "xdg-decoration-unstable-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
 #include "text-input-unstable-v3-server-protocol.h"
+#include "viewporter-server-protocol.h"
 
 #define COMPOSITOR_VERSION 4
 #define OUTPUT_VERSION 3
@@ -43,6 +44,7 @@ struct cl {
 	int out_w, out_h;         /* senaste wl_output-mode till klienten, 0 = inget skickat */
 	uint8_t mouse;            /* enum pk_mouse (pk_wl_set_mouse): ingen wl_touch, pek blir mus */
 	int lift_mm;              /* PK_MOUSE_HOVER: pekaren så här högt ovanför fingret */
+	int scale;                /* klientens koordinater gånger scale är appytans (pk_wl_set_scale) */
 	bool dying;               /* rivs: skicka inget, städa bara */
 	char title[PK_WL_TITLE_MAX], app_id[PK_WL_TITLE_MAX]; /* senaste från någon toplevel, "" = ingen */
 	uint32_t ping;            /* serien i en xdg_wm_base.ping utan pong, 0 = ingen (pk_wl_ping) */
@@ -72,12 +74,23 @@ struct surf {
 	struct wl_resource *buffer;
 	struct wl_listener buffer_destroy;
 	struct pk_damage damage; /* i buffertkoordinater (skala 1, ingen transform) */
+	/* wp_viewport: källan i bufferten (w = 0: hela) och målet, ytans storlek (w = 0: källans).
+	 * Väntande tills commit. */
+	struct wl_resource *viewport;
+	struct pk_rect vp_src, pend_vp_src;
+	int vp_w, vp_h, pend_vp_w, pend_vp_h;
+	bool pend_vp;
 	struct wl_list frames;   /* wl_callback */
 	/* Aktuellt. */
 	bool configured;
 	bool fullscreen; /* xdg_toplevel.set_fullscreen (och inte unset_fullscreen sedan) */
 	bool has_content; /* har en bild (en buffert har committats och inte tagits bort med NULL) */
 	struct pk_fb px;  /* ytans bild, XRGB; px.px NULL = ingen (dold klient som committat sedan) */
+	/* Det av px som visas (viewportens källa, annars hela) och ytans storlek, som det skalas till
+	 * (viewportens mål, annars källans). Allt utom px själv räknas i ytans koordinater. */
+	struct pk_rect src;
+	struct pk_fb view;
+	int w, h;
 	struct wl_resource *held; /* dold klient: senaste bufferten, inte släppt */
 	struct wl_listener held_destroy;
 };
@@ -289,11 +302,46 @@ static uint32_t *px_alloc(int w, int h)
 
 static void recompose_all(struct pk_wl *wl);
 
+/* Visad del och ytans storlek ur bilden och viewporten. Utan bild (eller med en källa utanför
+ * den) har ytan ingen storlek. */
+static void update_view(struct surf *s)
+{
+	struct pk_rect all = { 0, 0, s->px.w, s->px.h };
+	s->src = s->vp_src.w > 0 ? pk_rect_intersect(s->vp_src, all) : all;
+	if (!s->px.px || pk_rect_empty(s->src)) {
+		s->src = (struct pk_rect){ 0, 0, 0, 0 };
+		s->view = (struct pk_fb){ 0 };
+		s->w = s->h = 0;
+		return;
+	}
+	s->view = (struct pk_fb){ pk_fb_at(&s->px, s->src.x, s->src.y), s->src.w, s->src.h, s->px.stride };
+	s->w = s->vp_w > 0 ? s->vp_w : s->src.w;
+	s->h = s->vp_w > 0 ? s->vp_h : s->src.h;
+}
+
+/* En rektangel i bufferten (skadan) i ytans koordinater: det som visar någon av dess punkter. */
+static struct pk_rect buf_to_surf(const struct surf *s, struct pk_rect r)
+{
+	r = pk_rect_intersect(r, s->src);
+	if (pk_rect_empty(r))
+		return (struct pk_rect){ 0, 0, 0, 0 };
+	r.x -= s->src.x;
+	r.y -= s->src.y;
+	if (s->w == s->src.w && s->h == s->src.h)
+		return r;
+	/* Närmaste granne (pk_fb_blit_turn_scaled): en punkt till på varje sida räcker. */
+	int64_t x0 = (int64_t)r.x * s->w / s->src.w - 1, x1 = ((int64_t)(r.x + r.w) * s->w + s->src.w - 1) / s->src.w + 1;
+	int64_t y0 = (int64_t)r.y * s->h / s->src.h - 1, y1 = ((int64_t)(r.y + r.h) * s->h + s->src.h - 1) / s->src.h + 1;
+	struct pk_rect o = { (int)x0, (int)y0, (int)(x1 - x0), (int)(y1 - y0) };
+	return pk_rect_intersect(o, (struct pk_rect){ 0, 0, s->w, s->h });
+}
+
 static void free_px(struct surf *s)
 {
 	if (s->px.px)
 		munmap(s->px.px, px_bytes(s->px.w, s->px.h));
 	s->px = (struct pk_fb){ 0 };
+	update_view(s);
 	/* Appytan visade bilden direkt: rita den ur trädet i stället. */
 	if (s->wl->direct == s)
 		recompose_all(s->wl);
@@ -333,7 +381,7 @@ static struct pk_rect tree_extent(const struct surf *s, int ox, int oy)
 	/* En yta utan bild är avkartad, och då är hela dess träd det. */
 	if (!s->has_content)
 		return (struct pk_rect){ 0, 0, 0, 0 };
-	struct pk_rect r = { ox, oy, s->px.w, s->px.h };
+	struct pk_rect r = { ox, oy, s->w, s->h };
 	const struct surf *c;
 	wl_list_for_each(c, &s->below, sublink)
 		r = grow(r, tree_extent(c, ox + c->x, oy + c->y));
@@ -349,25 +397,33 @@ static struct pk_rect extent(const struct surf *s)
 	return tree_extent(s, x, y);
 }
 
-static void draw_tree(struct pk_fb *dst, struct surf *s, int ox, int oy, struct pk_rect clip)
+/* s med (ox, oy) i klientens koordinater, n gånger större i dst; clip i dst. */
+static void draw_tree(struct pk_fb *dst, struct surf *s, int ox, int oy, struct pk_rect clip, int n)
 {
 	if (!s->has_content) /* avkartad: barnen syns inte heller */
 		return;
 	struct surf *c;
 	wl_list_for_each(c, &s->below, sublink)
-		draw_tree(dst, c, ox + c->x, oy + c->y, clip);
-	struct pk_rect r = pk_rect_intersect((struct pk_rect){ ox, oy, s->px.w, s->px.h }, clip);
+		draw_tree(dst, c, ox + c->x, oy + c->y, clip, n);
+	struct pk_rect d = { ox * n, oy * n, s->w * n, s->h * n }, r = pk_rect_intersect(d, clip);
 	if (!pk_rect_empty(r))
-		pk_fb_blit(dst, r.x, r.y, &s->px, (struct pk_rect){ r.x - ox, r.y - oy, r.w, r.h });
+		pk_fb_blit_turn_scaled(dst, r.x, r.y, &s->view, d.w, d.h, (struct pk_rect){ r.x - d.x, r.y - d.y, r.w, r.h }, 0);
 	wl_list_for_each(c, &s->above, sublink)
-		draw_tree(dst, c, ox + c->x, oy + c->y, clip);
+		draw_tree(dst, c, ox + c->x, oy + c->y, clip, n);
 }
 
-/* Är appytan bara t:s bild (ingen underyta, samma storlek)? Då visas den direkt, utan kopia. */
-static bool can_direct(const struct surf *t, const struct pk_fb *fb)
+/* Är appytan bara t:s bild (ingen underyta, samma storlek gånger klientens skala n)? Då visas den
+ * direkt, utan kopia; är bilden mindre (viewport, skala) skalas den upp när skärmen målas. */
+static bool can_direct(const struct surf *t, const struct pk_fb *fb, int n)
 {
-	return t && t->has_content && t->px.px && t->px.w == fb->w && t->px.h == fb->h && wl_list_empty(&t->below) &&
-	       wl_list_empty(&t->above);
+	return t && t->has_content && t->view.px && t->w * n == fb->w && t->h * n == fb->h &&
+	       wl_list_empty(&t->below) && wl_list_empty(&t->above);
+}
+
+/* Den visade klientens skala. */
+static int shown_scale(const struct pk_wl *wl)
+{
+	return wl->shown ? wl->shown->scale : 1;
 }
 
 /*
@@ -375,14 +431,15 @@ static bool can_direct(const struct surf *t, const struct pk_fb *fb)
  * Är trädet bara toplevelns bild visas den direkt i appytan och bara skadan anmäls; appytans egen
  * bild ritas då inte, och hela ritas om när den behövs igen.
  */
-static void recompose(struct pk_wl *wl, struct pk_rect r)
+static void recompose_app(struct pk_wl *wl, struct pk_rect r)
 {
 	struct pk_fb *fb = pk_surface_fb(wl->comp, PK_SURF_APP);
-	struct surf *t = shown_top(wl), *d = can_direct(t, fb) ? t : NULL;
+	int n = shown_scale(wl);
+	struct surf *t = shown_top(wl), *d = can_direct(t, fb, n) ? t : NULL;
 	if (wl->direct && !d)
 		r = (struct pk_rect){ 0, 0, fb->w, fb->h };
 	wl->direct = d;
-	pk_surface_set_src(wl->comp, PK_SURF_APP, d ? &d->px : NULL);
+	pk_surface_set_src(wl->comp, PK_SURF_APP, d ? &d->view : NULL);
 	r = pk_rect_intersect(r, (struct pk_rect){ 0, 0, fb->w, fb->h });
 	if (pk_rect_empty(r))
 		return;
@@ -391,17 +448,24 @@ static void recompose(struct pk_wl *wl, struct pk_rect r)
 		return;
 	}
 	/* Täcker roten hela r behövs ingen svart botten. */
-	if (!t || !t->has_content || !pk_rect_contains((struct pk_rect){ 0, 0, t->px.w, t->px.h }, r))
+	if (!t || !t->has_content || !pk_rect_contains((struct pk_rect){ 0, 0, t->w * n, t->h * n }, r))
 		pk_fb_fill(fb, r, 0);
 	if (t)
-		draw_tree(fb, t, 0, 0, r);
+		draw_tree(fb, t, 0, 0, r, n);
 	pk_surface_damage(wl->comp, PK_SURF_APP, r);
+}
+
+/* Samma med r i den visade klientens koordinater. */
+static void recompose(struct pk_wl *wl, struct pk_rect r)
+{
+	int n = shown_scale(wl);
+	recompose_app(wl, (struct pk_rect){ r.x * n, r.y * n, r.w * n, r.h * n });
 }
 
 static void recompose_all(struct pk_wl *wl)
 {
 	struct pk_fb *fb = pk_surface_fb(wl->comp, PK_SURF_APP);
-	recompose(wl, (struct pk_rect){ 0, 0, fb->w, fb->h });
+	recompose_app(wl, (struct pk_rect){ 0, 0, fb->w, fb->h });
 }
 
 /* En buffert vi kan läsa: dmabuf (kontrollerad redan vid import) eller wl_shm med rimlig
@@ -427,7 +491,7 @@ static bool readable(struct surf *s, struct wl_resource *buffer)
 
 /*
  * Kopiera de skadade delarna av klientens buffert till ytans egen bild. d får det ändrade i
- * ytans koordinater (allt om storleken ändrats eller ytan saknade bild). false vid protokollfel.
+ * buffertens koordinater (allt om storleken ändrats eller ytan saknade bild). false vid protokollfel.
  */
 static bool take_buffer(struct surf *s, struct wl_resource *buffer, struct pk_damage *d)
 {
@@ -460,6 +524,7 @@ static bool take_buffer(struct surf *s, struct wl_resource *buffer, struct pk_da
 		pk_damage_add(d, all);
 	for (int i = 0; i < d->n; i++)
 		d->r[i] = pk_rect_intersect(d->r[i], all);
+	update_view(s);
 	if (dma) {
 		pk_dmabuf_copy(dma, &s->px, d->r, d->n);
 		return true;
@@ -516,8 +581,8 @@ static void cl_size(struct pk_wl *wl, const struct cl *cl, int *w, int *h)
 		*w = cl->cfg_w;
 		*h = cl->cfg_h;
 	} else {
-		*w = app->fb.w;
-		*h = app->fb.h;
+		*w = app->fb.w / cl->scale;
+		*h = app->fb.h / cl->scale;
 	}
 }
 
@@ -558,7 +623,10 @@ static void send_output(struct pk_wl *wl, struct wl_resource *r, int w, int h)
 	bool rot = w > h && fb->w < fb->h; /* klientens bredd är skärmens höjd */
 	int sw = rot ? fb->h : fb->w, sh = rot ? fb->w : fb->h;
 	int mw = rot ? wl->h_mm : wl->w_mm, mh = rot ? wl->w_mm : wl->h_mm;
-	wl_output_send_geometry(r, 0, 0, sw > 0 ? mw * w / sw : 0, sh > 0 ? mh * h / sh : 0,
+	/* Med skala n täcker klientens bildpunkter n x n av skärmens: samma millimetrar. */
+	struct cl *cl = cl_of(wl_resource_get_client(r));
+	int n = cl ? cl->scale : 1;
+	wl_output_send_geometry(r, 0, 0, sw > 0 ? mw * w * n / sw : 0, sh > 0 ? mh * h * n / sh : 0,
 				WL_OUTPUT_SUBPIXEL_UNKNOWN, "pekskal", "panel", WL_OUTPUT_TRANSFORM_NORMAL);
 	wl_output_send_mode(r, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, w, h, 60000);
 	if (wl_resource_get_version(r) >= WL_OUTPUT_SCALE_SINCE_VERSION)
@@ -808,8 +876,8 @@ static int clampi(int64_t v)
 	return v < 0 ? 0 : v > 1 << 15 ? 1 << 15 : (int)v;
 }
 
-static void surface_damage(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y, int32_t w,
-			   int32_t h)
+static void surface_damage_buffer(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y, int32_t w,
+				  int32_t h)
 {
 	(void)c;
 	struct surf *s = wl_resource_get_user_data(r);
@@ -818,6 +886,17 @@ static void surface_damage(struct wl_client *c, struct wl_resource *r, int32_t x
 	int x0 = clampi(x), y0 = clampi(y);
 	int x1 = clampi((int64_t)x + w), y1 = clampi((int64_t)y + h);
 	pk_damage_add(&s->damage, (struct pk_rect){ x0, y0, x1 - x0, y1 - y0 });
+}
+
+/* wl_surface.damage är i ytans koordinater: samma som bufferten utan viewport, annars räknas hela
+ * bufferten som skadad. */
+static void surface_damage(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y, int32_t w,
+			   int32_t h)
+{
+	struct surf *s = wl_resource_get_user_data(r);
+	if (s->viewport && w > 0 && h > 0)
+		x = y = 0, w = h = INT32_MAX;
+	surface_damage_buffer(c, r, x, y, w, h);
 }
 
 static void callback_destroyed(struct wl_resource *r)
@@ -851,13 +930,13 @@ static void surface_set_int(struct wl_client *c, struct wl_resource *r, int32_t 
 	(void)v;
 }
 
-/* En ny bild (b) eller ingen (b == NULL) på ytan s. */
-static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *b)
+/* En ny bild (b) eller ingen (b == NULL) på ytan s. before och resized: det trädet täckte före
+ * commit, och om viewporten ändrats i den. */
+static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *b, struct pk_rect before, bool resized)
 {
 	struct cl *cl = s->cl;
 	bool had = s->has_content;
-	struct pk_rect before = extent(s);
-	int old_w = s->px.w, old_h = s->px.h;
+	int old_w = s->w, old_h = s->h;
 	struct pk_damage d = { .n = 0 };
 	if (!b) {
 		s->has_content = false;
@@ -885,14 +964,16 @@ static void commit_buffer(struct pk_wl *wl, struct surf *s, struct wl_resource *
 		/* En ny (eller dold) toplevel blir aktiv vid sin första bild, inte förr. */
 		activate(cl, s);
 	} else if (shown(wl, s)) {
-		if (!b || !had || old_w != s->px.w || old_h != s->px.h) {
+		if (!b || !had || resized || old_w != s->w || old_h != s->h) {
 			recompose(wl, before);
 			recompose(wl, extent(s));
 		} else {
 			int x, y;
 			abs_pos(s, &x, &y);
-			for (int i = 0; i < d.n; i++)
-				recompose(wl, (struct pk_rect){ d.r[i].x + x, d.r[i].y + y, d.r[i].w, d.r[i].h });
+			for (int i = 0; i < d.n; i++) {
+				struct pk_rect r = buf_to_surf(s, d.r[i]);
+				recompose(wl, (struct pk_rect){ r.x + x, r.y + y, r.w, r.h });
+			}
 		}
 	}
 	update_mapped(cl);
@@ -928,14 +1009,27 @@ static void surface_commit(struct wl_client *c, struct wl_resource *r)
 		}
 	}
 	apply_positions(wl, s);
+	/* Viewporten gäller från den här commit, med eller utan ny buffert. */
+	struct pk_rect before = extent(s);
+	bool resized = s->pend_vp;
+	if (s->pend_vp) {
+		s->pend_vp = false;
+		s->vp_src = s->pend_vp_src;
+		s->vp_w = s->pend_vp_w;
+		s->vp_h = s->pend_vp_h;
+		update_view(s);
+	}
 	if (s->attached) {
 		struct wl_resource *b = s->buffer;
 		clear_buffer(s);
 		s->attached = false;
 		if (s->top || s->sub)
-			commit_buffer(wl, s, b);
+			commit_buffer(wl, s, b, before, resized);
 		else if (b)
 			wl_buffer_send_release(b); /* ingen roll som visas (popup, markör …) */
+	} else if (resized && s->has_content && shown(wl, s)) {
+		recompose(wl, before);
+		recompose(wl, extent(s));
 	}
 	s->damage.n = 0;
 }
@@ -950,7 +1044,7 @@ static const struct wl_surface_interface surface_impl = {
 	.commit = surface_commit,
 	.set_buffer_transform = surface_set_int,
 	.set_buffer_scale = surface_set_int,
-	.damage_buffer = surface_damage,
+	.damage_buffer = surface_damage_buffer,
 };
 
 /* Barnen till en yta som försvinner blir föräldralösa och visas inte. */
@@ -994,6 +1088,8 @@ static void surface_destroyed(struct wl_resource *r)
 		wl_resource_set_user_data(s->popup, NULL);
 	if (s->deco)
 		wl_resource_set_user_data(s->deco, NULL);
+	if (s->viewport)
+		wl_resource_set_user_data(s->viewport, NULL);
 	clear_buffer(s);
 	drop_held(s, true);
 	wl_list_remove(&s->clink);
@@ -1054,6 +1150,107 @@ static void bind_compositor(struct wl_client *c, void *data, uint32_t version, u
 		return;
 	}
 	wl_resource_set_implementation(r, &compositor_impl, data, NULL);
+}
+
+/* ---- wp_viewporter ---- */
+
+/*
+ * En klient får skicka en mindre (eller större) buffert än ytan: målet (set_destination) är ytans
+ * storlek, och bilden skalas till den med närmaste granne när den ritas (en app i helskärm: när
+ * skärmen målas, i samma pass som vridningen). Källan (set_source) avrundas nedåt till hela
+ * bildpunkter och klipps mot bufferten. wp_fractional_scale_v1 annonseras inte.
+ */
+static struct surf *vp_surf(struct wl_resource *r)
+{
+	struct surf *s = wl_resource_get_user_data(r);
+	if (!s)
+		wl_resource_post_error(r, WP_VIEWPORT_ERROR_NO_SURFACE, "ytan finns inte längre");
+	return s;
+}
+
+static void viewport_set_source(struct wl_client *c, struct wl_resource *r, wl_fixed_t x, wl_fixed_t y, wl_fixed_t w,
+				wl_fixed_t h)
+{
+	(void)c;
+	struct surf *s = vp_surf(r);
+	if (!s)
+		return;
+	bool unset = x == wl_fixed_from_int(-1) && y == x && w == x && h == x;
+	if (!unset && (x < 0 || y < 0 || w <= 0 || h <= 0)) {
+		wl_resource_post_error(r, WP_VIEWPORT_ERROR_BAD_VALUE, "källa %d,%d %dx%d", wl_fixed_to_int(x),
+				       wl_fixed_to_int(y), wl_fixed_to_int(w), wl_fixed_to_int(h));
+		return;
+	}
+	/* Under en bildpunkt bred: minst en. */
+	s->pend_vp_src = unset ? (struct pk_rect){ 0, 0, 0, 0 }
+			       : (struct pk_rect){ wl_fixed_to_int(x), wl_fixed_to_int(y), wl_fixed_to_int(w) > 0 ? wl_fixed_to_int(w) : 1,
+						   wl_fixed_to_int(h) > 0 ? wl_fixed_to_int(h) : 1 };
+	s->pend_vp = true;
+}
+
+static void viewport_set_destination(struct wl_client *c, struct wl_resource *r, int32_t w, int32_t h)
+{
+	(void)c;
+	struct surf *s = vp_surf(r);
+	if (!s)
+		return;
+	bool unset = w == -1 && h == -1;
+	if (!unset && (w <= 0 || h <= 0 || w > 1 << 15 || h > 1 << 15)) {
+		wl_resource_post_error(r, WP_VIEWPORT_ERROR_BAD_VALUE, "mål %dx%d", w, h);
+		return;
+	}
+	s->pend_vp_w = unset ? 0 : w;
+	s->pend_vp_h = unset ? 0 : h;
+	s->pend_vp = true;
+}
+
+static const struct wp_viewport_interface viewport_impl = {
+	.destroy = destroy_res,
+	.set_source = viewport_set_source,
+	.set_destination = viewport_set_destination,
+};
+
+/* Viewporten borta: ytan blir som utan, från nästa commit. */
+static void viewport_destroyed(struct wl_resource *r)
+{
+	struct surf *s = wl_resource_get_user_data(r);
+	if (!s)
+		return;
+	s->viewport = NULL;
+	s->pend_vp_src = (struct pk_rect){ 0, 0, 0, 0 };
+	s->pend_vp_w = s->pend_vp_h = 0;
+	s->pend_vp = true;
+}
+
+static void viewporter_get_viewport(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *surface)
+{
+	struct surf *s = wl_resource_get_user_data(surface);
+	if (s->viewport) {
+		wl_resource_post_error(r, WP_VIEWPORTER_ERROR_VIEWPORT_EXISTS, "ytan har redan en viewport");
+		return;
+	}
+	struct wl_resource *v = wl_resource_create(c, &wp_viewport_interface, 1, id);
+	if (!v) {
+		wl_client_post_no_memory(c);
+		return;
+	}
+	wl_resource_set_implementation(v, &viewport_impl, s, viewport_destroyed);
+	s->viewport = v;
+}
+
+static const struct wp_viewporter_interface viewporter_impl = {
+	.destroy = destroy_res,
+	.get_viewport = viewporter_get_viewport,
+};
+
+static void bind_viewporter(struct wl_client *c, void *data, uint32_t version, uint32_t id)
+{
+	struct wl_resource *r = wl_resource_create(c, &wp_viewporter_interface, version, id);
+	if (!r) {
+		wl_client_post_no_memory(c);
+		return;
+	}
+	wl_resource_set_implementation(r, &viewporter_impl, data, NULL);
 }
 
 /* ---- wl_subcompositor ---- */
@@ -1892,6 +2089,7 @@ static void on_client_created(struct wl_listener *l, void *data)
 	}
 	cl->wl = wl;
 	cl->client = c;
+	cl->scale = 1;
 	wl_list_init(&cl->surfaces);
 	wl_list_init(&cl->toplevels);
 	wl_list_insert(wl->clients.prev, &cl->link);
@@ -1969,7 +2167,8 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	    !wl_global_create(wl->dpy, &wl_data_device_manager_interface, DDM_VERSION, wl, bind_ddm) ||
 	    !wl_global_create(wl->dpy, &zxdg_decoration_manager_v1_interface, 1, wl, bind_decoman) ||
 	    !wl_global_create(wl->dpy, &xdg_activation_v1_interface, 1, wl, bind_activation) ||
-	    !wl_global_create(wl->dpy, &zwp_text_input_manager_v3_interface, 1, wl, bind_text_manager))
+	    !wl_global_create(wl->dpy, &zwp_text_input_manager_v3_interface, 1, wl, bind_text_manager) ||
+	    !wl_global_create(wl->dpy, &wp_viewporter_interface, 1, wl, bind_viewporter))
 		goto fail;
 	wl->client_created.notify = on_client_created;
 	wl_display_add_client_created_listener(wl->dpy, &wl->client_created);
@@ -2283,6 +2482,21 @@ void pk_wl_set_mouse(struct pk_wl *wl, struct wl_client *c, enum pk_mouse mode, 
 			wl_seat_send_capabilities(r, seat_caps(cl));
 }
 
+void pk_wl_set_scale(struct pk_wl *wl, struct wl_client *c, int n)
+{
+	struct cl *cl = cl_of(c);
+	n = n < 1 ? 1 : n > PK_WL_SCALE_MAX ? PK_WL_SCALE_MAX : n;
+	if (!cl || cl->dying || cl->scale == n)
+		return;
+	cl->scale = n;
+	cl->cfg_w = cl->cfg_h = 0; /* en dold klient får också den nya storleken */
+	if (cl == wl->shown) {
+		cancel_touches(wl);
+		recompose_all(wl);
+	}
+	configure_all(cl);
+}
+
 /* Har den visade klienten något i listan (wl->touches, wl->pointers)? */
 static bool shown_has(struct pk_wl *wl, struct wl_list *l)
 {
@@ -2482,11 +2696,11 @@ bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev)
 		return false;
 	}
 	uint32_t t = (uint32_t)(ev->t_us / 1000);
-	int ax, ay;
+	int ax, ay, n = shown_scale(wl);
 	pk_surface_from_screen(app, ev->x, ev->y, &ax, &ay);
 	if (ev->slot == wl->ptr_slot)
 		ay = ay > wl->ptr_lift ? ay - wl->ptr_lift : 0; /* '|mus=N': pekaren ovanför fingret */
-	wl_fixed_t x = wl_fixed_from_int(ax), y = wl_fixed_from_int(ay);
+	wl_fixed_t x = wl_fixed_from_int(ax) / n, y = wl_fixed_from_int(ay) / n;
 	if (ev->slot == wl->ptr_slot2) {
 		hover_ev(wl, ev, x, y);
 		if (ev->type == PK_TOUCH_UP) {

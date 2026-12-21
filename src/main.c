@@ -879,7 +879,7 @@ static void usage(void)
 {
 	fprintf(stderr, "användning: pekskal [--card /dev/dri/card1] [--input /dev/input/event0]\n"
 			"                [--mm BREDDxHÖJD] [--log FIL] [--font TTF] [--socket NAMN]\n"
-			"                [--repaint-ms MS (6, 0 = måla direkt)]\n"
+			"                [--repaint-ms MS (auto = följ målningstiden, 4–12 ms; 0 = måla direkt)]\n"
 			"                [--apps FIL] [--app KOMMANDO (\"\" = ingen)] [--app-user ANVÄNDARE (phablet)]\n"
 			"                [--swap-xy] [--invert-x] [--invert-y]\n"
 			"                [--card-id ID (rt5640)] [--master ELEMENT] [--keys DEV] [--jack DEV] [--verbose]\n"
@@ -960,7 +960,7 @@ int main(int argc, char **argv)
 	const char *card = "/dev/dri/card1", *input = "/dev/input/event0", *logpath = NULL;
 	const char *font = PK_DEFAULT_FONT;
 	const char *socket = NULL;
-	int repaint_ms = PK_REPAINT_DEFAULT_MS;
+	int repaint_ms = PK_REPAINT_AUTO;
 	const char *app_cmd = NULL, *apps = NULL, *app_user = PK_APP_DEFAULT_USER;
 	int flag_w_mm = 0, flag_h_mm = 0;
 	unsigned touch_flags = 0;
@@ -1057,7 +1057,9 @@ int main(int argc, char **argv)
 			}
 			break;
 		case 'r':
-			if (sscanf(optarg, "%d", &repaint_ms) != 1 || repaint_ms < 0 || repaint_ms > 16) {
+			if (strcmp(optarg, "auto") == 0)
+				repaint_ms = PK_REPAINT_AUTO;
+			else if (sscanf(optarg, "%d", &repaint_ms) != 1 || repaint_ms < 0 || repaint_ms > 16) {
 				usage();
 				return 2;
 			}

@@ -9,6 +9,8 @@ Webb|/home/phablet/webb/webb.sh %u|länk|#2a4a8a|stående|icon=/usr/local/share/
 Campeur|/home/phablet/webb/campeur.sh|#2a6a4a|stående|utantgb|icon=/usr/local/share/pekskal/ikoner/campeur.png|kat=Verktyg
 Chatt|/home/phablet/chatt/neochat.sh|#2a7a6a|stående|utantgb|bakgrund|icon=/usr/local/share/pekskal/ikoner/chatt.png|kat=Verktyg
 Retro|/home/phablet/spel/retro.sh|#3a3a6a|landscape|ljud|icon=/usr/local/share/pekskal/ikoner/retro.png|kat=Spel
+# RetroArch i halv upplösning, uppskalad 2x av skalet (dist/spel/README.md, 'Halv upplösning'):
+#Retro|env RETRO_STORLEK=640x400 /home/phablet/spel/retro.sh|#3a3a6a|landscape|ljud|skala=2|icon=/usr/local/share/pekskal/ikoner/retro.png|kat=Spel
 Alla spel|/home/phablet/spel/scummvm-spel.sh|#5a4a8a|landscape|ljud|mus|icon=/usr/local/share/pekskal/ikoner/scummvm.png|kat=Spel
 # Ett ScummVM-spel per ruta: ett skript som kör scummvm-spel.sh med sektionen i scummvm.ini (dist/spel).
 #Amazon Queen|/home/phablet/spel/queen.sh|#b07a2a|landscape|ljud|mus|icon=/usr/local/share/pekskal/ikoner/queen.png|kat=Spel
