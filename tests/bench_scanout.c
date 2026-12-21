@@ -87,6 +87,7 @@ static void step(struct tc *c, uint64_t *commit_us, uint64_t *paint_us)
 		pk_comp_paint(&comp, pk_display_back(disp));
 		*paint_us = pk_now_us() - t1;
 		pk_display_flip(disp);
+		pk_wl_painted(wl, pk_now_us());
 	}
 	*commit_us = t1 - t0;
 	pk_wl_flush(wl);

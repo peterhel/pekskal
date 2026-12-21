@@ -2451,6 +2451,11 @@ static int on_frame_timer(void *data)
 	return 0;
 }
 
+void pk_wl_painted(struct pk_wl *wl, uint64_t t_us)
+{
+	send_frames(wl, t_us);
+}
+
 void pk_wl_flip_done(struct pk_wl *wl, uint64_t t_us)
 {
 	send_frames(wl, t_us);

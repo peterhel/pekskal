@@ -113,6 +113,7 @@ static void srv_prepare(void *data)
 		if (S.use_rp)
 			pk_repaint_painted(&S.rp, S.now);
 		pk_display_flip(S.disp);
+		pk_wl_painted(S.wl, pk_now_us());
 	}
 	pk_wl_flush(S.wl);
 }
@@ -242,6 +243,13 @@ static void srv_stop(void)
 }
 
 /* Några varv klient → server → klient. Inget väntar: allt är icke-blockerande. */
+/* En flip som landar först när testet säger till (pk_display_flip_done), som på KMS. */
+static int slow_flip(struct pk_display *d)
+{
+	d->pending = true;
+	return 0;
+}
+
 static void pump(struct tc *a, struct tc *b)
 {
 	for (int i = 0; i < 6; i++) {
@@ -444,6 +452,28 @@ static void test_client(void)
 	pump(c, NULL); /* nu målas och flippas den nya bilden */
 	CHECK_EQ(st.frames_done, 4);
 	CHECK_EQ(screen_px(10, app_rect.y + 10), 0x0000ff);
+
+	/* Callbacken skickas när bilden målats, inte när flippen landar: med en flip som tar tid
+	 * (som KMS) har klienten sin done medan flippen är på väg, och det den committar då kommer
+	 * med i nästa målning och får sin done först där. */
+	struct pk_display_ops slow = *S.disp->ops;
+	const struct pk_display_ops *fast = S.disp->ops;
+	slow.flip = slow_flip;
+	S.disp->ops = &slow;
+	tc_draw(c, app_rect.w, app_rect.h, 0xff00ffff, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK(pk_display_flip_pending(S.disp));
+	CHECK_EQ(st.frames_done, 5);
+	tc_draw(c, app_rect.w, app_rect.h, 0xffffff00, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	CHECK_EQ(st.frames_done, 5);
+	pk_display_flip_done(S.disp, pk_now_us());
+	pump(c, NULL);
+	CHECK_EQ(st.frames_done, 6);
+	CHECK(pk_display_flip_pending(S.disp));
+	pk_display_flip_done(S.disp, pk_now_us());
+	S.disp->ops = fast;
+	CHECK_EQ(screen_px(10, app_rect.y + 10), 0xffff00);
 
 	/* Pek: appens koordinater, tangentbordet över appen tar sitt, utanför tar skalet. */
 	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, 100, 240, 1000 };

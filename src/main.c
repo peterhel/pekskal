@@ -337,6 +337,7 @@ static void prepare(void *data)
 			pk_repaint_painted(&s->rp, now);
 			if (pk_display_flip(s->disp))
 				s->loop.quit = true;
+			pk_wl_painted(s->wl, done);
 		}
 	}
 	reload_apps(s);
