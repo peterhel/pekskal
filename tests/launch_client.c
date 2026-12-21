@@ -19,6 +19,7 @@
 #include <dirent.h>
 #include <linux/ioprio.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,6 +84,9 @@ static void report(void)
 	fprintf(f, "startup_id=%s\n", getenv("DESKTOP_STARTUP_ID") ? getenv("DESKTOP_STARTUP_ID") : "");
 	fprintf(f, "nice=%d\n", getpriority(PRIO_PROCESS, 0));
 	fprintf(f, "ioprio=%ld\n", syscall(SYS_ioprio_get, IOPRIO_WHO_PROCESS, 0));
+	uint32_t attr[14] = { 0 }; /* struct sched_attr: util_min är fält 12 (av 32-bitarsorden) */
+	if (!syscall(SYS_sched_getattr, 0, attr, sizeof(attr), 0))
+		fprintf(f, "uclamp_min=%u\n", attr[12]);
 	fflush(f);
 }
 

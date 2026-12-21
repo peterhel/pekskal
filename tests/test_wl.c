@@ -2640,6 +2640,9 @@ static void test_launch(void)
 	pk_prio_raise(PK_PRIO_DEFAULT_NICE, quiet);
 	fclose(quiet);
 	CHECK_EQ(pk_prio_io(), IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 0));
+	bool uclamp = pk_prio_uclamp_get() == PK_PRIO_UCLAMP_MIN;
+	if (!uclamp)
+		printf("launch: uclamp_min %d gick inte, prövas inte\n", PK_PRIO_UCLAMP_MIN);
 	if (getpriority(PRIO_PROCESS, 0) != PK_PRIO_DEFAULT_NICE)
 		printf("launch: nice %d gick inte (ingen CAP_SYS_NICE), bara ioprio prövas\n", PK_PRIO_DEFAULT_NICE);
 
@@ -2667,6 +2670,8 @@ static void test_launch(void)
 	if (nice0 <= 0) /* annars får barnet inte gå ner till 0 */
 		CHECK(strstr(rep, "nice=0\n"));
 	CHECK(strstr(rep, "ioprio=0\n"));
+	if (uclamp) /* appen ärver inte skalets full frekvens */
+		CHECK(strstr(rep, "uclamp_min=0\n"));
 	if (!strstr(rep, "fds= 0 1 2 3\n"))
 		fprintf(stderr, "launch_client såg: %s", rep);
 

@@ -16,6 +16,7 @@
 #include "mm.h"
 #include "orient.h"
 #include "pngw.h"
+#include "prio.h"
 #include "repaint.h"
 #include "surface.h"
 #include "timelog.h"
@@ -1345,6 +1346,32 @@ static void test_png(void)
 	CHECK_EQ(pk_png_write(1, &fb), -1);
 }
 
+/* uclamp_min på den egna tråden. Utan CONFIG_UCLAMP_TASK (ENOSYS) eller rätt (EPERM) prövas inget. */
+static void test_uclamp(void)
+{
+	int was = pk_prio_uclamp_get();
+	int ret = pk_prio_uclamp(PK_PRIO_UCLAMP_MIN, NULL);
+	if (ret) {
+		printf("uclamp: %s, prövas inte\n", strerror(-ret));
+		return;
+	}
+	CHECK_EQ(pk_prio_uclamp_get(), PK_PRIO_UCLAMP_MIN);
+	CHECK_EQ(pk_prio_uclamp(0, NULL), 0);
+	CHECK_EQ(pk_prio_uclamp_get(), 0);
+	/* Fel loggas en gång: utanför 0..1024 är EINVAL. */
+	char *buf = NULL;
+	size_t len = 0;
+	FILE *log = open_memstream(&buf, &len);
+	CHECK_EQ(pk_prio_uclamp(1025, log), -EINVAL);
+	CHECK_EQ(pk_prio_uclamp(2000, log), -EINVAL);
+	fclose(log);
+	CHECK(strstr(buf, "uclamp_min 1025"));
+	CHECK(!strstr(buf, "uclamp_min 2000"));
+	free(buf);
+	if (was >= 0)
+		pk_prio_uclamp(was, NULL);
+}
+
 static void test_orient_parse(void)
 {
 	double m[9];
@@ -1555,6 +1582,7 @@ int main(void)
 	test_loop();
 	test_repaint();
 	test_png();
+	test_uclamp();
 	test_orient_parse();
 	test_orient_decide();
 	test_orient_sysfs();

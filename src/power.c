@@ -14,6 +14,7 @@
 #include "chime.h"
 #include "font.h"
 #include "orient.h"
+#include "prio.h"
 #include "sleep.h"
 #include "timelog.h"
 #include "ui_shell.h"
@@ -152,6 +153,7 @@ static void screen(struct pk_power *p, bool on, uint64_t now_us)
 		pk_wl_set_asleep(p->wl, !on);
 	if (p->sleep)
 		pk_sleep_screen(p->sleep, on, now_us); /* apparna, governor, pekskärmen, suspend */
+	pk_prio_uclamp(on ? PK_PRIO_UCLAMP_MIN : 0, p->log); /* ingen full frekvens för skalet i vilan */
 	if (!on)
 		return; /* DPMS i pk_power_prepare, när ingen flip är på väg */
 	if (!pk_display_on(p->disp))
