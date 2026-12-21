@@ -261,6 +261,31 @@ static void test_blit_scaled(void)
 	struct pk_fb g = { got, MAX, MAX, MAX };
 	pk_fb_blit_turn_scaled(&g, 0, 0, &src, src.w * 2, src.h * 2, (struct pk_rect){ 0, 0, 8, 8 }, 0);
 	CHECK_EQ(got[5 * MAX + 7], *pk_fb_at(&src, 3, 2));
+	/* dst-rader längre än ett svep (2048) delas: 2x och 2,5x längs raden, alla kvartsvarv, mot
+	 * referensen. dst är LW x LH; den skalade bilden LW x LH eller (udda q) LH x LW. */
+	enum { LW = 2100, LH = 3 };
+	static uint32_t lsp[LW * LH], lgot[LW * LH], lwant[LW * LH], lbig[LW * LH];
+	for (int i = 0; i < LW * LH; i++)
+		lsp[i] = (uint32_t)i;
+	bad = 0;
+	for (int si = 0; si < 2; si++) {
+		int along = si ? 840 : LW / 2;
+		for (int q = 0; q < 4; q++) {
+			bool odd = q & 1;
+			struct pk_fb ls = { lsp, odd ? 2 : along, odd ? along : 2, odd ? 3 : LW };
+			struct pk_fb S = { lbig, odd ? LH : LW, odd ? LW : LH, odd ? LH : LW };
+			struct pk_fb g = { lgot, LW, LH, LW }, w = { lwant, LW, LH, LW };
+			for (int y = 0; y < S.h; y++)
+				for (int x = 0; x < S.w; x++)
+					S.px[y * S.stride + x] = *pk_fb_at(&ls, (2 * x + 1) * ls.w / (2 * S.w),
+									  (2 * y + 1) * ls.h / (2 * S.h));
+			struct pk_rect sr = { 0, 0, S.w, S.h };
+			pk_fb_blit_turn_scaled(&g, 0, 0, &ls, S.w, S.h, sr, q);
+			pk_fb_blit_turn(&w, 0, 0, &S, sr, q);
+			bad += memcmp(lgot, lwant, sizeof(lgot)) != 0;
+		}
+	}
+	CHECK_EQ(bad, 0);
 }
 
 /*

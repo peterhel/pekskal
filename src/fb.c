@@ -167,11 +167,14 @@ void pk_fb_blit_turn(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src,
 }
 
 /*
- * Uppskalning: rutor om SCALE_TILE x SCALE_TILE ur den uppskalade bilden skrivs först i en liten
- * buffert (den och källans rader ligger kvar i L1) och vrids sedan till dst med pk_fb_blit_turn.
- * Ur källan läses bara det som syns, en gång per ruta, och dst skrivs i samma ordning som utan skala.
+ * Uppskalning: dst skrivs rad för rad, i sin egen ordning. Varje dst-rad byggs först i en kachad
+ * rad (några kB, ligger i L1) och strömmas sedan ut förbi cachen med movntdq, i hela 16-byte block
+ * i följd. dst är på plattan en dumb buffer, alltså write-combined: där kostar varje läsning en tur
+ * till minnet, och skrivningar som hoppar mellan rader eller lämnar halva cachelinjer töms i små
+ * bitar. Vridningen sker i stället i läsningen: vid udda kvartsvarv är en dst-rad en kolumn i den
+ * lilla, kachade källan. dst-rader som blir lika (k rader per källrad vid skala k) byggs en gång.
  */
-#define SCALE_TILE 64
+#define ROW_MAX 2048 /* längsta dst-rad i ett svep; längre delas */
 
 /* Närmaste granne: den uppskalade bildens v (0..dn - 1) i källan (0..sn - 1), mitt i bildpunkten.
  * Vid heltalsskala k blir det v / k. */
@@ -215,6 +218,90 @@ static void scale_row_int(uint32_t *t, const uint32_t *s, int v0, int n, int k)
 		t[i] = s[(v0 + i) / k];
 }
 
+/* Skriv n bildpunkter ur t till d förbi cachen. Följs av en sfence innan någon annan läser d. */
+static void stream_row(uint32_t *d, const uint32_t *t, int n)
+{
+#ifdef __SSE2__
+	int i = 0;
+	for (; i < n && ((uintptr_t)(d + i) & 15); i++)
+		_mm_stream_si32((int *)(d + i), (int)t[i]);
+	for (; i + 4 <= n; i += 4)
+		_mm_stream_si128((__m128i *)(d + i), load4(t + i));
+	for (; i < n; i++)
+		_mm_stream_si32((int *)(d + i), (int)t[i]);
+#else
+	memcpy(d, t, (size_t)n * sizeof(uint32_t));
+#endif
+}
+
+static void blit_scaled_rows(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, int sw, int sh,
+			     struct pk_rect sr, int q)
+{
+	bool odd = q & 1;
+	int dw = odd ? sr.h : sr.w, dh = odd ? sr.w : sr.h;
+	if (dw > ROW_MAX) { /* vänstra ROW_MAX bildpunkterna av varje dst-rad, sedan resten */
+		struct pk_rect a = sr, b = sr;
+		if (odd) {
+			a.h = ROW_MAX, b.h -= ROW_MAX;
+			if (q == 1)
+				a.y += b.h;
+			else
+				b.y += ROW_MAX;
+		} else {
+			a.w = ROW_MAX, b.w -= ROW_MAX;
+			if (q == 2)
+				a.x += b.w;
+			else
+				b.x += ROW_MAX;
+		}
+		blit_scaled_rows(dst, dx, dy, src, sw, sh, a, q);
+		blit_scaled_rows(dst, dx + ROW_MAX, dy, src, sw, sh, b, q);
+		return;
+	}
+	/*
+	 * Längs en dst-rad går den skalade bildens x (jämna q) eller y (udda q), baklänges vid q = 1
+	 * och 2; tvärs över raderna den andra, baklänges vid q = 2 och 3. Källans linje för en dst-rad
+	 * är en rad (jämna q) eller en kolumn (udda q), och step är avståndet mellan två punkter i den.
+	 */
+	int an = odd ? src->h : src->w, ad = odd ? sh : sw, cn = odd ? src->w : src->h, cd = odd ? sw : sh;
+	int a0 = odd ? sr.y : sr.x, c0 = odd ? sr.x : sr.y;
+	bool rev = q == 1 || q == 2, crev = q >= 2;
+	long step = odd ? src->stride : 1, cstep = odd ? 1 : src->stride;
+	int first = rev ? a0 + dw - 1 : a0; /* skalad koordinat vid dst-radens första punkt */
+	int k = ad % an == 0 ? ad / an : 0; /* heltalsskala längs raden, 0 = ingen */
+	uint32_t t[ROW_MAX], u[ROW_MAX];
+	int off[ROW_MAX];
+	int v0 = 0, nu = 0;
+	if (k) { /* t[p] = u[(v0 + p) / k], u = linjens punkter i dst-ordning */
+		v0 = rev ? k - 1 - first % k : first % k;
+		nu = (v0 + dw - 1) / k + 1;
+	} else {
+		for (int p = 0; p < dw; p++)
+			off[p] = (int)(scale_map(rev ? first - p : first + p, an, ad) * step);
+	}
+	int prev = -1;
+	for (int r = 0; r < dh; r++) {
+		int ci = scale_map(crev ? c0 + dh - 1 - r : c0 + r, cn, cd);
+		if (ci != prev) {
+			prev = ci;
+			const uint32_t *base = src->px + ci * cstep;
+			if (!k) {
+				for (int p = 0; p < dw; p++)
+					t[p] = base[off[p]];
+			} else if (!rev && step == 1) { /* q = 0: källraden är redan i ordning */
+				scale_row_int(t, base + first / k, v0, dw, k);
+			} else {
+				const uint32_t *s = base + first / k * step;
+				long d = rev ? -step : step;
+				for (int j = 0; j < nu; j++)
+					u[j] = s[j * d];
+				scale_row_int(t, u, v0, dw, k);
+			}
+		}
+		stream_row(pk_fb_at(dst, dx, dy + r), t, dw);
+	}
+}
+
 void pk_fb_blit_turn_scaled(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, int sw, int sh,
 			    struct pk_rect sr, int q)
 {
@@ -222,46 +309,12 @@ void pk_fb_blit_turn_scaled(struct pk_fb *dst, int dx, int dy, const struct pk_f
 		pk_fb_blit_turn(dst, dx, dy, src, sr, q);
 		return;
 	}
-	q &= 3;
-	int k = sw % src->w == 0 ? sw / src->w : 0; /* heltalsskala på bredden, 0 = ingen */
-	uint32_t tp[SCALE_TILE * SCALE_TILE];
-	int mx[SCALE_TILE];
-	for (int ty = sr.y; ty < sr.y + sr.h; ty += SCALE_TILE) {
-		int th = imin(SCALE_TILE, sr.y + sr.h - ty);
-		for (int tx = sr.x; tx < sr.x + sr.w; tx += SCALE_TILE) {
-			int tw = imin(SCALE_TILE, sr.x + sr.w - tx);
-			if (!k)
-				for (int i = 0; i < tw; i++)
-					mx[i] = scale_map(tx + i, src->w, sw);
-			int prev = -1;
-			for (int j = 0; j < th; j++) {
-				uint32_t *t = tp + j * SCALE_TILE;
-				int row = scale_map(ty + j, src->h, sh);
-				if (row == prev) { /* samma källrad som förra: samma rad i rutan */
-					memcpy(t, t - SCALE_TILE, (size_t)tw * sizeof(uint32_t));
-					continue;
-				}
-				prev = row;
-				const uint32_t *s = pk_fb_at(src, 0, row);
-				if (k) {
-					scale_row_int(t, s, tx, tw, k);
-				} else {
-					for (int i = 0; i < tw; i++)
-						t[i] = s[mx[i]];
-				}
-			}
-			/* Rutans plats i dst-rektangeln, som pk_fb_blit_turn lägger sr. */
-			int ox, oy;
-			switch (q) {
-			case 0: ox = dx + tx - sr.x, oy = dy + ty - sr.y; break;
-			case 1: ox = dx + sr.y + sr.h - ty - th, oy = dy + tx - sr.x; break;
-			case 2: ox = dx + sr.x + sr.w - tx - tw, oy = dy + sr.y + sr.h - ty - th; break;
-			default: ox = dx + ty - sr.y, oy = dy + sr.x + sr.w - tx - tw; break;
-			}
-			struct pk_fb tile = { tp, tw, th, SCALE_TILE };
-			pk_fb_blit_turn(dst, ox, oy, &tile, (struct pk_rect){ 0, 0, tw, th }, q);
-		}
-	}
+	if (pk_rect_empty(sr))
+		return;
+	blit_scaled_rows(dst, dx, dy, src, sw, sh, sr, q & 3);
+#ifdef __SSE2__
+	_mm_sfence();
+#endif
 }
 
 int pk_fb_write_ppm(const struct pk_fb *fb, const char *path)
