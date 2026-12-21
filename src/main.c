@@ -337,6 +337,7 @@ static void prepare(void *data)
 			pk_repaint_painted(&s->rp, now);
 			if (pk_display_flip(s->disp))
 				s->loop.quit = true;
+			pk_wl_painted(s->wl, done);
 		}
 	}
 	reload_apps(s);
@@ -1175,6 +1176,7 @@ int main(int argc, char **argv)
 		fprintf(stderr, "pekskal: WAYLAND_DISPLAY=%s\n", pk_wl_socket(s.wl));
 	if (pk_app_init(&s.app, &s.ui, s.wl, &s.log))
 		goto out;
+	s.app.rp = &s.rp;
 	if (!pk_cg_init(&s.cg, cgroup, stderr))
 		s.app.cg = &s.cg;
 	if (pk_volume_init(&s.vol, &s.ui, stderr))

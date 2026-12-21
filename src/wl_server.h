@@ -18,7 +18,8 @@
  * sekund.
  *
  * Koppling i main: pk_wl_fd i loopen med pk_wl_dispatch, pk_wl_flush i prepare (efter flip),
- * pk_wl_flip_done från flip-callbacken, pk_wl_touch först i touch-callbacken.
+ * pk_wl_painted efter målningen, pk_wl_flip_done från flip-callbacken, pk_wl_touch först i
+ * touch-callbacken.
  */
 #ifndef PK_WL_SERVER_H
 #define PK_WL_SERVER_H
@@ -80,8 +81,9 @@ typedef bool (*pk_wl_activate_cb)(void *data, struct wl_client *c, bool trusted,
  */
 enum pk_wl_text { PK_WL_TEXT_NEW, PK_WL_TEXT_ON, PK_WL_TEXT_OFF };
 typedef void (*pk_wl_text_cb)(void *data, struct wl_client *c, enum pk_wl_text ev, uint32_t purpose);
-/* Klientens fönster fick en ny bild i appytan (t_us = CLOCK_MONOTONIC). */
-typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us);
+/* Klientens fönster fick en ny bild i appytan (t_us = CLOCK_MONOTONIC, när den var kopierad;
+ * cost_us = commitens tid i loopen, mest kopian). */
+typedef void (*pk_wl_commit_cb)(void *data, uint64_t t_us, uint64_t cost_us);
 
 /*
  * Starta servern. Appytan i comp ska vara allokerad; dess storlek blir toplevelns.
@@ -151,7 +153,14 @@ int pk_wl_fd(const struct pk_wl *wl);
 void pk_wl_dispatch(struct pk_wl *wl);
 /* Skicka det som köats till klienten. Anropas före poll. */
 void pk_wl_flush(struct pk_wl *wl);
-/* En flip landade: frame-callbacks för det som nu syns skickas. */
+/*
+ * Skalet har målat (flippen är begärd): frame-callbacks för det som kom med i målningen skickas
+ * nu och inte först när flippen landar, som i weston. Klienten får då hela tiden till nästa
+ * målning och inte bara till nästa fönster: en klient med vsync hinner till nästa vblank även
+ * om den behöver mer än perioden minus fönstret och kopian.
+ */
+void pk_wl_painted(struct pk_wl *wl, uint64_t t_us);
+/* En flip landade: det som committats medan den var på väg följer med i nästa målning. */
 void pk_wl_flip_done(struct pk_wl *wl, uint64_t t_us);
 /* Skärmen av (asleep) eller på: medan den är av får alla klienter sina frame-callbacks som
  * dolda, högst en gång per sekund. */

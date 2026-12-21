@@ -22,10 +22,20 @@
  * uclamp_min sätts som i skalet (pk_prio_raise, 1024 = full frekvens när tråden kör). Med 0 klockar
  * schedutil ner de korta målningsskurarna; "-" lämnar den orörd. Klient och skal är samma tråd här.
  *
+ * Sist i takt (bilder i takt, 600; 0 = hoppa över): skärmen får en vblank var 16 667:e us och
+ * flippen landar vid den första efter målningen, skalet målar i repaint-fönstret (anpassat, som i
+ * main, med kopian inräknad och frame-callbacks vid målningen), och klienten committar i NES-takt
+ * (60,0988 Hz, bilden ritad i förväg). Klientens fas i perioden vandrar då 28 us per bild, ett
+ * helt varv på 600 bilder, så alla faser provas. Skalets repaint-rader skrivs var 100:e bild, och
+ * sist hur många commits som visades, missade sin vblank eller skrevs över.
+ *
  *   bench_scanout [bilder (600)] [kvartsvarv (1)] [skadade rader (alla)] [kall|varm (kall)] [skala (1)]
- *                 [kort (inget, "-")] [uclamp_min (1024)]
+ *                 [kort (inget, "-")] [uclamp_min (1024)] [bilder i takt (600)]
  */
 #include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <time.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -37,6 +47,7 @@
 #include <xf86drm.h>
 
 #include "display.h"
+#include "display_priv.h"
 #include "prio.h"
 #include "repaint.h"
 #include "surface.h"
@@ -52,10 +63,142 @@ static struct pk_display *disp;
 static struct pk_comp comp;
 static struct pk_wl *wl;
 
+static void flush(const void *p, size_t n);
+
+static struct pk_repaint *paced_rp; /* i takt: repaint-fönstret som i main */
+
 static void on_flip(void *data, uint64_t t_us)
 {
 	(void)data;
+	if (paced_rp)
+		pk_repaint_flip(paced_rp, t_us);
 	pk_wl_flip_done(wl, t_us);
+}
+
+static void on_commit(void *data, uint64_t t_us, uint64_t cost_us)
+{
+	(void)data;
+	if (paced_rp)
+		pk_repaint_commit(paced_rp, t_us, cost_us);
+}
+
+/* I takt: flippen landar när bänken säger till (vid vblank), som på KMS. */
+static int paced_flip(struct pk_display *d)
+{
+	d->pending = true;
+	return 0;
+}
+
+static void sleep_until(uint64_t t_us)
+{
+	struct timespec ts = { (time_t)(t_us / 1000000), (long)(t_us % 1000000) * 1000 };
+	while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL))
+		;
+}
+
+/* Klienten i takt, i egen tråd som en egen process: ritar nästa bild i förväg och committar
+ * den på sin tid. */
+struct pacer {
+	struct tc *c;
+	int w, h, frames, stalls;
+	uint64_t first, period;
+};
+
+static void *pacer_main(void *arg)
+{
+	struct pacer *pc = arg;
+	uint64_t next = pc->first;
+	for (int i = 0; i < pc->frames; i++, next += pc->period) {
+		uint32_t *px;
+		while (!(px = tc_ring_next(pc->c))) {
+			pc->stalls++;
+			usleep(500);
+			tc_read(pc->c);
+		}
+		for (long k = 0; k < (long)pc->w * pc->h; k++)
+			px[k] = 0x010203u * (uint32_t)(i + 1) & 0xffffff;
+		flush(px, (size_t)pc->w * pc->h * 4);
+		sleep_until(next);
+		tc_ring_commit(pc->c, 0, 0, pc->w, pc->h);
+		tc_flush(pc->c);
+		tc_read(pc->c);
+	}
+	return NULL;
+}
+
+/*
+ * frames commits i NES-takt mot en vblank var PK_REPAINT_PERIOD_US. Skalet gör som main:
+ * commit i loopen när den kommer, målning när fönstret öppnar (eller direkt inom det), flip vid
+ * nästa vblank. 0 om alla commits visades (utom de takten själv tappar) utan missar.
+ */
+static int paced(struct tc *c, int W, int H, int frames)
+{
+	const uint64_t T = PK_REPAINT_PERIOD_US, Tc = 16639; /* 60 Hz; NES 60,0988 Hz */
+	struct pk_repaint rp;
+	pk_repaint_init(&rp, PK_REPAINT_AUTO, stdout);
+	paced_rp = &rp;
+	pk_wl_set_commit_cb(wl, on_commit, NULL);
+	struct pk_display_ops ops = *disp->ops;
+	const struct pk_display_ops *old = disp->ops;
+	ops.flip = paced_flip;
+	disp->ops = &ops;
+
+	uint64_t v0 = pk_now_us() + 50000, vnext = v0, timer = 0, target = 0;
+	pk_repaint_flip(&rp, v0 - T);
+	struct pacer pc = { c, W, H, frames, 0, v0 + Tc / 2, Tc };
+	pthread_t th;
+	if (pthread_create(&th, NULL, pacer_main, &pc))
+		return 1;
+	const uint64_t end = v0 + (uint64_t)frames * Tc + 4 * T;
+	int flips = 0, missed = 0;
+	struct pollfd pfd = { pk_wl_fd(wl), POLLIN, 0 };
+	for (uint64_t now = pk_now_us(); now < end; now = pk_now_us()) {
+		uint64_t ev = timer && timer < vnext ? timer : vnext;
+		int64_t wait = ev > now ? (int64_t)(ev - now) : 0;
+		struct timespec ts = { (time_t)(wait / 1000000), (long)(wait % 1000000) * 1000 };
+		ppoll(&pfd, 1, &ts, NULL);
+		now = pk_now_us();
+		if (now >= vnext) { /* vblank: en flip som är på väg landar */
+			if (pk_display_flip_pending(disp)) {
+				flips++;
+				missed += target && vnext > target + T / 2;
+				pk_display_flip_done(disp, vnext);
+			}
+			while (vnext <= now)
+				vnext += T;
+		}
+		bool due = timer && now >= timer;
+		if (due)
+			timer = 0;
+		pk_wl_dispatch(wl);
+		if (pk_comp_has_damage(&comp) && !pk_display_flip_pending(disp)) {
+			now = pk_now_us();
+			int64_t w = due ? 0 : pk_repaint_delay(&rp, now);
+			if (w > 0) {
+				timer = now + (uint64_t)w;
+			} else {
+				timer = 0;
+				pk_comp_paint(&comp, pk_display_back(disp));
+				uint64_t done = pk_now_us();
+				pk_repaint_paint_time(&rp, done - now);
+				pk_repaint_painted(&rp, now);
+				target = rp.target;
+				pk_display_flip(disp);
+				pk_wl_painted(wl, done);
+			}
+		}
+		pk_wl_flush(wl);
+	}
+	pthread_join(th, NULL);
+	/* NES-takten är snabbare än skärmen: så många bilder tappas oavsett. */
+	int lost = frames - flips, rate = (int)((uint64_t)frames * (T - Tc) / T);
+	printf("  i takt: %d commits (60,1/s), %d flippar, %d missade sin vblank, %d inte visade (takten ger %d), "
+	       "fönster %.1f ms, klienten väntade på buffert %d gånger\n",
+	       frames, flips, missed, lost, rate, rp.window_us / 1000.0, pc.stalls);
+	disp->ops = old;
+	pk_wl_set_commit_cb(wl, NULL, NULL);
+	paced_rp = NULL;
+	return missed || lost > rate + 1;
 }
 
 static int no_sync(void *data, int fd, bool start)
@@ -87,6 +230,7 @@ static void step(struct tc *c, uint64_t *commit_us, uint64_t *paint_us)
 		pk_comp_paint(&comp, pk_display_back(disp));
 		*paint_us = pk_now_us() - t1;
 		pk_display_flip(disp);
+		pk_wl_painted(wl, pk_now_us());
 	}
 	*commit_us = t1 - t0;
 	pk_wl_flush(wl);
@@ -274,6 +418,9 @@ int main(int argc, char **argv)
 		printf("  FEL: panelen visar %06x, väntade %06x\n", got, color);
 		return 1;
 	}
+	int takt = argc > 8 ? atoi(argv[8]) : 600, rc = takt > 0 && paced(c, W, H, takt);
+	if (rc)
+		printf("  FEL: i takt förlorades bilder (se repaint-raderna)\n");
 	tc_disconnect(c);
 	pk_wl_destroy(wl);
 	pk_comp_finish(&comp);
@@ -284,5 +431,5 @@ int main(int argc, char **argv)
 		munmap(dumbfb[1].px, dumbfb_size[1]);
 	}
 	pk_display_close(disp);
-	return 0;
+	return rc;
 }

@@ -1137,11 +1137,13 @@ void pk_app_reap(struct pk_app *a)
 	}
 }
 
-static void on_commit(void *data, uint64_t t_us)
+static void on_commit(void *data, uint64_t t_us, uint64_t cost_us)
 {
 	struct pk_app *a = data;
 	if (a->log)
 		pk_timelog_commit(a->log, t_us);
+	if (a->rp)
+		pk_repaint_commit(a->rp, t_us, cost_us);
 }
 
 static void on_text(void *data, struct wl_client *c, enum pk_wl_text ev, uint32_t purpose);

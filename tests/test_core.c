@@ -1107,6 +1107,102 @@ static void test_loop(void)
 	CHECK(l.busy_max_us < 1500);
 }
 
+/*
+ * Skalets loop med falsk klocka: en tråd, kopian (c us) körs när commit kommer, målningen
+ * (p us + 0..pj) när fönstret öppnar eller direkt inom det, och flippen landar vid första vblank
+ * efter målningen. Klienten committar var 16 667:e us med fasen ph efter en vblank. Räknar
+ * flippar, missade (flip efter målets vblank) och commits som skrivits över innan de visats,
+ * efter de första 64 (fönstret ställer in sig).
+ */
+struct rp_sim {
+	int flips, missed, overwritten, commits;
+	int64_t window_us;
+};
+
+static struct rp_sim rp_sim(int c, int p, int pj, int ph, int n)
+{
+	const uint64_t T = PK_REPAINT_PERIOD_US, v0 = 1000000;
+	struct pk_repaint r;
+	pk_repaint_init(&r, PK_REPAINT_AUTO, NULL);
+	struct rp_sim o = { 0 };
+	uint64_t t = v0, next = v0 + (uint64_t)ph, timer = 0, flip_at = 0, tg = 0;
+	int pend = 0, warm = 64;
+	unsigned seed = 1;
+	pk_repaint_flip(&r, v0);
+	while (o.commits < n + warm) {
+		uint64_t ev = next;
+		if (flip_at && flip_at < ev)
+			ev = flip_at;
+		if (timer && timer < ev)
+			ev = timer;
+		if (ev > t)
+			t = ev;
+		if (flip_at && flip_at <= t) {
+			pk_repaint_flip(&r, flip_at);
+			if (o.commits > warm) {
+				o.flips++;
+				o.missed += flip_at > tg;
+			}
+			flip_at = 0;
+		}
+		bool due = timer && timer <= t;
+		if (due)
+			timer = 0;
+		if (next <= t) {
+			t += c;
+			pk_repaint_commit(&r, t, c);
+			if (pend && o.commits > warm)
+				o.overwritten++;
+			pend = 1;
+			o.commits++;
+			next += T;
+		}
+		if (pend && !flip_at) {
+			int64_t w = due ? 0 : pk_repaint_delay(&r, t);
+			if (w > 0) {
+				timer = t + w;
+			} else {
+				timer = 0;
+				pk_repaint_painted(&r, t);
+				tg = r.target;
+				seed = seed * 1103515245 + 12345;
+				int took = p + (pj ? (int)(seed >> 16) % pj : 0);
+				t += took;
+				pk_repaint_paint_time(&r, took);
+				flip_at = v0 + ((t - v0) / T + 1) * T;
+				pend = 0;
+			}
+		}
+	}
+	o.window_us = r.window_us;
+	return o;
+}
+
+/* En klient som committar 60 gånger/s får 60 flippar/s, vilken fas den än har (plattan med
+ * RetroArch NES skala=2: kopian 1,8 ms, målningen 2,8–3,8 ms). */
+static void test_repaint_phase(void)
+{
+	int worst = 0, worst_ph = 0;
+	for (int ph = 0; ph < PK_REPAINT_PERIOD_US; ph += 250) {
+		struct rp_sim o = rp_sim(1800, 2800, 1000, ph, 600);
+		int lost = o.missed + o.overwritten + (o.commits - 64 - 1 - o.flips);
+		if (lost > worst) {
+			worst = lost;
+			worst_ph = ph;
+		}
+		/* Fönstret räknar med kopian: p90 av målning + kopia, plus 1 ms. */
+		CHECK(o.window_us >= 1800 + 3500 + 1000);
+	}
+	if (worst)
+		printf("repaint: fas %d us: %d bildrutor förlorade\n", worst_ph, worst);
+	CHECK_EQ(worst, 0);
+	/* Utan klient räknas ingen kopia: hemmet får sitt golv. */
+	struct pk_repaint r;
+	pk_repaint_init(&r, PK_REPAINT_AUTO, NULL);
+	pk_repaint_paint_time(&r, 1000);
+	CHECK_EQ(r.window_us, PK_REPAINT_MIN_US);
+}
+
 static void test_repaint(void)
 {
 	struct pk_repaint r;
@@ -1144,6 +1240,32 @@ static void test_repaint(void)
 	CHECK(buf && strstr(buf, "repaint: 1 av 100 bildrutor missade"));
 	/* 99 bildrutor på 100 perioder (en kom sent), målningen 2 ms utom en på 5 ms. */
 	CHECK(buf && strstr(buf, "59.4 bilder/s, målning snitt 2.03 ms, längst 5.00 ms"));
+	fclose(f);
+	free(buf);
+
+	/* Commit-statistiken: var i perioden, överskrivna, under flip, commit → flip och sen start. */
+	buf = NULL;
+	f = open_memstream(&buf, &len);
+	pk_repaint_init(&r, 6, f);
+	t = t0;
+	pk_repaint_flip(&r, t);
+	for (int i = 0; i < 100; i++) {
+		pk_repaint_commit(&r, t + 2000, 500); /* 14,7 ms före vblank */
+		if (i == 5)
+			pk_repaint_commit(&r, t + 3000, 500); /* skriver över den förra */
+		CHECK(pk_repaint_delay(&r, t + 3000) > 0);
+		pk_repaint_painted(&r, t + p - 6000 + (i == 7 ? 2000 : 0)); /* en startar 2 ms sent */
+		pk_repaint_paint_time(&r, 2000);
+		if (i == 9)
+			pk_repaint_commit(&r, t + p - 1000, 500); /* under flippen, 1 ms före vblank; skrivs över */
+		t += p;
+		pk_repaint_flip(&r, t);
+	}
+	fflush(f);
+	CHECK(buf && strstr(buf, "repaint: 102 commits, 2 överskrivna, 1 under flip, "
+				 "före vblank 0–4/4–8/8–12/12– ms: 1/0/0/101; "
+				 "commit→flip snitt 14.66 ms, längst 14.67 ms; "
+				 "start efter fönstret snitt 0.02 ms, längst 2.00 ms"));
 	fclose(f);
 	free(buf);
 
@@ -1581,6 +1703,7 @@ int main(void)
 	crash_child(SIGSEGV);
 	test_loop();
 	test_repaint();
+	test_repaint_phase();
 	test_png();
 	test_uclamp();
 	test_orient_parse();
