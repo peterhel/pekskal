@@ -1476,11 +1476,33 @@ static void test_mouse_hover(void)
 		CHECK(st.touch[n + 10].y == 0);
 	}
 
+	/* Med '|skala=2' också: höjden räknas i appytans bildpunkter, sedan delas pekaren med 2. */
+	pk_wl_set_scale(S.wl, wc, 2);
+	pump(c, NULL);
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0 + 200, 9000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 9100000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	int m = -1, b = -1;
+	for (int i = 0; i < st.ntouch; i++) {
+		if (st.touch[i].type == TC_P_MOTION && m < 0)
+			m = i;
+		if (st.touch[i].type == TC_P_BUTTON && b < 0)
+			b = i;
+	}
+	CHECK(m >= 0 && b > m);
+	if (m >= 0)
+		CHECK(st.touch[m].x == 50 && st.touch[m].y == (300 - lift) / 2.0);
+
 	/* Appen döljs: pekaren som stod kvar lämnar. */
 	n = st.ntouch = 0;
 	pk_wl_show(S.wl, NULL);
 	pump(c, NULL);
 	PTR_SEQ(st, n, TC_P_LEAVE, -1, F);
+	pk_wl_set_scale(S.wl, wc, 1);
 	CHECK_EQ(tc_error(c), 0);
 	close_window(c);
 }
