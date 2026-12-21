@@ -13,6 +13,12 @@ void pk_damage_add(struct pk_damage *d, struct pk_rect r)
 	for (int i = 0; i < d->n; i++)
 		if (pk_rect_contains(d->r[i], r))
 			return;
+	/* Det r täcker målas inte två gånger. */
+	int n = 0;
+	for (int i = 0; i < d->n; i++)
+		if (!pk_rect_contains(r, d->r[i]))
+			d->r[n++] = d->r[i];
+	d->n = n;
 	if (d->n == PK_DAMAGE_MAX) {
 		struct pk_rect all = r;
 		for (int i = 0; i < d->n; i++)

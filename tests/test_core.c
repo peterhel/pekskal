@@ -103,6 +103,15 @@ static void test_rects(void)
 		all = pk_rect_union(all, d.r[k]);
 	CHECK(pk_rect_contains(all, (struct pk_rect){ 20 * (PK_DAMAGE_MAX + 2), 100, 2, 2 }));
 	CHECK(pk_rect_contains(all, a));
+	/* En rektangel som täcker tidigare skador ersätter dem: helskärm efter en liten ruta (klockan,
+	 * förra bildens skada) målas en gång, inte två. */
+	struct pk_damage e = { 0 };
+	pk_damage_add(&e, (struct pk_rect){ 2, 2, 3, 3 });
+	pk_damage_add(&e, (struct pk_rect){ 50, 50, 3, 3 });
+	pk_damage_add(&e, (struct pk_rect){ 100, 0, 3, 3 });
+	pk_damage_add(&e, (struct pk_rect){ 0, 0, 80, 80 });
+	CHECK_EQ(e.n, 2);
+	CHECK(e.r[0].x == 100 && e.r[1].w == 80);
 }
 
 #define RED pk_rgb(255, 0, 0)
