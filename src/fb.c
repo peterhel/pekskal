@@ -243,6 +243,35 @@ static void stream_row(uint32_t *d, const uint32_t *t, int n)
 #endif
 }
 
+/*
+ * Vid udda kvartsvarv är källans linje en kolumn: nu punkter med en hel rad emellan, var och en i
+ * en egen cachelinje (400 x 64 B vid 640x400, mer än Silvermonts L1 på 24 kB), så nästa kolumn
+ * hittar dem inte kvar. I stället läses alla kolumner i ci:s cachelinje (upp till 16) på en gång,
+ * till cols[c][j]: källan läses en gång per cachelinje, och de följande dst-raderna tar sin kolumn
+ * ur blocket. cols ligger utanför stacken (132 kB); bara de nu första punkterna per kolumn rörs.
+ */
+#define COLS 16 /* bildpunkter per cachelinje */
+static uint32_t cols[COLS][ROW_MAX + COLS]; /* + en cachelinje: kolumnerna i olika cache-set */
+
+/* cols[c][j] = källans punkt (b0 + c, y0 + j * d / stride), där b0 är början av ci:s cachelinje. */
+static void read_cols(const struct pk_fb *src, int ci, int y0, long d, int nu, int *b0, int *bn)
+{
+	int b = ci - (int)((uintptr_t)(src->px + ci) % 64 / sizeof(uint32_t));
+	b = b < 0 ? 0 : b;
+	int n = src->w - b < COLS ? src->w - b : COLS;
+	const uint32_t *s = src->px + (long)y0 * src->stride + b;
+	if (n == COLS) {
+		for (int j = 0; j < nu; j++, s += d)
+			for (int c = 0; c < COLS; c++)
+				cols[c][j] = s[c];
+	} else {
+		for (int j = 0; j < nu; j++, s += d)
+			for (int c = 0; c < n; c++)
+				cols[c][j] = s[c];
+	}
+	*b0 = b, *bn = n;
+}
+
 static void blit_scaled_rows(struct pk_fb *dst, int dx, int dy, const struct pk_fb *src, int sw, int sh,
 			     struct pk_rect sr, int q)
 {
@@ -288,7 +317,7 @@ static void blit_scaled_rows(struct pk_fb *dst, int dx, int dy, const struct pk_
 		for (int p = 0; p < dw; p++)
 			off[p] = (int)(scale_map(rev ? first - p : first + p, an, ad) * step);
 	}
-	int prev = -1;
+	int prev = -1, b0 = 0, bn = 0;
 	for (int r = 0; r < dh; r++) {
 		int ci = scale_map(crev ? c0 + dh - 1 - r : c0 + r, cn, cd);
 		if (ci != prev) {
@@ -299,11 +328,14 @@ static void blit_scaled_rows(struct pk_fb *dst, int dx, int dy, const struct pk_
 					t[p] = base[off[p]];
 			} else if (!rev && step == 1) { /* q = 0: källraden är redan i ordning */
 				scale_row_int(t, base + first / k, v0, dw, k);
-			} else {
-				const uint32_t *s = base + first / k * step;
-				long d = rev ? -step : step;
+			} else if (odd) { /* källans kolumn ci, ur ett block med dess cachelinje */
+				if (ci < b0 || ci >= b0 + bn)
+					read_cols(src, ci, first / k, rev ? -step : step, nu, &b0, &bn);
+				scale_row_int(t, cols[ci - b0], v0, dw, k);
+			} else { /* q = 2: källraden baklänges */
+				const uint32_t *s = base + first / k;
 				for (int j = 0; j < nu; j++)
-					u[j] = s[j * d];
+					u[j] = s[-j];
 				scale_row_int(t, u, v0, dw, k);
 			}
 		}
