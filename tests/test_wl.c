@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <math.h>
 #include <pwd.h>
 #include <signal.h>
 #include <sys/resource.h>
@@ -1678,6 +1679,251 @@ static void test_mouse_hover(void)
 	CHECK(strstr(logbuf, ": högerklick\n"));
 	CHECK(strstr(logbuf, "mus hover: 100 ms: två fingrar, högerklick\n"));
 	CHECK(strstr(logbuf, ": två fingrar, drag\n"));
+	free(logbuf);
+	CHECK_EQ(tc_error(c), 0);
+	close_window(c);
+}
+
+/* PK_MOUSE_PAD: faktorn för en förflyttning (dx, dy) bildpunkter på dt µs med faktorn f, som i
+ * servern (107 mm på 800 bildpunkter). */
+static double pad_gain(int dx, int dy, uint64_t dt, double f)
+{
+	double v = sqrt((double)dx * dx + (double)dy * dy) * 107 / SCREEN_W * 1e6 / dt;
+	return f * fmin(1 + v / PK_WL_PAD_ACCEL_MMS, PK_WL_PAD_ACCEL_MAX);
+}
+
+static bool near(double a, double b)
+{
+	return fabs(a - b) < 0.05;
+}
+
+/* Finger slot från (x, y) (där det står vid tiden t) dx, dy i steps lika steg, ett per dt µs, som
+ * pekskärmen skickar ett svep. */
+static void swipe(int slot, int x, int y, int dx, int dy, uint64_t t, uint64_t dt, int steps)
+{
+	for (int i = 1; i <= steps; i++) {
+		struct pk_touch_event ev = { PK_TOUCH_MOTION, slot, x + dx * i / steps, y + dy * i / steps, t + dt * i };
+		CHECK(pk_wl_touch(S.wl, &ev));
+	}
+}
+
+/* Index för den sista händelsen av typen type i st, -1 = ingen. */
+static int last_of(const struct tc_state *st, int type)
+{
+	int m = -1;
+	for (int i = 0; i < st->ntouch; i++)
+		if (st->touch[i].type == type)
+			m = i;
+	return m;
+}
+
+/* Styrplatta ('|mus=styr', PK_MOUSE_PAD): pekaren hoppar aldrig till fingret. Den börjar mitt i
+ * appytan, ett svep flyttar den relativt (snabbare svep längre, högst dubbelt) inom appytan, ett
+ * tryck klickar där pekaren stod (darret räknas inte), ett svep klickar aldrig; långt tryck och
+ * två fingrar som i PK_MOUSE_HOVER, men draget med två fingrar flyttar pekaren relativt. Faktorn
+ * (arg i tiondelar) och skalan. Varje gest blir en rad i loggen. */
+static void test_mouse_pad(void)
+{
+	struct tc_state st;
+	struct tc *c = connect_client_flags(&st, TC_POINTER);
+	CHECK(c != NULL);
+	if (!c)
+		return;
+	char *logbuf = NULL;
+	size_t loglen = 0;
+	FILE *log = open_memstream(&logbuf, &loglen);
+	pk_wl_set_mouse_log(S.wl, log);
+	struct wl_client *wc = last_client;
+	pk_wl_set_mouse(S.wl, wc, PK_MOUSE_PAD, 0);
+	pump(c, NULL);
+	CHECK(st.seat_caps & WL_SEAT_CAPABILITY_POINTER);
+	CHECK(!(st.seat_caps & WL_SEAT_CAPABILITY_TOUCH));
+	tc_make_toplevel(c);
+	pump(c, NULL);
+	tc_draw(c, app_rect.w, app_rect.h, 0xff0000ff, 0, 0, app_rect.w, app_rect.h);
+	pump(c, NULL);
+	const int x0 = 100, y0 = app_rect.y + 100, mm4 = 4 * SCREEN_W / 107;
+	const double cx = app_rect.w / 2, cy = app_rect.h / 2;
+
+	/* Långsamt svep (20 mm/s): enter mitt i appytan, inte där fingret är, och ingen motion förrän
+	 * fingret rör sig; sedan fingrets förflyttning, nästan 1:1. Ingen knapp, ingen leave. */
+	int n = st.ntouch = 0;
+	struct pk_touch_event ev = { PK_TOUCH_DOWN, 0, x0, y0, 1000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	swipe(0, x0, y0, 60, 18, 1000000, 70000, 6);
+	ev = (struct pk_touch_event){ PK_TOUCH_UP, 0, x0 + 60, y0 + 18, 1420000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1,
+		F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F);
+	double g = pad_gain(10, 3, 70000, 1), px = cx + 60 * g, py = cy + 18 * g;
+	CHECK(g > 1.05 && g < 1.15);
+	if (st.ntouch == n + 14) {
+		CHECK(st.touch[n].x == cx && st.touch[n].y == cy);
+		CHECK(near(st.touch[n + 12].x, px) && near(st.touch[n + 12].y, py));
+		px = st.touch[n + 12].x;
+		py = st.touch[n + 12].y;
+	}
+
+	/* Tryck någon helt annanstans som darrar 4 mm: ingen enter, darret flyttar pekaren lite,
+	 * men klicket (motion, ned en bildruta senare, upp) går där pekaren stod. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0 + 300, y0 + 400, 3000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + 300 + mm4, y0 + 400, 3050000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 3000000 + (PK_WL_TAP_MS - 50) * 1000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F);
+	bool motion_first;
+	int frames = sample_click(c, &st, n, &motion_first);
+	CHECK(motion_first);
+	CHECK(frames >= PK_WL_CLICK_HOLD_MS / 16 - 1);
+	PTR_SEQ(st, n, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F, TC_P_BUTTON, 1, F, TC_P_BUTTON, 0, F);
+	CHECK(st.touch[n].x > px + mm4 && st.touch[n].y == py);
+	CHECK(st.touch[n + 2].x == px && st.touch[n + 2].y == py);
+
+	/* Kort svep som står still på slutet: inget klick (som en styrplatta). Snabbare svep tar
+	 * pekaren längre: 8 mm på 80 ms är 100 mm/s, faktorn 1,5. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 3500000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 - 60, y0, 3580000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 3580000 + PK_WL_STILL_MS * 1000 + 10000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump_click(c);
+	PTR_SEQ(st, n, TC_P_MOTION, -1, F);
+	g = pad_gain(60, 0, 80000, 1);
+	CHECK(g > 1.45 && g < 1.55);
+	CHECK(near(st.touch[n].x, px - 60 * g) && st.touch[n].y == py);
+	px = st.touch[n].x;
+
+	/* Mycket snabbt: högst dubbelt. Och pekaren stannar vid appytans kanter. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 4000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + 30, y0, 4005000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 + 700, y0 - 900, 4100000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F);
+	if (st.ntouch == n + 4) {
+		CHECK(near(st.touch[n].x, px + 60));
+		CHECK(st.touch[n + 2].x == app_rect.w - 1 && st.touch[n + 2].y == 0);
+	}
+	px = app_rect.w - 1;
+	py = 0;
+
+	/* Långt tryck: högerklick där pekaren står. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0 + 300, 5000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0, y0 + 300, 5000000 + PK_WL_LONG_PRESS_MS * 1000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us += 100000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump_click(c);
+	PTR_SEQ(st, n, TC_P_MOTION, -1, F, TC_P_BUTTON, 3, F, TC_P_BUTTON, 2, F, TC_P_MOTION, -1, F);
+	CHECK(st.touch[n].x == px && st.touch[n].y == py);
+
+	/* Tryck med två fingrar: högerklick där pekaren står. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 6000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	struct pk_touch_event ev2 = { PK_TOUCH_DOWN, 1, x0 + 100, y0, 6020000 };
+	CHECK(pk_wl_touch(S.wl, &ev2));
+	ev2.type = PK_TOUCH_UP;
+	ev2.t_us = 6100000;
+	CHECK(pk_wl_touch(S.wl, &ev2));
+	ev.type = PK_TOUCH_UP;
+	ev.t_us = 6110000;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump_click(c);
+	PTR_SEQ(st, n, TC_P_MOTION, -1, F, TC_P_BUTTON, 3, F, TC_P_BUTTON, 2, F);
+	CHECK(st.touch[n].x == px && st.touch[n].y == py);
+
+	/* Svep med två fingrar: vänster ned när det andra rört sig, pekaren flyttas relativt efter
+	 * det första, vänster upp när det lyfts. */
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 7000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev2 = (struct pk_touch_event){ PK_TOUCH_DOWN, 1, x0 + 100, y0, 7010000 };
+	CHECK(pk_wl_touch(S.wl, &ev2));
+	ev2 = (struct pk_touch_event){ PK_TOUCH_MOTION, 1, x0 + 140, y0 + 40, 7050000 };
+	CHECK(pk_wl_touch(S.wl, &ev2));
+	ev = (struct pk_touch_event){ PK_TOUCH_MOTION, 0, x0 - 40, y0 + 40, 7900000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev));
+	ev2.type = PK_TOUCH_UP;
+	CHECK(pk_wl_touch(S.wl, &ev2));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_BUTTON, 1, F, TC_P_MOTION, -1, F, TC_P_BUTTON, 0, F);
+	g = pad_gain(40, 40, 900000, 1);
+	if (st.ntouch == n + 6) {
+		CHECK(near(st.touch[n + 2].x, px - 40 * g) && near(st.touch[n + 2].y, 40 * g));
+		px = st.touch[n + 2].x;
+		py = st.touch[n + 2].y;
+	}
+
+	/* Faktorn 1,5 ('|mus=styr:1.5'): nytt läge, pekaren lämnar och kommer tillbaka där den
+	 * stod. */
+	pk_wl_set_mouse(S.wl, wc, PK_MOUSE_PAD, 15);
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 8000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	swipe(0, x0, y0, -120, 0, 8000000, 50000, 6);
+	ev = (struct pk_touch_event){ PK_TOUCH_UP, 0, x0 - 120, y0, 8300000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	PTR_SEQ(st, n, TC_P_LEAVE, -1, F, TC_P_ENTER, -1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1,
+		F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F);
+	if (st.ntouch == n + 16) {
+		CHECK(st.touch[n + 2].x == px && st.touch[n + 2].y == py);
+		CHECK(near(st.touch[n + 14].x, px - 120 * pad_gain(20, 0, 50000, 1.5)));
+	}
+
+	/* '|skala=2': pekaren hålls inom den halva appytan och rör sig hälften så långt i
+	 * klientens bildpunkter. */
+	pk_wl_set_scale(S.wl, wc, 2);
+	pump(c, NULL);
+	n = st.ntouch = 0;
+	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 10000000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	swipe(0, x0, y0, -40, 0, 10000000, 50000, 4);
+	ev = (struct pk_touch_event){ PK_TOUCH_UP, 0, x0 - 40, y0, 10200000 };
+	CHECK(pk_wl_touch(S.wl, &ev));
+	pump(c, NULL);
+	int m = last_of(&st, TC_P_ENTER), k = last_of(&st, TC_P_MOTION);
+	CHECK(m >= 0 && k > m);
+	if (m >= 0 && k > m) {
+		CHECK(st.touch[m].x == app_rect.w / 2 - 1);
+		CHECK(near(st.touch[k].x, app_rect.w / 2 - 1 - 40 * pad_gain(10, 0, 50000, 1.5) / 2));
+	}
+	pk_wl_set_scale(S.wl, wc, 1);
+
+	/* En rad per gest, utan "still" (ett svep klickar aldrig). */
+	pk_wl_set_mouse_log(S.wl, NULL);
+	fclose(log);
+	int lines = 0;
+	for (const char *p = logbuf; *p; p++)
+		lines += *p == '\n';
+	CHECK_EQ(lines, 9);
+	CHECK(strstr(logbuf, "mus styr: 420 ms, 8.4 mm (längst 8.4 mm): svep\n"));
+	CHECK(strstr(logbuf, "mus styr: 400 ms, 3.9 mm (längst 3.9 mm): klick\n"));
+	CHECK(strstr(logbuf, "mus styr: 240 ms, 8.0 mm (längst 8.0 mm): svep\n"));
+	CHECK(strstr(logbuf, ": högerklick\n"));
+	CHECK(strstr(logbuf, "mus styr: 100 ms: två fingrar, högerklick\n"));
+	CHECK(strstr(logbuf, ": två fingrar, drag\n"));
+	CHECK(!strstr(logbuf, "still"));
 	free(logbuf);
 	CHECK_EQ(tc_error(c), 0);
 	close_window(c);
@@ -5623,6 +5869,7 @@ int main(void)
 	test_fullscreen();
 	test_mouse();
 	test_mouse_hover();
+	test_mouse_pad();
 	test_landscape();
 	test_subsurface();
 	test_subsurface_review();

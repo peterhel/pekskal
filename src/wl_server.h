@@ -40,7 +40,9 @@
  * PK_WL_STILL_MS. Ett klick i musläge (båda): motion, knappen ned PK_WL_CLICK_GAP_MS senare (en
  * bildruta) och upp PK_WL_CLICK_HOLD_MS efter det, så att en klient som läser knappens tillstånd
  * en gång per bildruta (Beneath a Steel Skys kontrollpanel) ser den nere. PK_WL_LIFT_MM:
- * '|mus=höjd'. */
+ * '|mus=höjd'. PK_MOUSE_PAD: fingrets förflyttning gånger faktorn (tiondelar, PK_WL_PAD_GAIN utan
+ * ':F', högst PK_WL_PAD_GAIN_MAX), och gånger 1 + v / PK_WL_PAD_ACCEL_MMS där v är fingrets fart
+ * i mm/s, högst PK_WL_PAD_ACCEL_MAX gånger. */
 #define PK_WL_LONG_PRESS_MS 500
 #define PK_WL_SLOP_MM 3
 #define PK_WL_TAP_MS 450
@@ -50,12 +52,17 @@
 #define PK_WL_CLICK_HOLD_MS 100
 #define PK_WL_LIFT_MM 10
 #define PK_WL_LIFT_MAX_MM 40
+#define PK_WL_PAD_GAIN 10
+#define PK_WL_PAD_GAIN_MAX 50
+#define PK_WL_PAD_ACCEL_MMS 200
+#define PK_WL_PAD_ACCEL_MAX 2
 
 /* Musläge för en klient (pk_wl_set_mouse). */
 enum pk_mouse {
 	PK_MOUSE_OFF,
 	PK_MOUSE_HOVER, /* '|mus': svep flyttar pekaren, tryck klickar */
 	PK_MOUSE_DRAG,  /* '|mus=drag': svep drar med vänster knapp nere */
+	PK_MOUSE_PAD,   /* '|mus=styr': styrplatta, svep flyttar pekaren relativt */
 };
 
 struct pk_wl;
@@ -190,8 +197,14 @@ void pk_wl_configure(struct pk_wl *wl);
  * (direkt). Ett kort svep (släppt inom PK_WL_TAP_MS) klickar om fingret stod still de sista
  * PK_WL_STILL_MS, ett längre svep klickar inte. Två fingrar: släpps det första utan att något rört sig är det ett
  * högerklick; rör sig något av dem är det ett drag med vänster knapp nere, pekaren efter det
- * första fingret, tills ett av dem lyfts. lift_mm > 0: pekaren hamnar så många mm ovanför
+ * första fingret, tills ett av dem lyfts. arg (lift_mm) > 0: pekaren hamnar så många mm ovanför
  * fingret (i appens upp), så att fingret inte skymmer det som pekas på.
+ *
+ * PK_MOUSE_PAD: som en styrplatta. Pekaren hoppar aldrig till fingret: den står där den stod (mitt
+ * i appytan första gången) och ett svep lägger till fingrets förflyttning, gånger arg / 10
+ * (PK_WL_PAD_GAIN om 0) och lätt acceleration, inom appytan. Ett tryck (som i PK_MOUSE_HOVER, men
+ * ett svep klickar aldrig) klickar där pekaren stod när fingret gick ned, långt tryck och två
+ * fingrar som i PK_MOUSE_HOVER, men under ett drag med två fingrar flyttas pekaren relativt.
  *
  * PK_MOUSE_DRAG: ett kort tryck är ett vänsterklick där fingret gick ned, ett som ligger still
  * PK_WL_LONG_PRESS_MS ett högerklick (direkt, fingret är fortfarande nere), och ett som rör sig
@@ -203,7 +216,7 @@ void pk_wl_configure(struct pk_wl *wl);
  * väntar. Under klicket står pekaren still hos klienten (motion dit fingret gått när det är
  * klart); går ett nytt finger ned, döljs klienten eller byts läget görs det klart direkt.
  */
-void pk_wl_set_mouse(struct pk_wl *wl, struct wl_client *c, enum pk_mouse mode, int lift_mm);
+void pk_wl_set_mouse(struct pk_wl *wl, struct wl_client *c, enum pk_mouse mode, int arg);
 /* Logga varje gest i musläge (tid, rörelse i mm, beslut) till f, en rad per gest; NULL = inte
  * (standard). main sätter stderr med --verbose. */
 void pk_wl_set_mouse_log(struct pk_wl *wl, FILE *f);
