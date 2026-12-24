@@ -25,6 +25,7 @@
 #define PK_WL_SERVER_H
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <sys/types.h>
 
@@ -33,11 +34,20 @@
 #include "touch.h"
 
 /* Musläge: ett tryck som ligger still så här länge blir ett högerklick; ett som rör sig så här
- * långt har rört sig (ett drag, eller i PK_MOUSE_HOVER ingen klick); i PK_MOUSE_HOVER är ett
- * tryck som släpps innan PK_WL_TAP_MS ett klick. PK_WL_LIFT_MM: '|mus=höjd'. */
+ * långt har rört sig (ett drag, eller i PK_MOUSE_HOVER med två fingrar). PK_MOUSE_HOVER med ett
+ * finger: ett tryck som släpps innan PK_WL_TAP_MS och inte rört sig PK_WL_TAP_SLOP_MM är ett
+ * klick, och ett kort svep också om fingret stod still (inom PK_WL_TAP_SLOP_MM) de sista
+ * PK_WL_STILL_MS. Ett klick i musläge (båda): motion, knappen ned PK_WL_CLICK_GAP_MS senare (en
+ * bildruta) och upp PK_WL_CLICK_HOLD_MS efter det, så att en klient som läser knappens tillstånd
+ * en gång per bildruta (Beneath a Steel Skys kontrollpanel) ser den nere. PK_WL_LIFT_MM:
+ * '|mus=höjd'. */
 #define PK_WL_LONG_PRESS_MS 500
 #define PK_WL_SLOP_MM 3
-#define PK_WL_TAP_MS 300
+#define PK_WL_TAP_MS 450
+#define PK_WL_TAP_SLOP_MM 5
+#define PK_WL_STILL_MS 150
+#define PK_WL_CLICK_GAP_MS 16
+#define PK_WL_CLICK_HOLD_MS 100
 #define PK_WL_LIFT_MM 10
 #define PK_WL_LIFT_MAX_MM 40
 
@@ -175,18 +185,28 @@ void pk_wl_configure(struct pk_wl *wl);
  *
  * PK_MOUSE_HOVER: pekaren följer fingret utan knapp och stannar där när fingret lyfts (ingen
  * leave förrän klienten döljs, avbryts eller får en ny toplevel). Ett tryck flyttar först
- * pekaren dit (motion); släpps det inom PK_WL_TAP_MS utan att ha rört sig PK_WL_SLOP_MM är det
- * ett vänsterklick där pekaren är, ligger det still PK_WL_LONG_PRESS_MS ett högerklick (direkt).
- * Ett svep klickar inte. Två fingrar: släpps det första utan att något rört sig är det ett
+ * pekaren dit (motion); släpps det inom PK_WL_TAP_MS utan att ha rört sig PK_WL_TAP_SLOP_MM är
+ * det ett vänsterklick där pekaren är, ligger det still PK_WL_LONG_PRESS_MS ett högerklick
+ * (direkt). Ett kort svep (släppt inom PK_WL_TAP_MS) klickar om fingret stod still de sista
+ * PK_WL_STILL_MS, ett längre svep klickar inte. Två fingrar: släpps det första utan att något rört sig är det ett
  * högerklick; rör sig något av dem är det ett drag med vänster knapp nere, pekaren efter det
  * första fingret, tills ett av dem lyfts. lift_mm > 0: pekaren hamnar så många mm ovanför
  * fingret (i appens upp), så att fingret inte skymmer det som pekas på.
  *
  * PK_MOUSE_DRAG: ett kort tryck är ett vänsterklick där fingret gick ned, ett som ligger still
  * PK_WL_LONG_PRESS_MS ett högerklick (direkt, fingret är fortfarande nere), och ett som rör sig
- * PK_WL_SLOP_MM ett drag med vänster knapp nere. Enter och leave runt varje tryck som annars.
+ * PK_WL_SLOP_MM ett drag med vänster knapp nere. Enter och leave runt varje tryck som annars
+ * (leave först när klicket är klart).
+ *
+ * Båda: ett klick är motion till pekarens läge, knappen ned en bildruta (PK_WL_CLICK_GAP_MS)
+ * senare och upp PK_WL_CLICK_HOLD_MS efter det, var och en med sin frame, utan att loopen
+ * väntar. Under klicket står pekaren still hos klienten (motion dit fingret gått när det är
+ * klart); går ett nytt finger ned, döljs klienten eller byts läget görs det klart direkt.
  */
 void pk_wl_set_mouse(struct pk_wl *wl, struct wl_client *c, enum pk_mouse mode, int lift_mm);
+/* Logga varje gest i musläge (tid, rörelse i mm, beslut) till f, en rad per gest; NULL = inte
+ * (standard). main sätter stderr med --verbose. */
+void pk_wl_set_mouse_log(struct pk_wl *wl, FILE *f);
 /*
  * Klienten c i skala n ('|skala=N' i applistan, 1..PK_WL_SCALE_MAX): den får configure och
  * wl_output i appytans storlek delad med n (avrundat nedåt), dess bild skalas upp n gånger med

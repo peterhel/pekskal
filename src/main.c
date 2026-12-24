@@ -1163,6 +1163,8 @@ int main(int argc, char **argv)
 	if (!s.wl)
 		goto out;
 	enable_dmabuf(&s);
+	if (verbose)
+		pk_wl_set_mouse_log(s.wl, stderr);
 	int listen = pk_wl_listen_default(s.wl, socket);
 	if (listen < 0) {
 		fprintf(stderr, "pekskal: kunde inte öppna wayland-socketen %s i XDG_RUNTIME_DIR (%s)\n",

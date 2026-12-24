@@ -1,6 +1,7 @@
 #include "wl_server.h"
 
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -132,6 +133,18 @@ struct pk_wl {
 	bool ptr_moved, ptr_right;
 	int ptr_x0, ptr_y0, ptr_lift;
 	uint64_t ptr_t0;
+	/* PK_MOUSE_HOVER med ett finger: var och när det senast rörde sig PK_WL_TAP_SLOP_MM (där det
+	 * gick ned från början), och längsta avståndet från där det gick ned i kvadrat. */
+	int ptr_ax, ptr_ay;
+	uint64_t ptr_at;
+	int64_t ptr_far2;
+	/* Ett klick som pågår (click_step): steg 0 inget, 1 motion skickad, 2 knappen nere; knappen;
+	 * pekaren har flyttats under tiden; leave väntar på klicket. */
+	uint8_t click_stage;
+	uint32_t click_btn;
+	bool click_moved, click_leave;
+	struct wl_event_source *click_timer;
+	FILE *mouse_log; /* pk_wl_set_mouse_log */
 	/* PK_MOUSE_HOVER med två fingrar: det andra (-1 = inget) och var det gick ned, att det har
 	 * varit två i den här gesten, och att den är slut (ett av dem har lyfts). ptr_sx, ptr_sy: var
 	 * det första fingret är nu (skärm). */
@@ -173,6 +186,7 @@ struct pk_wl {
 static int on_frame_timer(void *data);
 static int on_hidden_timer(void *data);
 static int on_long_timer(void *data);
+static int on_click_timer(void *data);
 
 static uint32_t now_ms(void)
 {
@@ -711,29 +725,84 @@ static void send_pointer(struct pk_wl *wl, enum ptr_ev what, uint32_t t, uint32_
 	}
 }
 
-static void click(struct pk_wl *wl, uint32_t t, uint32_t button)
+/*
+ * Ett klick i musläge går i steg med click_timer: motion till pekarens läge (click), knappen ned
+ * PK_WL_CLICK_GAP_MS senare och upp PK_WL_CLICK_HOLD_MS efter det. Under tiden står pekaren
+ * still hos klienten (ptr_move sparar bara läget), och en leave efter klicket väntar
+ * (click_leave). finish_click gör resten av klicket direkt.
+ */
+static void click_step(struct pk_wl *wl, bool now)
 {
-	send_pointer(wl, P_BUTTON, t, button, true);
-	send_pointer(wl, P_BUTTON, t, button, false);
+	uint32_t t = now_ms();
+	if (wl->click_stage == 1) {
+		send_pointer(wl, P_BUTTON, t, wl->click_btn, true);
+		wl->click_stage = 2;
+		if (!now) {
+			wl_event_source_timer_update(wl->click_timer, PK_WL_CLICK_HOLD_MS);
+			return;
+		}
+	}
+	if (wl->click_stage == 2) {
+		send_pointer(wl, P_BUTTON, t, wl->click_btn, false);
+		wl->click_stage = 0;
+		wl->click_btn = 0;
+		wl_event_source_timer_update(wl->click_timer, 0);
+		if (wl->click_moved)
+			send_pointer(wl, P_MOTION, t, 0, false);
+		wl->click_moved = false;
+	}
 }
 
-/* Pekaren lämnar ytan den står på (om någon). */
+static void ptr_leave(struct pk_wl *wl, uint32_t t);
+
+static void finish_click(struct pk_wl *wl)
+{
+	click_step(wl, true);
+	if (wl->click_leave)
+		ptr_leave(wl, now_ms());
+}
+
+static int on_click_timer(void *data)
+{
+	struct pk_wl *wl = data;
+	click_step(wl, false);
+	if (!wl->click_stage && wl->click_leave)
+		ptr_leave(wl, now_ms());
+	return 0;
+}
+
+/* Ett klick (knappen button) där pekaren är, i steg (click_step). */
+static void click(struct pk_wl *wl, uint32_t t, uint32_t button)
+{
+	finish_click(wl);
+	if (!wl->ptr_surf)
+		return;
+	send_pointer(wl, P_MOTION, t, 0, false);
+	wl->click_btn = button;
+	wl->click_stage = 1;
+	wl_event_source_timer_update(wl->click_timer, PK_WL_CLICK_GAP_MS);
+}
+
+/* Pekaren lämnar ytan den står på (om någon), med ett klick som pågår gjort klart först. */
 static void ptr_leave(struct pk_wl *wl, uint32_t t)
 {
+	wl->click_leave = false;
+	click_step(wl, true);
 	send_pointer(wl, P_LEAVE, t, 0, false);
 	wl->ptr_surf = NULL;
 }
 
 /* Trycket som är pekaren tar slut: vänster knapp upp om den är nere, leave (utom när pekaren
- * står kvar, stay). */
+ * står kvar, stay; pågår ett klick lämnar pekaren när det är klart). */
 static void end_pointer(struct pk_wl *wl, uint32_t t, bool stay)
 {
-	if (wl->ptr_left)
+	if (wl->ptr_left && !wl->click_stage) /* ett klick släpper sin knapp själv */
 		send_pointer(wl, P_BUTTON, t, BTN_LEFT, false);
-	if (!stay)
+	if (!stay && wl->click_stage)
+		wl->click_leave = true;
+	else if (!stay)
 		ptr_leave(wl, t);
 	wl->ptr_slot = -1;
-	wl->ptr_left = false;
 	wl_event_source_timer_update(wl->long_timer, 0);
 }
 
@@ -747,9 +816,9 @@ static void cancel_touches(struct pk_wl *wl)
 	if (wl->ptr_slot >= 0) {
 		wl->owned[wl->ptr_slot] = false;
 		end_pointer(wl, now_ms(), false);
-	} else if (wl->ptr_surf) {
-		ptr_leave(wl, now_ms());
 	}
+	if (wl->ptr_surf)
+		ptr_leave(wl, now_ms()); /* också efter ett klick som pågår */
 	bool any = false;
 	for (int i = 0; i < PK_TOUCH_SLOTS; i++) {
 		any |= wl->owned[i];
@@ -2070,7 +2139,11 @@ static void on_client_destroy(struct wl_listener *l, void *data)
 		wl->ptr_slot = wl->ptr_slot2 = -1;
 		wl->ptr_surf = NULL;
 		wl->ptr_left = false;
+		wl->click_stage = 0;
+		wl->click_btn = 0;
+		wl->click_moved = wl->click_leave = false;
 		wl_event_source_timer_update(wl->long_timer, 0);
+		wl_event_source_timer_update(wl->click_timer, 0);
 		wl->shown = NULL;
 		recompose_all(wl);
 	}
@@ -2161,7 +2234,8 @@ struct pk_wl *pk_wl_create(struct pk_comp *comp, struct pk_display *disp, int w_
 	wl->frame_timer = wl_event_loop_add_timer(wl->el, on_frame_timer, wl);
 	wl->hidden_timer = wl_event_loop_add_timer(wl->el, on_hidden_timer, wl);
 	wl->long_timer = wl_event_loop_add_timer(wl->el, on_long_timer, wl);
-	if (!wl->frame_timer || !wl->hidden_timer || !wl->long_timer || wl_display_init_shm(wl->dpy) ||
+	wl->click_timer = wl_event_loop_add_timer(wl->el, on_click_timer, wl);
+	if (!wl->frame_timer || !wl->hidden_timer || !wl->long_timer || !wl->click_timer || wl_display_init_shm(wl->dpy) ||
 	    !wl_global_create(wl->dpy, &wl_compositor_interface, COMPOSITOR_VERSION, wl, bind_compositor) ||
 	    !wl_global_create(wl->dpy, &wl_output_interface, OUTPUT_VERSION, wl, bind_output) ||
 	    !wl_global_create(wl->dpy, &wl_seat_interface, SEAT_VERSION, wl, bind_seat) ||
@@ -2193,6 +2267,8 @@ void pk_wl_destroy(struct pk_wl *wl)
 			wl_event_source_remove(wl->hidden_timer);
 		if (wl->long_timer)
 			wl_event_source_remove(wl->long_timer);
+		if (wl->click_timer)
+			wl_event_source_remove(wl->click_timer);
 		wl_display_destroy(wl->dpy);
 	}
 	pk_dmabuf_destroy(wl->dmabuf);
@@ -2505,6 +2581,11 @@ void pk_wl_set_scale(struct pk_wl *wl, struct wl_client *c, int n)
 	configure_all(cl);
 }
 
+void pk_wl_set_mouse_log(struct pk_wl *wl, FILE *f)
+{
+	wl->mouse_log = f;
+}
+
 /* Har den visade klienten något i listan (wl->touches, wl->pointers)? */
 static bool shown_has(struct pk_wl *wl, struct wl_list *l)
 {
@@ -2519,6 +2600,10 @@ static void ptr_move(struct pk_wl *wl, uint32_t t, wl_fixed_t x, wl_fixed_t y)
 {
 	wl->ptr_x = x;
 	wl->ptr_y = y;
+	if (wl->click_stage) {
+		wl->click_moved = true; /* klicket står still, motion hit när det är klart */
+		return;
+	}
 	send_pointer(wl, P_MOTION, t, 0, false);
 }
 
@@ -2529,11 +2614,55 @@ static int mm_px(struct pk_wl *wl, int mm)
 	return wl->w_mm > 0 ? mm * fb->w / wl->w_mm : 0;
 }
 
-/* Har ett finger rört sig (dx, dy) PK_WL_SLOP_MM? */
+/* Har ett finger rört sig (dx, dy) mm millimeter? */
+static bool past_mm(struct pk_wl *wl, int dx, int dy, int mm)
+{
+	int64_t slop = mm_px(wl, mm);
+	return (int64_t)dx * dx + (int64_t)dy * dy >= slop * slop;
+}
+
 static bool past_slop(struct pk_wl *wl, int dx, int dy)
 {
-	int64_t slop = mm_px(wl, PK_WL_SLOP_MM);
-	return (int64_t)dx * dx + (int64_t)dy * dy >= slop * slop;
+	return past_mm(wl, dx, dy, PK_WL_SLOP_MM);
+}
+
+/* Avståndet d2 (bildpunkter i kvadrat) i mm. */
+static double px2_mm(struct pk_wl *wl, int64_t d2)
+{
+	int w = pk_display_back(wl->disp)->w;
+	return w > 0 ? sqrt((double)d2) * wl->w_mm / w : 0;
+}
+
+/* En gest i musläge är avgjord: en rad i loggen (pk_wl_set_mouse_log) med fingrets tid, hur
+ * långt det kom från där det gick ned (ett finger) och hur länge det sedan stått still (ett
+ * finger i PK_MOUSE_HOVER), och beslutet. */
+static void mouse_log(struct pk_wl *wl, const struct pk_touch_event *ev, const char *what)
+{
+	if (!wl->mouse_log)
+		return;
+	int64_t dx = ev->x - wl->ptr_x0, dy = ev->y - wl->ptr_y0;
+	fprintf(wl->mouse_log, "mus %s: %llu ms", wl->ptr_mode == PK_MOUSE_HOVER ? "hover" : "drag",
+		(unsigned long long)(ev->t_us - wl->ptr_t0) / 1000);
+	if (!wl->ptr_two)
+		fprintf(wl->mouse_log, ", %.1f mm (längst %.1f mm)", px2_mm(wl, dx * dx + dy * dy), px2_mm(wl, wl->ptr_far2));
+	if (wl->ptr_mode == PK_MOUSE_HOVER && !wl->ptr_two)
+		fprintf(wl->mouse_log, ", still %llu ms", (unsigned long long)(ev->t_us - wl->ptr_at) / 1000);
+	fprintf(wl->mouse_log, ": %s\n", what);
+	fflush(wl->mouse_log);
+}
+
+/* Ett finger som är pekaren rörde sig till ev: längsta avståndet, och (PK_MOUSE_HOVER) var det
+ * senast rörde sig PK_WL_TAP_SLOP_MM. */
+static void ptr_track(struct pk_wl *wl, const struct pk_touch_event *ev)
+{
+	int64_t dx = ev->x - wl->ptr_x0, dy = ev->y - wl->ptr_y0;
+	if (dx * dx + dy * dy > wl->ptr_far2)
+		wl->ptr_far2 = dx * dx + dy * dy;
+	if (past_mm(wl, ev->x - wl->ptr_ax, ev->y - wl->ptr_ay, PK_WL_TAP_SLOP_MM)) {
+		wl->ptr_ax = ev->x;
+		wl->ptr_ay = ev->y;
+		wl->ptr_at = ev->t_us;
+	}
 }
 
 /*
@@ -2559,9 +2688,10 @@ static void ptr_down(struct pk_wl *wl, struct surf *s, const struct pk_touch_eve
 	if (wl->ptr_mode == PK_MOUSE_HOVER)
 		send_pointer(wl, P_MOTION, t, 0, false);
 	wl->ptr_moved = wl->ptr_right = wl->ptr_two = wl->ptr_done = false;
-	wl->ptr_x0 = wl->ptr_sx = ev->x;
-	wl->ptr_y0 = wl->ptr_sy = ev->y;
-	wl->ptr_t0 = ev->t_us;
+	wl->ptr_x0 = wl->ptr_sx = wl->ptr_ax = ev->x;
+	wl->ptr_y0 = wl->ptr_sy = wl->ptr_ay = ev->y;
+	wl->ptr_t0 = wl->ptr_at = ev->t_us;
+	wl->ptr_far2 = 0;
 	wl_event_source_timer_update(wl->long_timer, PK_WL_LONG_PRESS_MS);
 }
 
@@ -2594,8 +2724,10 @@ static void mouse_ev(struct pk_wl *wl, const struct pk_touch_event *ev, wl_fixed
 	if (ev->type == PK_TOUCH_UP) {
 		if (!wl->ptr_moved && !wl->ptr_right)
 			click(wl, t, BTN_LEFT);
+		mouse_log(wl, ev, wl->ptr_right ? "högerklick" : wl->ptr_moved ? "drag" : "klick");
 		return;
 	}
+	ptr_track(wl, ev);
 	if (!wl->ptr_moved) {
 		if (!past_slop(wl, ev->x - wl->ptr_x0, ev->y - wl->ptr_y0))
 			return; /* pekaren står kvar där fingret gick ned */
@@ -2621,6 +2753,25 @@ static void two_down(struct pk_wl *wl, const struct pk_touch_event *ev)
 	wl_event_source_timer_update(wl->long_timer, 0);
 }
 
+/* PK_MOUSE_HOVER, ett finger lyftes (ev): vänsterklick om trycket var kort och fingret inte rört
+ * sig, eller rört sig men sedan stått still PK_WL_STILL_MS. */
+static void hover_up(struct pk_wl *wl, const struct pk_touch_event *ev, uint32_t t)
+{
+	const char *what = "svep";
+	bool tap = false;
+	if (wl->ptr_right)
+		what = "högerklick";
+	else if (ev->t_us >= wl->ptr_t0 + PK_WL_TAP_MS * 1000ull)
+		what = wl->ptr_moved ? "svep" : "för långt för klick";
+	else if (!wl->ptr_moved)
+		what = "klick", tap = true;
+	else if (ev->t_us >= wl->ptr_at + PK_WL_STILL_MS * 1000ull)
+		what = "svep, still sedan: klick", tap = true;
+	if (tap)
+		click(wl, t, BTN_LEFT);
+	mouse_log(wl, ev, what);
+}
+
 /*
  * PK_MOUSE_HOVER efter DOWN, för båda fingrarna (x, y: pekarens läge om det är det första). Ett
  * finger: pekaren följer det; kort tryck utan rörelse = vänsterklick, långt = högerklick. Två:
@@ -2644,6 +2795,7 @@ static void hover_ev(struct pk_wl *wl, const struct pk_touch_event *ev, wl_fixed
 				send_pointer(wl, P_BUTTON, t, BTN_LEFT, false);
 			else if (!wl->ptr_moved)
 				click(wl, t, BTN_RIGHT);
+			mouse_log(wl, ev, wl->ptr_moved ? "två fingrar, drag" : "två fingrar, högerklick");
 			return;
 		}
 		if (!wl->ptr_moved) {
@@ -2660,11 +2812,11 @@ static void hover_ev(struct pk_wl *wl, const struct pk_touch_event *ev, wl_fixed
 	if (!wl->ptr_moved && ev->t_us >= wl->ptr_t0 + PK_WL_LONG_PRESS_MS * 1000ull)
 		long_press(wl, t); /* som i mouse_ev */
 	if (ev->type == PK_TOUCH_UP) {
-		if (!wl->ptr_moved && !wl->ptr_right && ev->t_us < wl->ptr_t0 + PK_WL_TAP_MS * 1000ull)
-			click(wl, t, BTN_LEFT);
+		hover_up(wl, ev, t);
 		return;
 	}
-	if (!wl->ptr_moved && past_slop(wl, ev->x - wl->ptr_x0, ev->y - wl->ptr_y0)) {
+	ptr_track(wl, ev);
+	if (!wl->ptr_moved && past_mm(wl, ev->x - wl->ptr_x0, ev->y - wl->ptr_y0, PK_WL_TAP_SLOP_MM)) {
 		wl->ptr_moved = true;
 		wl_event_source_timer_update(wl->long_timer, 0);
 	}
@@ -2675,6 +2827,8 @@ bool pk_wl_touch(struct pk_wl *wl, const struct pk_touch_event *ev)
 {
 	if (ev->slot < 0 || ev->slot >= PK_TOUCH_SLOTS)
 		return false;
+	if (ev->type == PK_TOUCH_DOWN)
+		finish_click(wl); /* ett nytt finger: klicket före görs klart först */
 	struct surf *s = shown_top(wl);
 	const struct pk_surface *app = &wl->comp->surf[PK_SURF_APP], *kbd = &wl->comp->surf[PK_SURF_KBD];
 	bool touch = wl->shown && !wl->shown->mouse && shown_has(wl, &wl->touches);
