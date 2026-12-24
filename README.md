@@ -208,8 +208,11 @@ spel):
 
 - svep med ett finger flyttar bara pekaren (ingen knapp), och pekaren står kvar där när fingret
   lyfts; ett svep klickar inte;
-- ett kort tryck (under 300 ms, darrar mindre än 3 mm) är ett vänsterklick: pekaren flyttas först
-  dit (motion) och sedan kommer knappen, så att spelet hinner visa vad som är där;
+- ett kort tryck (under 450 ms, darrar mindre än 5 mm, räknat i mm från panelens storlek) är ett
+  vänsterklick där pekaren är. Ett riktigt finger på Goodix-skärmen darrar och ligger kvar längre
+  än man tror; med de gamla 300 ms och 3 mm blev många tryck i ScummVM bara en hover;
+- ett kort svep (släppt inom 450 ms) som står still (inom 5 mm) de sista 150 ms före lyftet är
+  också ett klick, där fingret står: fingret som glider lite när det sätts ned ska inte äta klicket;
 - ett tryck som ligger still i 500 ms är ett högerklick (direkt, medan fingret ligger kvar);
 - två fingrar: ett tryck är ett högerklick (när det första fingret lyfts), ett svep ett drag med
   vänster knapp nere, med pekaren efter det första fingret, tills ett av dem lyfts.
@@ -220,6 +223,19 @@ läget: ett kort tryck är ett vänsterklick där fingret gick ned, 500 ms ett h
 finger som rör sig 3 mm ett drag med vänster knapp nere, med enter och leave runt varje tryck.
 Ändras flaggan i listan gäller det direkt, även för en app som kör. Appar utan `|mus` påverkas
 inte.
+
+Ett klick i båda lägena är tidsstyrt (en timer i loopen, ingenting väntar): motion till pekarens
+läge, knappen ned en bildruta (16 ms) senare och upp 100 ms efter det, var och en med sin
+`wl_pointer.frame`. Beneath a Steel Skys kontrollpanel (Save, Restore, effekter) läser knappens
+tillstånd en gång per bildruta, inte händelsekön; ned och upp i samma ögonblick syntes aldrig
+där, och hela menyn var död fast klick i själva spelet gick fram. Under klicket står pekaren
+still hos appen (den hämtar ikapp efteråt), leave efter ett tryck i `|mus=drag` väntar tills
+knappen är uppe, och går ett nytt finger ned (eller appen döljs) görs klicket klart direkt.
+
+Med `--verbose` skriver skalet en rad per gest i musläget på stderr: tid från ned till upp, var
+fingret slutade och längst bort det var (mm från där det gick ned), hur länge det stod still och
+beslutet, t.ex. `mus hover: 240 ms, 8.3 mm (längst 8.3 mm), still 160 ms: svep, still sedan:
+klick` eller `mus hover: 475 ms, 0.0 mm (längst 0.0 mm), still 475 ms: för långt för klick`.
 
 GPU-renderade appar (EGL/Mesa) får `zwp_linux_dmabuf_v1` version 4 med kortets renderingsnod som
 main_device: bara XRGB8888, ARGB8888, XBGR8888 och ABGR8888 med modifier LINEAR. Ingen scanout:

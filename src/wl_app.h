@@ -67,8 +67,9 @@
  *   tangentbordet längs skärmens nederkant, också när skärmen ligger;
  * - Windows-knappen på hemmet gör ingenting. Tangenten går aldrig till appen;
  * - en app med '|mus' får pek som mus (pk_wl_set_mouse): svep = pekaren flyttas utan knapp,
- *   tryck = vänsterklick, långt tryck eller två fingrar = högerklick, svep med två fingrar =
- *   drag; med '|mus=drag' som förr (svep = drag med vänster nere). Ändras flaggan i listan
+ *   tryck (eller kort svep som står still på slutet) = vänsterklick, långt tryck eller två
+ *   fingrar = högerklick, svep med två fingrar = drag; med '|mus=drag' som förr (svep = drag med
+ *   vänster nere). Knappen hålls nere 100 ms vid ett klick. Ändras flaggan i listan
  *   gäller det direkt;
  * - en app med '|skala=N' får en appyta N gånger mindre och dess bild skalas upp N gånger
  *   (pk_wl_set_scale); ändras flaggan i listan gäller det direkt;
