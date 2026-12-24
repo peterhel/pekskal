@@ -69,7 +69,8 @@
  * - en app med '|mus' får pek som mus (pk_wl_set_mouse): svep = pekaren flyttas utan knapp,
  *   tryck (eller kort svep som står still på slutet) = vänsterklick, långt tryck eller två
  *   fingrar = högerklick, svep med två fingrar = drag; med '|mus=drag' som förr (svep = drag med
- *   vänster nere). Knappen hålls nere 100 ms vid ett klick. Ändras flaggan i listan
+ *   vänster nere) och med '|mus=styr' som en styrplatta (pekaren hoppar inte till fingret, svep
+ *   flyttar den relativt, tryck klickar där den står). Knappen hålls nere 100 ms vid ett klick. Ändras flaggan i listan
  *   gäller det direkt;
  * - en app med '|skala=N' får en appyta N gånger mindre och dess bild skalas upp N gånger
  *   (pk_wl_set_scale); ändras flaggan i listan gäller det direkt;
@@ -133,7 +134,7 @@ struct pk_app_entry {
 	bool portrait;            /* '|stående' i applistan */
 	bool audio;               /* '|ljud' i applistan */
 	uint8_t mouse;            /* '|mus' i applistan: enum pk_mouse */
-	uint8_t mouse_mm;         /* '|mus=höjd', '|mus=N': pekaren så här högt ovanför fingret */
+	uint8_t mouse_arg;        /* '|mus=höjd', '|mus=N': mm ovanför fingret; '|mus=styr:F': F i tiondelar */
 	int scale;                /* '|skala=N' i applistan, 0 = ingen */
 	bool background;          /* '|bakgrund' i applistan: fryses inte när skärmen släcks */
 	bool awake;               /* '|vaken' i applistan: ingen suspend medan den kör */

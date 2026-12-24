@@ -1336,7 +1336,7 @@ static void test_applist(void)
 	CHECK(!strcmp(l.a[12].cat, "Verktyg för text") && l.a[12].audio && !strcmp(l.a[12].icon, "x"));
 	for (int i = 0; i < 11; i++)
 		CHECK(!l.a[i].cat[0]);
-	CHECK(l.a[10].mouse == PK_MOUSE_HOVER && !l.a[10].mouse_mm && l.a[10].landscape && !l.a[10].audio &&
+	CHECK(l.a[10].mouse == PK_MOUSE_HOVER && !l.a[10].mouse_arg && l.a[10].landscape && !l.a[10].audio &&
 	      !strcmp(l.a[10].cmd, "mus"));
 	for (int i = 0; i < 10; i++)
 		CHECK(!l.a[i].mouse);
@@ -1396,13 +1396,35 @@ static void test_applist(void)
 				  "m.conf", err),
 		 4);
 	fclose(err);
-	CHECK(l.a[0].mouse == PK_MOUSE_DRAG && !l.a[0].mouse_mm);
-	CHECK(l.a[1].mouse == PK_MOUSE_HOVER && l.a[1].mouse_mm == PK_WL_LIFT_MM && l.a[1].landscape);
-	CHECK(l.a[2].mouse == PK_MOUSE_HOVER && l.a[2].mouse_mm == 12);
-	CHECK(l.a[3].mouse == PK_MOUSE_HOVER && !l.a[3].mouse_mm);
+	CHECK(l.a[0].mouse == PK_MOUSE_DRAG && !l.a[0].mouse_arg);
+	CHECK(l.a[1].mouse == PK_MOUSE_HOVER && l.a[1].mouse_arg == PK_WL_LIFT_MM && l.a[1].landscape);
+	CHECK(l.a[2].mouse == PK_MOUSE_HOVER && l.a[2].mouse_arg == 12);
+	CHECK(l.a[3].mouse == PK_MOUSE_HOVER && !l.a[3].mouse_arg);
 	for (int i = 5; i <= 9; i++) {
 		char want[32];
 		snprintf(want, sizeof(want), "m.conf:%d: mus= ska vara", i);
+		CHECK(strstr(errbuf, want));
+	}
+	free(errbuf);
+
+	/* mus=styr (styrplatta, faktorn 1) och mus=styr:F (0.1-5.0, en decimal, i tiondelar). */
+	l.n = 0;
+	errbuf = NULL;
+	err = open_memstream(&errbuf, &errlen);
+	CHECK_EQ(pk_applist_parse(&l,
+				  "Styr|s|mus=styr\nSnabb|s|mus=styr:1.5\nTvå|s|mus=styr:2\nLångsam|s|mus=styr:0.3\n"
+				  "Fel|f|mus=styr:\nFel2|f|mus=styr:0\nFel3|f|mus=styr:5.1\nFel4|f|mus=styr:1.55\n"
+				  "Fel5|f|mus=styr:.5\nFel6|f|mus=styr:1,5\nFel7|f|mus=styr:999999999999\n",
+				  "p.conf", err),
+		 4);
+	fclose(err);
+	CHECK(l.a[0].mouse == PK_MOUSE_PAD && !l.a[0].mouse_arg);
+	CHECK(l.a[1].mouse == PK_MOUSE_PAD && l.a[1].mouse_arg == 15);
+	CHECK(l.a[2].mouse == PK_MOUSE_PAD && l.a[2].mouse_arg == 20);
+	CHECK(l.a[3].mouse == PK_MOUSE_PAD && l.a[3].mouse_arg == 3);
+	for (int i = 5; i <= 11; i++) {
+		char want[32];
+		snprintf(want, sizeof(want), "p.conf:%d: mus=styr: ska", i);
 		CHECK(strstr(errbuf, want));
 	}
 	free(errbuf);

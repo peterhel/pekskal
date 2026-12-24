@@ -80,7 +80,7 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 		return "för långt kommando";
 	if (!d.cmd[0])
 		return "tomt kommando";
-	/* Resten: fält med '|' emellan, en färg, 'landscape', 'stående', 'ljud', 'mus' ('mus=drag', 'mus=höjd', 'mus=N'), 'bakgrund', 'vaken', 'väck', 'utantgb', 'autostart', 'länk', 'tyst', 'icon=VÄRDE',
+	/* Resten: fält med '|' emellan, en färg, 'landscape', 'stående', 'ljud', 'mus' ('mus=drag', 'mus=höjd', 'mus=N', 'mus=styr', 'mus=styr:F'), 'bakgrund', 'vaken', 'väck', 'utantgb', 'autostart', 'länk', 'tyst', 'icon=VÄRDE',
 	 * 'kat=TEXT', 'skala=N' och 'push=APPID' i valfri ordning. */
 	for (const char *f = bar2; f;) {
 		const char *next = memchr(f + 1, '|', e - f - 1);
@@ -99,15 +99,31 @@ static const char *parse_line(struct pk_applist *l, const char *s, const char *e
 			d.mouse = PK_MOUSE_DRAG;
 		} else if (!strcmp(opt, "mus=höjd")) {
 			d.mouse = PK_MOUSE_HOVER;
-			d.mouse_mm = PK_WL_LIFT_MM;
+			d.mouse_arg = PK_WL_LIFT_MM;
+		} else if (!strcmp(opt, "mus=styr")) {
+			d.mouse = PK_MOUSE_PAD;
+		} else if (!strncmp(opt, "mus=styr:", 9)) {
+			/* Faktorn med högst en decimal, i tiondelar. */
+			const char *f = opt + 9;
+			int tenths = 0;
+			for (; isdigit((unsigned char)*f) && tenths <= PK_WL_PAD_GAIN_MAX; f++)
+				tenths = (tenths + *f - '0') * 10;
+			if (f == opt + 9)
+				tenths = -1;
+			else if (*f == '.' && isdigit((unsigned char)f[1]))
+				tenths += f[1] - '0', f += 2;
+			if (*f || tenths < 1 || tenths > PK_WL_PAD_GAIN_MAX)
+				return "mus=styr: ska ha en faktor 0.1-5.0";
+			d.mouse = PK_MOUSE_PAD;
+			d.mouse_arg = (uint8_t)tenths;
 		} else if (!strncmp(opt, "mus=", 4)) {
 			char *end;
 			errno = 0;
 			long mm = strtol(opt + 4, &end, 10);
 			if (!isdigit((unsigned char)opt[4]) || *end || errno || mm > PK_WL_LIFT_MAX_MM)
-				return "mus= ska vara drag, höjd eller 0-40 (mm)";
+				return "mus= ska vara drag, höjd, styr, styr:F eller 0-40 (mm)";
 			d.mouse = PK_MOUSE_HOVER;
-			d.mouse_mm = (uint8_t)mm;
+			d.mouse_arg = (uint8_t)mm;
 		} else if (!strcmp(opt, "bakgrund")) {
 			d.background = true;
 		} else if (!strcmp(opt, "vaken")) {

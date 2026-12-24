@@ -20,7 +20,7 @@
 /* Applistans flaggor som servern håller per klient: '|mus' och '|skala=N'. */
 static void set_client_flags(struct pk_app *a, struct wl_client *c, const struct pk_app_entry *e)
 {
-	pk_wl_set_mouse(a->wl, c, e->mouse, e->mouse_mm);
+	pk_wl_set_mouse(a->wl, c, e->mouse, e->mouse_arg);
 	pk_wl_set_scale(a->wl, c, e->scale);
 }
 
@@ -884,7 +884,7 @@ static void set_def(struct pk_app_entry *e, const struct pk_app_def *d)
 	e->portrait = d->portrait;
 	e->audio = d->audio;
 	e->mouse = d->mouse;
-	e->mouse_mm = d->mouse_mm;
+	e->mouse_arg = d->mouse_arg;
 	e->scale = d->scale;
 	e->background = d->background;
 	e->awake = d->awake;
