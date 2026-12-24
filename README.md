@@ -50,7 +50,7 @@ var 30:e sekund och när skalet avslutas, och läses vid start. Listan läses fr
 namn ersätts, nya läggs sist), eller bara från `--apps FIL`. `--app KOMMANDO` är en lista med en
 rad. Ingen lista: en ruta `Terminal|foot`. En app per rad:
 
-    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus[=drag|=höjd|=MM]][|bakgrund][|vaken][|väck][|utantgb][|autostart][|länk][|tyst][|skala=N][|icon=VÄRDE][|kat=TEXT][|push=APPID]
+    # Namn|kommando[|#rrggbb][|landscape|stående][|ljud][|mus[=styr[:F]|=drag|=höjd|=MM]][|bakgrund][|vaken][|väck][|utantgb][|autostart][|länk][|tyst][|skala=N][|icon=VÄRDE][|kat=TEXT][|push=APPID]
     Terminal|foot|icon=foot
     Webb|/home/phablet/webb/pkwebb.sh %u|länk|#3366cc|icon=/opt/ikoner/webb.png
     Spel|android-translation-layer spel.apk|landscape
@@ -221,10 +221,24 @@ spel):
 fingret inte skymmer det man pekar på; ett tryck klickar där pekaren är. `|mus=drag` är det gamla
 läget: ett kort tryck är ett vänsterklick där fingret gick ned, 500 ms ett högerklick och ett
 finger som rör sig 3 mm ett drag med vänster knapp nere, med enter och leave runt varje tryck.
+
+`|mus=styr` är ett styrplatteläge, tänkt för spelen: pekaren hoppar aldrig till fingret.
+
+- den står där den stod (mitt i appen första gången, kvar när appen döljs och visas igen) och
+  hålls inom appytan;
+- ett svep flyttar den relativt: fingrets förflyttning gånger en faktor (`|mus=styr:1.5`, 0.1–5.0,
+  1 utan), och gånger 1 + fart/200 mm/s, högst dubbelt, så att ett långsamt svep är exakt och ett
+  snabbt tar pekaren över skärmen;
+- ett tryck (under 450 ms, inom 5 mm) är ett vänsterklick där pekaren stod när fingret gick ned;
+  darret under trycket flyttar inte klicket. Ett svep klickar aldrig, inte heller ett som står
+  still på slutet;
+- långt tryck (500 ms) och tryck med två fingrar är högerklick där pekaren står; svep med två
+  fingrar är ett drag med vänster knapp nere, där pekaren flyttas relativt efter det första
+  fingret.
 Ändras flaggan i listan gäller det direkt, även för en app som kör. Appar utan `|mus` påverkas
 inte.
 
-Ett klick i båda lägena är tidsstyrt (en timer i loopen, ingenting väntar): motion till pekarens
+Ett klick i alla lägena är tidsstyrt (en timer i loopen, ingenting väntar): motion till pekarens
 läge, knappen ned en bildruta (16 ms) senare och upp 100 ms efter det, var och en med sin
 `wl_pointer.frame`. Beneath a Steel Skys kontrollpanel (Save, Restore, effekter) läser knappens
 tillstånd en gång per bildruta, inte händelsekön; ned och upp i samma ögonblick syntes aldrig
@@ -236,6 +250,8 @@ Med `--verbose` skriver skalet en rad per gest i musläget på stderr: tid från
 fingret slutade och längst bort det var (mm från där det gick ned), hur länge det stod still och
 beslutet, t.ex. `mus hover: 240 ms, 8.3 mm (längst 8.3 mm), still 160 ms: svep, still sedan:
 klick` eller `mus hover: 475 ms, 0.0 mm (längst 0.0 mm), still 475 ms: för långt för klick`.
+I styrplatteläget står `mus styr` och ingen stillatid, t.ex. `mus styr: 400 ms, 3.9 mm (längst
+3.9 mm): klick`.
 
 GPU-renderade appar (EGL/Mesa) får `zwp_linux_dmabuf_v1` version 4 med kortets renderingsnod som
 main_device: bara XRGB8888, ARGB8888, XBGR8888 och ABGR8888 med modifier LINEAR. Ingen scanout:

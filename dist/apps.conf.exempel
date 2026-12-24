@@ -11,8 +11,8 @@ Chatt|/home/phablet/chatt/neochat.sh|#2a7a6a|stående|utantgb|bakgrund|icon=/usr
 Retro|/home/phablet/spel/retro.sh|#3a3a6a|landscape|ljud|icon=/usr/local/share/pekskal/ikoner/retro.png|kat=Spel
 # RetroArch i halv upplösning, uppskalad 2x av skalet (dist/spel/README.md, 'Halv upplösning'):
 #Retro|env RETRO_STORLEK=640x400 /home/phablet/spel/retro.sh|#3a3a6a|landscape|ljud|skala=2|icon=/usr/local/share/pekskal/ikoner/retro.png|kat=Spel
-Alla spel|/home/phablet/spel/scummvm-spel.sh|#5a4a8a|landscape|ljud|mus|icon=/usr/local/share/pekskal/ikoner/scummvm.png|kat=Spel
+Alla spel|/home/phablet/spel/scummvm-spel.sh|#5a4a8a|landscape|ljud|mus=styr|icon=/usr/local/share/pekskal/ikoner/scummvm.png|kat=Spel
 # Ett ScummVM-spel per ruta: ett skript som kör scummvm-spel.sh med sektionen i scummvm.ini (dist/spel).
-#Amazon Queen|/home/phablet/spel/queen.sh|#b07a2a|landscape|ljud|mus|icon=/usr/local/share/pekskal/ikoner/queen.png|kat=Spel
+#Amazon Queen|/home/phablet/spel/queen.sh|#b07a2a|landscape|ljud|mus=styr|icon=/usr/local/share/pekskal/ikoner/queen.png|kat=Spel
 # Android-appar via android-translation-layer (APK-labbet) är inte med i dist/:
 #Toca|/opt/apk-lab/toca.sh|#e07a2f|landscape|ljud|icon=/usr/local/share/pekskal/ikoner/toca.png|kat=Spel
