@@ -55,7 +55,7 @@
 #define PK_WL_PAD_GAIN 10
 #define PK_WL_PAD_GAIN_MAX 50
 #define PK_WL_PAD_ACCEL_MMS 200
-#define PK_WL_PAD_ACCEL_MAX 2
+#define PK_WL_PAD_ACCEL_MAX 1 /* ingen acceleration: pekaren följer fingret 1:1 (Peter 2026-12-24) */
 
 /* Musläge för en klient (pk_wl_set_mouse). */
 enum pk_mouse {

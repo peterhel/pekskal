@@ -1757,7 +1757,7 @@ static void test_mouse_pad(void)
 	PTR_SEQ(st, n, TC_P_ENTER, -1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F, TC_P_MOTION, -1,
 		F, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F);
 	double g = pad_gain(10, 3, 70000, 1), px = cx + 60 * g, py = cy + 18 * g;
-	CHECK(g > 1.05 && g < 1.15);
+	CHECK(g > 0.99 && g < 1.01); /* ingen acceleration: 1:1 */
 	if (st.ntouch == n + 14) {
 		CHECK(st.touch[n].x == cx && st.touch[n].y == cy);
 		CHECK(near(st.touch[n + 12].x, px) && near(st.touch[n + 12].y, py));
@@ -1782,11 +1782,11 @@ static void test_mouse_pad(void)
 	CHECK(motion_first);
 	CHECK(frames >= PK_WL_CLICK_HOLD_MS / 16 - 1);
 	PTR_SEQ(st, n, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F, TC_P_BUTTON, 1, F, TC_P_BUTTON, 0, F);
-	CHECK(st.touch[n].x > px + mm4 && st.touch[n].y == py);
+	CHECK(st.touch[n].x >= px + mm4 - 1 && st.touch[n].y == py);
 	CHECK(st.touch[n + 2].x == px && st.touch[n + 2].y == py);
 
 	/* Kort svep som står still på slutet: inget klick (som en styrplatta). Snabbare svep tar
-	 * pekaren längre: 8 mm på 80 ms är 100 mm/s, faktorn 1,5. */
+	 * pekaren lika långt som långsamt: ingen acceleration, 1:1. */
 	n = st.ntouch = 0;
 	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 3500000 };
 	CHECK(pk_wl_touch(S.wl, &ev));
@@ -1798,11 +1798,11 @@ static void test_mouse_pad(void)
 	pump_click(c);
 	PTR_SEQ(st, n, TC_P_MOTION, -1, F);
 	g = pad_gain(60, 0, 80000, 1);
-	CHECK(g > 1.45 && g < 1.55);
+	CHECK(g > 0.99 && g < 1.01);
 	CHECK(near(st.touch[n].x, px - 60 * g) && st.touch[n].y == py);
 	px = st.touch[n].x;
 
-	/* Mycket snabbt: högst dubbelt. Och pekaren stannar vid appytans kanter. */
+	/* Mycket snabbt: fortfarande 1:1. Och pekaren stannar vid appytans kanter. */
 	n = st.ntouch = 0;
 	ev = (struct pk_touch_event){ PK_TOUCH_DOWN, 0, x0, y0, 4000000 };
 	CHECK(pk_wl_touch(S.wl, &ev));
@@ -1815,7 +1815,7 @@ static void test_mouse_pad(void)
 	pump(c, NULL);
 	PTR_SEQ(st, n, TC_P_MOTION, -1, F, TC_P_MOTION, -1, F);
 	if (st.ntouch == n + 4) {
-		CHECK(near(st.touch[n].x, px + 60));
+		CHECK(near(st.touch[n].x, px + 30));
 		CHECK(st.touch[n + 2].x == app_rect.w - 1 && st.touch[n + 2].y == 0);
 	}
 	px = app_rect.w - 1;

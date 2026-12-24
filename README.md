@@ -227,8 +227,7 @@ finger som rör sig 3 mm ett drag med vänster knapp nere, med enter och leave r
 - den står där den stod (mitt i appen första gången, kvar när appen döljs och visas igen) och
   hålls inom appytan;
 - ett svep flyttar den relativt: fingrets förflyttning gånger en faktor (`|mus=styr:1.5`, 0.1–5.0,
-  1 utan), och gånger 1 + fart/200 mm/s, högst dubbelt, så att ett långsamt svep är exakt och ett
-  snabbt tar pekaren över skärmen;
+  1 utan), utan acceleration, så att pekaren följer fingret 1:1 som standard;
 - ett tryck (under 450 ms, inom 5 mm) är ett vänsterklick där pekaren stod när fingret gick ned;
   darret under trycket flyttar inte klicket. Ett svep klickar aldrig, inte heller ett som står
   still på slutet;
