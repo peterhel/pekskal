@@ -5813,6 +5813,9 @@ static void test_app_autostart(void)
 	CHECK_EQ(pk_applist_parse(&l, conf, "test", stderr), 1);
 	pk_app_update_apps(&S.app, &l);
 	CHECK(!e->autostart);
+	/* Nystartad: gruppen finns först när barnet kört setsid, annars når kill(-pid) ingen. */
+	RUN_UNTIL(getpgid(pid) == pid, 2000);
+	CHECK_EQ(getpgid(pid), pid);
 	kill(-pid, SIGKILL);
 	RUN_UNTIL(!e->pid, 2000);
 	CHECK_EQ(e->pid, 0);
@@ -5829,6 +5832,8 @@ static void test_app_autostart(void)
 	pid = e->pid;
 	l.n = 0;
 	pk_app_update_apps(&S.app, &l); /* borttagen: okänd, startas inte igen */
+	RUN_UNTIL(getpgid(pid) == pid, 2000);
+	CHECK_EQ(getpgid(pid), pid);
 	kill(-pid, SIGKILL);
 	RUN_UNTIL(!e->used, 2000);
 	CHECK(!e->used);
